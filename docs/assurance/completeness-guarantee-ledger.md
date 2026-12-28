@@ -163,7 +163,7 @@ completeness". Considered and rejected: reporting the give-up as
 | `wedge_block_validation` (#661, `RUSTDL_WEDGE_BLOCK_VALIDATE=1`, default off) | Diagnostic only, and not an input to `completeness_guaranteed`, `incomplete` or any other field: it counts, at each top-level wedge `Sat`, whether the graph's pair blocks unravel into a model and every node of the unravelling satisfies every clause (#753: an unexpanded node, #754, is invalid even with no block) (`validated`, `invalid`, `unvalidatable`, `truncated`). Excluded by composition like `trusted_sat_refutations`, since a PureEl classification never consults a wedge `Sat`. An `invalid` exit means the graph is not a model, not that an answer is wrong (the fixture controls' graphs are invalid too); `validated` is only as strong as the local check. Also emitted for the opt-in class recheck below. See `docs/known-limitations/wedge-trusted-sat-not-validated.md`. Pinned by `wedge_block_validation_cli.rs` `the_block_check_changes_no_output_but_its_own_field` and `each_wrongly_satisfiable_class_is_answered_from_a_flagged_exit`. |
 | `RUSTDL_WEDGE_DISTRUST_INVALID=1` (#896, default off) | An `invalid` exit is no longer used as evidence. Adds `distrusted` (`classes`, `pairs`, `undecided`) to classify's `wedge_block_validation`. An undecided class or pair sets `incomplete`. An `unvalidatable` exit stays trusted and sets nothing. `=2` leaves fewer of them, but not where nominals are in play: [known misses](blocking-obligations.md#not-using-an-invalid-model), some of them inconsistent ontologies. |
 | `RUSTDL_WEDGE_RECHECK_FLAGGED=1` (#754, #765, default off) | Adds `rechecked`, `changed` and `undecided` to classify’s `wedge_block_validation`. A cut sets `incomplete`. Rechecking satisfiability cannot certify pair refutations. |
-| `shared_model` (`RUSTDL_SHARED_MODEL=1`, default off) | What a finite model checked against the input contributed to `classify`: classes and pairs refuted, pairs left open, or why it was not used. Its refutations are proved, not trusted, so they are not in `trusted_sat_refutations`. The guarantee is neither raised by them nor lowered by a construction that stops: open pairs and uncertified classes take the usual path with its own signals. Argument in `crates/owl-dl-reasoner/src/shared_model.rs`, pinned by `crates/owl-dl-reasoner/tests/shared_model.rs`. |
+| `shared_model` (`RUSTDL_SHARED_MODEL=1`, default off) | What a finite model checked against the input contributed to `classify`: classes and pairs refuted, pairs left open, or why it was not used. Its refutations are proved, not trusted, so they are not in `trusted_sat_refutations`. `proved_empty` classes are `Unsat` verdicts of the wedge or the tableau on a subset of the axioms, which hold for all of them. The guarantee is neither raised by them nor lowered by a construction that stops: open pairs and uncertified classes take the usual path with its own signals. Argument in `crates/owl-dl-reasoner/src/shared_model.rs`, pinned by `crates/owl-dl-reasoner/tests/shared_model.rs`. |
 | `incomplete` (CLI), `complete` (Python) | These report only that a pair or probe was cut (#574: not only by a deadline). They are a view of condition 2, kept separate on purpose: their contract is "something was cut", and callers depend on it. |
 | Inconsistent KB | `classify_inconsistent` builds normal stats with the ontology's fragment. A pure-EL inconsistent KB with nothing cut or dropped therefore reports `completeness_guaranteed: true`. That is correct: every class is unsatisfiable and every subsumption entailed, which is exactly what is reported. Pinned by `json_output.rs` `classify_json_completeness_guaranteed_ends` (`⊤ ⊑ ⊥`). An inconsistent KB with an ABox is not PureEl, so it reports `false`. |
 
@@ -255,12 +255,20 @@ Two non-structural surfaces claim completeness with `incomplete: false`:
 `inferred_object_property_values` (every axiom inside the ABox saturator's
 edge-complete whitelist and no extension probe ran) and `same_individuals` (the
 told + functional-merge seed returned alone). Both now also require that nothing
-was dropped: the whitelist and the seed only see the converted axioms, and a SWRL
-rule or an unresolved `Import` can entail an edge or an equality. Pinned by
+was dropped: the whitelist and the seed only see the converted axioms, and a dropped
+SWRL rule or an unresolved `Import` can entail an edge or an equality. Pinned by
 `crates/owl-dl-reasoner/tests/dropped_axiom_gates.rs` (one drop of each of four
 kinds) and `crates/owl-dl-cli/tests/dropped_axiom_signals_cli.rs`.
 `different_individuals`' `incomplete` means only a cut and makes no completeness
 claim; `individuals --json` carries `dropped` beside it.
+
+## SWRL rules
+
+Applied rules are ordinary axioms of the converted ontology, so every gate reads them like
+any other axiom and no condition was added. Where `classify` answers from the ontology
+without its rules (`InternalOntology::beside_rules`), its consistency signals are those of the
+check with the rules. A rule that is dropped is in `dropped`. Pinned by
+`crates/owl-dl-cli/tests/swrl_rules_cli.rs` and `crates/owl-dl-cli/tests/swrl_rule_dropped_cli.rs`.
 
 ## Structural property surfaces (#389, #390)
 

@@ -1,6 +1,7 @@
 //! The cases of the independent review of the prototype (2026-12-27), by its file names,
 //! with `HermiT`'s verdict. The prototype certified the wrong thing in each.
 
+use crate::shared_model::Report;
 use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::time::{Duration, Instant};
@@ -474,20 +475,21 @@ fn only_a_tested_rule_excuses_a_dropped_axiom() {
     let onto = parse(&format!("{CHAIN_RULE}SubClassOf(:A :B)"));
     let checker = Checker::new(&onto).unwrap();
     let mut internal = convert_ontology(&onto).unwrap();
-    assert_eq!(internal.dropped.total(), 1);
+    assert_eq!(internal.dropped.total(), 0, "the rule is applied");
+    internal.dropped.record("Rule: one reason".into());
     assert_eq!(unaccounted(&checker, &internal), []);
     // A rule the checker has not seen.
     let none = Checker::new(&parse("SubClassOf(:A :B)")).unwrap();
-    let rule = ("Rule: unsupported axiom (SWRL)".to_owned(), 1);
+    let rule = ("Rule: one reason".to_owned(), 1);
     assert_eq!(unaccounted(&none, &internal), [rule]);
     // A converter that applies the rule leaves nothing to excuse.
     let applied = convert_ontology(&parse("SubClassOf(:A :B)")).unwrap();
     assert_eq!(unaccounted(&checker, &applied), []);
     // More dropped rules than tested ones.
     let mut two = internal.dropped.clone();
-    two.record("Rule: unsupported axiom (SWRL)".into());
+    two.record("Rule: another reason".into());
     let one = std::mem::replace(&mut internal.dropped, two);
-    assert_eq!(unaccounted(&checker, &internal).len(), 1);
+    assert_eq!(unaccounted(&checker, &internal).len(), 2);
     internal.dropped = one;
     // Something else besides the rule.
     internal.dropped.record("AnotherKind".into());
@@ -690,4 +692,172 @@ fn a_certificate_that_leaves_nothing_open_ends_the_run() {
     // One pair is open: `:A` is below `:E` by cases.
     let r = report("SubClassOf(:A ObjectUnionOf(:C :D)) SubClassOf(:C :E) SubClassOf(:D :E)");
     assert!(r.attempts.len() > 1);
+}
+
+#[test]
+fn object_one_of_holds_the_elements_of_its_individuals() {
+    // `:A` is `{i, j}`, so both are in `:B`, and `:i` alone is in `:C`.
+    let r = report(
+        "EquivalentClasses(:A ObjectOneOf(:i :j)) SubClassOf(:A :B)
+         EquivalentClasses(:C ObjectOneOf(:i)) SubClassOf(:D :B)
+         DifferentIndividuals(:i :j)",
+    );
+    for (c, supers) in [
+        ("A", vec!["A", "B"]),
+        ("B", vec!["B"]),
+        ("D", vec!["B", "D"]),
+    ] {
+        assert_eq!(r.supers(c), Some(supers.into_iter().collect()), "{c}");
+    }
+    assert_eq!(r.supers("C"), Some(["A", "B", "C"].into()));
+    // Three different elements do not fit into two.
+    let r = run(
+        &parse(
+            "SubClassOf(owl:Thing ObjectOneOf(:i :j)) DifferentIndividuals(:k :l :m)
+             Declaration(Class(:A))",
+        ),
+        &Limits::default(),
+    );
+    assert!(matches!(r, Err(Nothing::NoModel(_))), "{r:?}");
+}
+
+#[test]
+fn batches_certify_what_all_classes_together_do() {
+    let body = "SubClassOf(:A ObjectSomeValuesFrom(:r :B)) SubClassOf(:B ObjectUnionOf(:C :D))
+                SubClassOf(:C :E) SubClassOf(:D :E) SubClassOf(:X :A) SubClassOf(:X :F)
+                DisjointClasses(:F :E) SubClassOf(:Y :E) SubClassOf(:Y :F)
+                SubClassOf(:Z ObjectSomeValuesFrom(ObjectInverseOf(:r) :F))";
+    let onto = parse(body);
+    let whole = run(&onto, &Limits::default()).expect("a model");
+    for batch in 1..4 {
+        let limits = Limits {
+            batch,
+            ..Limits::default()
+        };
+        let parts = run(&onto, &limits).expect("a model");
+        // One order of choices is enough to certify a class, though not for every pair.
+        assert!(parts.open.keys().eq(whole.open.keys()), "{batch}");
+        for (c, open) in &whole.open {
+            assert!(open.iter().all(|d| parts.open[c].contains(d)), "{batch}");
+        }
+        assert!(parts.attempts.len() > whole.attempts.len());
+        assert!(!parts.certifies("Y") && parts.contradictions.is_empty());
+    }
+}
+
+#[test]
+fn batches_try_the_other_order_for_what_the_first_leaves_open() {
+    // `C` and `D` each clash at a successor only. With one round, one order cannot do both.
+    let body = "SubClassOf(:A ObjectUnionOf(:C :D)) SubClassOf(:B ObjectUnionOf(:C :D))
+                SubClassOf(:A ObjectAllValuesFrom(:r :E)) SubClassOf(:B ObjectAllValuesFrom(:s :E))
+                SubClassOf(:C ObjectSomeValuesFrom(:r :F)) SubClassOf(:D ObjectSomeValuesFrom(:s :F))
+                DisjointClasses(:E :F)";
+    let limits = Limits {
+        batch: 1,
+        max_choice_rounds: 1,
+        ..Limits::default()
+    };
+    let r = run(&parse(body), &limits).expect("a model");
+    assert!(r.certifies("A") && r.certifies("B"));
+}
+
+#[test]
+fn a_bound_that_is_too_small_for_all_classes_leads_to_batches() {
+    let mut body = String::new();
+    for i in 0..200 {
+        let _ = writeln!(body, "SubClassOf(:A{i} ObjectSomeValuesFrom(:r :B{i}))");
+    }
+    let limits = Limits {
+        max_contexts: 100,
+        ..Limits::default()
+    };
+    let r = run(&parse(&body), &limits).expect("a model");
+    assert_eq!(r.certificate.certified(), 400);
+    assert!(r.attempts.contains(&Attempt::GaveUp(GaveUp::Contexts)));
+}
+
+/// `n` classes in a chain of successors, the last with a clash.
+fn chain(n: usize) -> String {
+    let mut body = String::new();
+    for i in 0..n {
+        let _ = writeln!(
+            body,
+            "SubClassOf(:A{i} ObjectSomeValuesFrom(:r :A{}))",
+            i + 1
+        );
+    }
+    let _ = write!(
+        body,
+        "SubClassOf(:A{n} ObjectSomeValuesFrom(:q :B)) DisjointClasses(:A{n} :C)
+         SubClassOf(:B ObjectAllValuesFrom(ObjectInverseOf(:q) :C))"
+    );
+    body
+}
+
+#[test]
+fn the_ways_to_the_clashes_are_walked_shortest_first_within_a_bound() {
+    let r = report(&chain(50));
+    let steps = |r: &Report, i: usize| {
+        let c = r.classes.iter().position(|c| *c == format!("urn:t#A{i}"));
+        r.clash_axioms[&(c.expect("a class") as u32)].len()
+    };
+    assert!((0..=50).all(|i| steps(&r, i) == 53 - i));
+    // The ways of all classes together have about twelve million axioms.
+    let r = report(&chain(5_000));
+    assert_eq!(r.clashing.len(), 5_001);
+    assert_eq!(
+        (steps(&r, 5_000), steps(&r, 4_900), steps(&r, 0)),
+        (3, 103, 0)
+    );
+    assert!(r.clash_axioms.values().map(Vec::len).sum::<usize>() < 5_000_000);
+}
+
+#[test]
+fn too_many_individuals_end_the_batches() {
+    let mut body = String::new();
+    for i in 0..300 {
+        let _ = writeln!(
+            body,
+            "ClassAssertion(:A :i{i}) SubClassOf(:B{i} ObjectUnionOf(:C :D))"
+        );
+    }
+    let limits = Limits {
+        max_contexts: 200,
+        ..Limits::default()
+    };
+    let r = run(&parse(&body), &limits);
+    let twice = vec![Attempt::GaveUp(GaveUp::Contexts); 2];
+    assert_eq!(r, Err(Nothing::NoModel(twice)));
+}
+
+#[test]
+fn batches_end_when_the_smallest_are_too_large() {
+    // Any class needs more elements than there may be.
+    let mut body = String::new();
+    for i in 0..300 {
+        let _ = writeln!(body, "SubClassOf(:A{i} :A)");
+    }
+    body.push_str("SubClassOf(:A ObjectMinCardinality(100 :r :B))");
+    let limits = Limits {
+        max_contexts: 50,
+        ..Limits::default()
+    };
+    let Err(Nothing::NoModel(attempts)) = run(&parse(&body), &limits) else {
+        panic!("too many elements");
+    };
+    // All together, down to the smallest size by halves, and two more of these.
+    assert!(attempts.len() <= 12, "{attempts:?}");
+}
+
+#[test]
+fn clashes_are_reported_without_a_model() {
+    // Nothing can be checked, but the clash is known.
+    let limits = Limits {
+        max_check_work: 1,
+        ..Limits::default()
+    };
+    let r = run(&parse(&chain(3)), &limits).expect("clashes");
+    assert_eq!((r.certificate.certified(), r.clashing.len()), (0, 4));
+    assert!(r.clash_axioms.values().all(|axioms| axioms.len() >= 3));
+    assert!(r.attempts.iter().all(|a| matches!(a, Attempt::Failed(_))));
 }

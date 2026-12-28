@@ -25,7 +25,7 @@
 
 use std::collections::HashMap;
 
-use horned_owl::model::{AnnotatedComponent, ForIRI};
+use horned_owl::model::{AnnotatedComponent, Component, ForIRI};
 use horned_owl::ontology::set::SetOntology;
 
 use crate::convert::{
@@ -59,6 +59,26 @@ pub fn literal_sources<'a, A: ForIRI>(
     scratch.concepts = internal.concepts.clone();
     let salvage = salvage_dropped_conjuncts_enabled();
     let mut map: HashMap<Axiom, &AnnotatedComponent<A>> = HashMap::new();
+    // An axiom that stands for (a step of) a SWRL rule cites the rule. As for a chain piece,
+    // the steps through fresh classes are a conservative extension of the rule.
+    if let Some(lowered) = crate::rules::lower(src) {
+        let rules: HashMap<&AnnotatedComponent<A>, &'a AnnotatedComponent<A>> = src
+            .iter()
+            .filter(|ac| matches!(ac.component, Component::Rule(_)))
+            .map(|ac| (ac, ac))
+            .collect();
+        for (component, rule) in &lowered.origins {
+            let Some(&rule) = rules.get(rule) else {
+                continue;
+            };
+            let step = AnnotatedComponent::from(component.clone());
+            for ax in stored_forms(&step, &mut scratch, salvage) {
+                map.entry(ax)
+                    .and_modify(|cur| *cur = (*cur).min(rule))
+                    .or_insert(rule);
+            }
+        }
+    }
     // Unsorted iteration, keeping the least component on a collision: the same result as
     // a sorted pass without a second sort of every component.
     for ac in src {

@@ -17,7 +17,8 @@ ABOX = (
     "ClassAssertion(:A :a) ClassAssertion(:B :b)\n"
 )
 RULE = (
-    "DLSafeRule(Body(ClassAtom(:A Variable(<urn:x>)) ClassAtom(:B Variable(<urn:y>))) "
+    "DLSafeRule(Body(ClassAtom(:A Variable(<urn:x>)) ClassAtom(:B Variable(<urn:y>)) "
+    "BuiltInAtom(<http://www.w3.org/2003/11/swrlb#add> Variable(<urn:v>))) "
     "Head(ObjectPropertyAtom(:r Variable(<urn:x>) Variable(<urn:y>))))\n"
 )
 
@@ -52,7 +53,7 @@ def test_an_import_is_counted_and_reaches_the_expression_queries(tmp_path):
 
 
 def test_object_property_values_warn_on_a_drop(tmp_path):
-    # The rule entails r(a, b); no seed edge, so nothing else sets `incomplete`.
+    # The rule is dropped for its built-in atom; no seed edge, so nothing else sets `incomplete`.
     for name, text in [
         ("rule.ofn", DECLS + ABOX + RULE),
         ("imp.ofn", IMPORT + DECLS + ABOX),
@@ -76,11 +77,14 @@ def test_data_property_values_report_a_drop_as_a_gap(tmp_path):
 
 
 def test_any_drop_now_warns_from_the_individual_and_class_queries(tmp_path):
-    # #579 review N2: these now warn on ANY dropped axiom (here a SWRL rule, not an
-    # Import): `same_individuals` (its seed is complete only for converted axioms),
+    # #579 review N2: these now warn on ANY dropped axiom (here a SWRL rule with a
+    # built-in, not an Import): `same_individuals` (its seed is complete only for converted axioms),
     # `object_property_values` (its whitelist gate), and `disjoint_classes` (its class
     # half follows classify's guarantee, which reads `dropped`).
-    same_rule = "DLSafeRule(Body() Head(SameIndividualAtom(:c :e)))\n"
+    same_rule = (
+        "DLSafeRule(Body(BuiltInAtom(<http://www.w3.org/2003/11/swrlb#add> Variable(<urn:v>))) "
+        "Head(SameIndividualAtom(:c :e)))\n"
+    )
     path = _write(tmp_path, "same.ofn", DECLS + same_rule)
     groups, cats = _warned(rustdl.same_individuals, path)
     assert groups == []

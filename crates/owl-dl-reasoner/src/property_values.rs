@@ -12,6 +12,10 @@
 //! `KB ∪ {¬R(a,b)}` is inconsistent — sound by construction (never derived
 //! from a satisfying model).
 //!
+//! With SWRL rules, the assertions that these may entail are candidates too, whatever the seed
+//! links ([`crate::rules_last::possible_edges`]): at most [`RULE_CANDIDATES`] of them, for at
+//! most [`RULE_CANDIDATE_TIME`], each proved like any other.
+//!
 //! **Data values**: structural passthrough only (v1 boundary) —
 //! `materialize_data_property_assertions`'s 5-tuples (the language tag kept,
 //! #72). No entailment probe; `incomplete` is always `false`, since it means only
@@ -26,6 +30,10 @@ use owl_dl_core::ir::{ConceptExpr, ConceptId, ConceptPool, IndividualId, RoleId}
 use owl_dl_core::ontology::{Axiom, InternalOntology, SubRolePath};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
+
+/// Assertions tried because of the SWRL rules, and the time for all of them.
+const RULE_CANDIDATES: usize = 10_000;
+const RULE_CANDIDATE_TIME: Duration = Duration::from_secs(60);
 
 /// Entailed OBJECT property triples over named individuals, plus a
 /// completeness flag.
@@ -46,7 +54,7 @@ impl ObjectPropertyValues {
     }
 
     /// `true` iff: conversion dropped an axiom (#579: `dropped` is non-empty, e.g.
-    /// an unresolved `Import` or a SWRL rule); OR the ontology contains an axiom
+    /// an unresolved `Import` or a rule); OR the ontology contains an axiom
     /// outside [`object_property_edge_complete`]'s whitelist — the sound
     /// over-approximation of the `ABox` saturator's (`abox_saturation::
     /// saturate_abox_consistency`, which this query's seed actually runs)
@@ -58,7 +66,8 @@ impl ObjectPropertyValues {
     /// running a probe at all means the answer is no longer provably the
     /// full closure). Object values beyond the seed neighborhood — i.e.
     /// entailed edges between individuals that never co-occur in a seed edge
-    /// — may be missed whenever this is `true`. `false` is a genuine
+    /// — may be missed whenever this is `true`. (With SWRL rules the edges these can
+    /// derive are tried too, within a bound, so fewer are missed; it stays `true`.) `false` is a genuine
     /// guarantee: every entailed object-property edge over named individuals
     /// is included. It requires that nothing was dropped, that every axiom is in
     /// `object_property_edge_complete`'s whitelist, AND that the bounded
@@ -428,7 +437,7 @@ fn is_edge_complete_axiom(ax: &Axiom, pool: &ConceptPool) -> bool {
 /// proven (never the reverse).
 ///
 /// #579: also `false` whenever conversion dropped anything (`internal.dropped`:
-/// an unresolved `Import`, a SWRL rule, `HasKey`, …). The whitelist only sees
+/// an unresolved `Import`, a rule, `HasKey`, …). The whitelist only sees
 /// the axioms that survived conversion, and a dropped one can entail an edge
 /// (`r(?x,?y) -> s(?x,?y)`), so certifying the converted KB would be the D10
 /// shape: a gate certifying a theory the converter truncated.
@@ -439,6 +448,66 @@ pub(crate) fn object_property_edge_complete(internal: &InternalOntology) -> bool
             .axioms
             .iter()
             .all(|ax| is_edge_complete_axiom(ax, pool))
+}
+
+/// The assertions to try because of the SWRL rules, the likely ones first. `None`: there are no
+/// rules, or none that says anything.
+fn rule_candidates<A: ForIRI>(
+    onto: &SetOntology<A>,
+    internal: &InternalOntology,
+    seed: &[(String, String, String)],
+) -> Option<Vec<(IndividualId, RoleId, IndividualId)>> {
+    use horned_owl::visitor::immutable::{Visit, Walk};
+    /// The object properties of the input, declared or not.
+    struct Properties(HashSet<String>);
+    impl<A: ForIRI> Visit<A> for Properties {
+        fn visit_object_property(&mut self, p: &horned_owl::model::ObjectProperty<A>) {
+            self.0.insert(p.0.to_string());
+        }
+    }
+
+    let check = internal.rule_check.as_ref()?;
+    let vocab = &internal.vocabulary;
+    let mut walk = Walk::new(Properties(HashSet::new()));
+    walk.set_ontology(onto);
+    let mut roles: HashSet<RoleId> = walk
+        .into_visit()
+        .0
+        .iter()
+        .filter(|p| {
+            !matches!(
+                p.as_str(),
+                "http://www.w3.org/2002/07/owl#topObjectProperty"
+                    | "http://www.w3.org/2002/07/owl#bottomObjectProperty"
+            )
+        })
+        .filter_map(|p| vocab.role_id(p))
+        .collect();
+    for rule in &check.rules {
+        roles.extend(rule.roles.iter().map(|(r, _, _)| *r));
+        if let owl_dl_core::rules::CheckHead::Role(r, _, _) = rule.head {
+            roles.insert(r);
+        }
+    }
+    let known: Vec<_> = seed
+        .iter()
+        .filter_map(|(s, p, o)| {
+            Some((
+                vocab.individual_id(s)?,
+                vocab.role_id(p)?,
+                vocab.individual_id(o)?,
+            ))
+        })
+        .collect();
+    let found = crate::rules_last::possible_edges(internal, &known, &roles)?;
+    if std::env::var_os("RUSTDL_TRACE").is_some() {
+        eprintln!(
+            "property values: {} assertions the rules may entail (cut: {})",
+            found.edges.len(),
+            found.cut
+        );
+    }
+    Some(found.edges)
 }
 
 /// Inferred OBJECT property values over named individuals: the sound
@@ -458,9 +527,10 @@ pub fn inferred_object_property_values<A: ForIRI>(
     // returns `Err(Inconsistent)` on a clash. #369's lazy check runs once, below,
     // on the prepared ontology, not on the seed.
     let internal = convert_ontology(onto)?;
-    let seed = crate::materialize_object_property_assertions_from(&internal)?;
+    let seed = crate::object_property_seed(&internal)?;
     let mut seed_set: HashSet<(String, String, String)> = seed.iter().cloned().collect();
     let mut triples = seed.clone();
+    triples.retain(|(_, p, _)| !crate::is_helper_role(p));
     let object_properties = named_object_properties(&internal);
 
     // Honest `incomplete` initialization (review Fix 2, "proper" pass): gate
@@ -478,6 +548,8 @@ pub fn inferred_object_property_values<A: ForIRI>(
     // for the full enumerated whitelist.
     let mut incomplete = !object_property_edge_complete(&internal);
     let mut no_verdict = false;
+
+    let extra = rule_candidates(onto, &internal, &seed);
 
     // `from_internal` clones `internal.vocabulary` before consuming
     // `internal`, so `prepared.vocabulary` resolves the same IRI ↔ id mapping
@@ -498,7 +570,23 @@ pub fn inferred_object_property_values<A: ForIRI>(
         }
     }
 
+    let mut entailed = |a, r, b, deadline| -> Result<bool, ReasonError> {
+        Ok(
+            match prepared.consistent_with_extra(&[], &[(a, r, b)], deadline) {
+                // #462: no verdict, so not entailed (`incomplete` is already set). Only
+                // a deadline-free probe's `NoVerdict`, or (#475) a stalled one, is an
+                // internal limit.
+                Err(ReasonError::NoVerdict) => {
+                    no_verdict |= crate::no_verdict_is_a_bug(deadline);
+                    false
+                }
+                r => r? == Some(false),
+            },
+        )
+    };
     let candidate_pairs = candidate_extension_pairs(&seed_ids);
+    // Kept for the rules only.
+    let mut tried: HashSet<(IndividualId, RoleId, IndividualId)> = HashSet::new();
     for (a, b) in candidate_pairs {
         let a_iri = vocab.individual_iri(a).to_string();
         let b_iri = vocab.individual_iri(b).to_string();
@@ -509,19 +597,40 @@ pub fn inferred_object_property_values<A: ForIRI>(
                 continue;
             }
             incomplete = true;
-            let deadline = pair_deadline.map(|d| Instant::now() + d);
-            let entailed = match prepared.consistent_with_extra(&[], &[(a, r, b)], deadline) {
-                // #462: no verdict, so not entailed (`incomplete` is already set). Only
-                // a deadline-free probe's `NoVerdict`, or (#475) a stalled one, is an
-                // internal limit.
-                Err(ReasonError::NoVerdict) => {
-                    no_verdict |= crate::no_verdict_is_a_bug(deadline);
-                    false
-                }
-                r => r? == Some(false),
-            };
+            if extra.is_some() {
+                tried.insert((a, r, b));
+            }
+            let entailed = entailed(a, r, b, pair_deadline.map(|d| Instant::now() + d))?;
             if entailed {
                 // KB ∪ {¬R(a,b)} is inconsistent ⇒ R(a,b) is entailed.
+                seed_set.insert(candidate.clone());
+                triples.push(candidate);
+            }
+        }
+    }
+
+    if let Some(extra) = extra {
+        // A model shows no more than what one engine found, and the way without a model misses
+        // some: never the full answer for certain.
+        incomplete = true;
+        let end = Instant::now() + RULE_CANDIDATE_TIME;
+        let mut left = RULE_CANDIDATES;
+        for (a, r, b) in extra {
+            let candidate = (
+                vocab.individual_iri(a).to_string(),
+                vocab.role_iri(r).to_string(),
+                vocab.individual_iri(b).to_string(),
+            );
+            if tried.contains(&(a, r, b)) || seed_set.contains(&candidate) {
+                continue;
+            }
+            let now = Instant::now();
+            if left == 0 || now >= end {
+                break;
+            }
+            left -= 1;
+            let deadline = pair_deadline.map_or(end, |d| end.min(now + d));
+            if entailed(a, r, b, Some(deadline))? {
                 seed_set.insert(candidate.clone());
                 triples.push(candidate);
             }

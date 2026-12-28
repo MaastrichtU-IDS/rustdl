@@ -204,3 +204,61 @@ EquivalentClasses(:W ObjectSomeValuesFrom(:R ObjectSomeValuesFrom(ObjectInverseO
         assert!(holds(&json, "X", "W") && !holds(&json, "Y", "W"), "{json}");
     }
 }
+
+/// With rules, `classify` closes two ontologies: with the rules lowered to axioms, for the
+/// consistency, and without them, for the classes if the rules cannot change those.
+#[test]
+fn rules_and_inverse_roles_together() {
+    let with = |tag: &str, body: &str, head: &str, more: &str| {
+        let ontology = SRC.trim_end().strip_suffix(')').unwrap();
+        let x = "Variable(<urn:swrl:var#x>)";
+        let src = format!(
+            "{ontology}Declaration(Class(:P)) Declaration(Class(:Q)) Declaration(Class(:L))\n\
+             Declaration(NamedIndividual(:b)) ClassAssertion(:P :b)\n\
+             DLSafeRule(Body(ClassAtom(:{body} {x})) Head(ClassAtom(:{head} {x})))\n{more})\n"
+        );
+        Fixture::of(tag, &src)
+    };
+    let full = &["classify", "--json", "--pair-timeout-ms", "0"][..];
+    let beside = with("rule-beside", "T", "Z", "");
+    // `L` lists an individual, so the rule gives it the superclass `A`.
+    let listed = with(
+        "rule-listed",
+        "P",
+        "A",
+        "SubClassOf(ObjectOneOf(:b) :Q) SubClassOf(:L ObjectOneOf(:b))\n",
+    );
+    for f in [&beside, &listed] {
+        let (off, _) = f.run(&[], full, &[]);
+        let (on, _) = f.run(&[ON], full, &[]);
+        for name in ["consistent", "direct_subsumptions", "unsatisfiable"] {
+            assert_eq!(field(&off, name), field(&on, name), "{name}");
+        }
+        assert_eq!(field(&on, "consistent"), true);
+        // The closure alone needs the flag for the same answer.
+        let (fast_off, _) = f.run(&[], FAST, &[]);
+        let (fast, _) = f.run(&[ON], FAST, &[]);
+        assert!(!holds(&fast_off, "A", "F") && holds(&fast, "A", "F"));
+        assert_eq!(field(&fast, "unsatisfiable"), field(&on, "unsatisfiable"));
+    }
+    let (fast, _) = listed.run(&[ON], FAST, &[]);
+    assert!(holds(&fast, "L", "A"), "{fast}");
+    // Both closures follow the inverse: there is one more to cut. For `listed` the rules stay.
+    let env = [ON, ("RUSTDL_SAT_INVERSE_MAX", "1")];
+    let bound = |f: &Fixture| {
+        let (json, _) = f.run(&env, full, &[]);
+        field(&json, "saturation_inverse_cuts")["bound"]
+            .as_u64()
+            .unwrap()
+    };
+    let plain = bound(&Fixture::new("rule-none"));
+    assert!(plain > 0 && bound(&beside) > plain && bound(&listed) > 0);
+    // Only an inverse role shows that nothing is in `X`.
+    let clash = with("rule-clash", "P", "X", "");
+    for env in [&[][..], &[ON]] {
+        for command in [full, &["consistent", "--json"]] {
+            let (json, _) = clash.run(env, command, &[]);
+            assert_eq!(field(&json, "consistent"), false, "{json}");
+        }
+    }
+}

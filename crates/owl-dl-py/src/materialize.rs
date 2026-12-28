@@ -102,18 +102,25 @@ pub(crate) fn materialize_inferred_class_assertions(
 /// Returns every inferred object property assertion `(subject, property, object)`
 /// entailed over named individuals (asserted + derived via property hierarchy /
 /// inverse / symmetric / role chains / transitivity). Sound under-approximation
-/// (no anonymous-witness or disjunctive-derived edges). Raises if the ontology is
-/// inconsistent.
+/// (no anonymous-witness, disjunctive-derived or rule-derived edges). Raises if the
+/// ontology is inconsistent. The second element is `["object-rules"]` when SWRL rules were
+/// applied, else empty.
 #[pyfunction]
 #[allow(clippy::type_complexity)]
 pub(crate) fn materialize_inferred_property_assertions(
     path: &str,
-) -> PyResult<(Vec<(String, String, String)>, bool, bool, u64)> {
+) -> PyResult<(Vec<(String, String, String)>, Vec<String>, bool, bool, u64)> {
     let ontology = load::load_path_noted(path)?;
     let (rows, s) = owl_dl_reasoner::materialize_object_property_assertions_reporting(&ontology)
         .map_err(reason_error_to_py)?;
+    let gaps = if s.rule_values_may_be_missing {
+        vec!["object-rules".to_owned()]
+    } else {
+        Vec::new()
+    };
     Ok((
         rows,
+        gaps,
         s.consistency_undetermined,
         s.relies_on_trusted_consistency,
         s.string_check_incomplete,

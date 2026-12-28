@@ -1,6 +1,6 @@
 # Architecture roadmap
 
-Updated 2026-12-27, after 0.8.3. The previous version, written in May 2026, is archived in
+Updated 2026-12-28, after 0.8.3. The previous version, written in May 2026, is archived in
 [`architecture-roadmap-2026-05.md`](architecture-roadmap-2026-05.md).
 
 This page says what to work on next and how to tell when it is done. The order is a proposal by
@@ -10,7 +10,7 @@ the project manager. A change of a default or a release still needs the maintain
 
 The latest full run classified all 1,920 files of the ORE sample with the build that became 0.8.3
 (`3451e2cc`), one thread per file, at the default budgets. The table predates the changes listed
-under priorities 0 and 1. A new full run comes with the next release.
+under priorities 0 and 1 and under [2026-12-28](#2026-12-28-shared-model-checks-and-uberon). A new full run comes with the next release.
 
 | Outcome | Files |
 |---|---:|
@@ -34,11 +34,90 @@ Three gaps follow from this table:
    (priority 1). Most are in the wedge's main search.
 3. **The wedge can still miss things without knowing it.**
    [#876](https://github.com/MaastrichtU-IDS/rustdl/issues/876) (a constraint that arrives late) and [#883](https://github.com/MaastrichtU-IDS/rustdl/issues/883)
-   (reflexive roles) are closed. [#892](https://github.com/MaastrichtU-IDS/rustdl/issues/892) (rules hidden behind a blocked node)
+   (reflexive roles) are closed, and so is [#902](https://github.com/MaastrichtU-IDS/rustdl/issues/902) (inverse roles, fixed by
+   [#904](https://github.com/MaastrichtU-IDS/rustdl/pull/904)). [#896](https://github.com/MaastrichtU-IDS/rustdl/issues/896) (a subsumption through a chain of inverse predecessors), [#892](https://github.com/MaastrichtU-IDS/rustdl/issues/892) (rules hidden behind a blocked node)
    and part of [#674](https://github.com/MaastrichtU-IDS/rustdl/issues/674) (role chains) are open. The shapes reported
    in [#661](https://github.com/MaastrichtU-IDS/rustdl/issues/661) are fixed and it is closed, but its cause remains:
-   the wedge's model is still not checked. Fixing one shape at a time works, but does not show that
+   by default the wedge's model is still not checked. Fixing one shape at a time works, but does not show that
    no other shape is left.
+
+## 2026-12-28: shared model, checks and Uberon
+
+### Merged since 2026-12-27
+
+| PR | What | Default |
+|---|---|---|
+| [#895](https://github.com/MaastrichtU-IDS/rustdl/pull/895) | The finite-model checker indexes the model once. On two ORE files the check went from 21–33% of the measured phases to 4–5%. | on (finite-model command only) |
+| [#897](https://github.com/MaastrichtU-IDS/rustdl/pull/897) | The finite-model search encodes only what the query can reach. 210 instead of 197 of 215 queries give a checked model within 60 s. | on (finite-model command only) |
+| [#898](https://github.com/MaastrichtU-IDS/rustdl/pull/898) | `classify` skips classes whose saturation result is proved complete. `ore_ont_4208`: 401 to 55 CPU-s, same content. | off: `RUSTDL_SKIP_PROVEN_SEARCHES=1` |
+| [#899](https://github.com/MaastrichtU-IDS/rustdl/pull/899) | `classify` does not trust a wedge model that fails the block check. It finds the miss in [#896](https://github.com/MaastrichtU-IDS/rustdl/issues/896). On 902 ORE files: same answers, CPU +8%, two files newly `incomplete`. | off: `RUSTDL_WEDGE_DISTRUST_INVALID=1` |
+| [#901](https://github.com/MaastrichtU-IDS/rustdl/pull/901) | One finite model for all classes, checked against the source axioms (`rustdl shared-model`). | hidden diagnostic |
+| [#903](https://github.com/MaastrichtU-IDS/rustdl/pull/903) | `classify` takes non-subsumptions from that model. | off: `RUSTDL_SHARED_MODEL=1` |
+| [#904](https://github.com/MaastrichtU-IDS/rustdl/pull/904) | Fixes [#902](https://github.com/MaastrichtU-IDS/rustdl/issues/902): an inconsistency through an inverse role over two or more edges was missed. GALEN CPU 8.3 to 6.5 s. | on |
+| [#907](https://github.com/MaastrichtU-IDS/rustdl/pull/907) | The shared model works in batches and proves classes empty. Full Uberon without its three `ObjectOneOf` axioms, in the `shared-model` command: 7,356 CPU-s, 2.1 GB, 25,916 of 26,739 classes certified, 352 of the 495 empty classes proved, no conflict with KM. | off: `RUSTDL_SHARED_MODEL=1` |
+
+Shared model, CPU seconds with the flag off and on, as measured in [#903](https://github.com/MaastrichtU-IDS/rustdl/pull/903) on a busy host:
+
+| File | Off | On |
+|---|---:|---:|
+| GALEN | 10.9 | 5.4 |
+| wine (the model is not used) | 2.2 | 2.2 |
+| `ore_ont_16444` | 529, `incomplete` | 24, complete |
+| `ore_ont_4208` | 401, `incomplete` | 188, complete |
+
+It needs an ontology without data axioms, nominals and `SameIndividual`. Making it a default needs
+the full ORE run.
+
+**Open:**
+[#896](https://github.com/MaastrichtU-IDS/rustdl/issues/896) (the miss stays without the flag),
+[#892](https://github.com/MaastrichtU-IDS/rustdl/issues/892),
+and [#900](https://github.com/MaastrichtU-IDS/rustdl/issues/900) (nested exact cardinalities take exponential time and memory).
+
+### Uberon (release 2026-11-05)
+
+Measured on 2026-12-27. rustdl's default `classify` gave no answer on full Uberon in runs of about
+two minutes. Its saturation engine alone (`--saturation-only`) answers, and misses, against KM's
+answer, **169
+subsumptions and 495 unsatisfiable classes**. HermiT confirmed all of them on small axiom subsets.
+No proof uses the SWRL rules or an individual.
+
+| Added to saturation (cumulative), in a separate prover | of 169 | of 495 |
+|---|---:|---:|
+| nothing | 0 | 0 |
+| full inverse roles | 48 | 352 |
+| and dropping the refuted members of a union | 165 | 486 |
+| and at-least counting, case join, at-most counting | 169 | 495 |
+
+The counts are for a test prover, not for a change to rustdl. The cost of the later steps in
+rustdl is not measured. Whether anything is entailed that KM also misses was not checked.
+
+### Comparison with KM
+
+KM v2.1.3 (released 2026-12-27), one run at a time, 3 cores, 900 s limit. Where both reasoners
+finish, the answers are the same. KM v1.7.0 gave the same answers on the first four files and did
+not finish the last. The times are CPU
+seconds on a busy machine; rustdl's come from other runs, so read them as rough.
+
+| File | Subsumption pairs | KM v2.1.3 | rustdl | rustdl, `RUSTDL_SHARED_MODEL=1` |
+|---|---:|---:|---:|---:|
+| GALEN | 28,007 | 1.6 | 7.7 | 4.3 |
+| wine | 653 | 1.0 | 2.2 | 2.1 |
+| `ore_ont_16444` | 1,189,232 | 11 | 529, `incomplete` | 24 |
+| `ore_ont_4208` | 372,314 | 23 | 401, `incomplete` | 188 |
+| `ore_ont_1066` | 141,380 | 120 | not done | not done in 97 s |
+
+Neither KM version finished the Uberon human view, `ore_ont_11553`, `11196` or `15695` in 900 s.
+rustdl classifies the human view with the shared model in 226 CPU seconds, with 99 pairs left open.
+KM v2.1.3 did not finish full Uberon in 900 s; its author's run with an unreleased build took
+8,988 s and about 180 GB. That run was not repeated here.
+
+### In progress (not merged)
+
+- **Inverse roles in saturation** (branch `feature/saturation-inverse`, `RUSTDL_SAT_INVERSE=1`, off
+  by default): on full Uberon it finds 48 of the 169 and 352 of the 495, for 12 to 15 CPU-minutes
+  instead of one, and 7.5 GB. These are the same 352 classes that the shared model proves.
+- **Union elimination** in saturation: the next step after it. Not started on that branch.
+- **SWRL rules** (pull request [#905](https://github.com/MaastrichtU-IDS/rustdl/pull/905), open).
 
 ## Rules for all work below
 
@@ -64,8 +143,10 @@ Three gaps follow from this table:
 - **Still missed silently** ([#892](https://github.com/MaastrichtU-IDS/rustdl/issues/892)): rules with a class premise three or more steps
   deep, rules whose premise names only a role, and some rarer shapes. The list is in
   [blocking-obligations](assurance/blocking-obligations.md).
-- **Next:** first a signal for these cases, measured on real ontologies. A fix only if real
-  ontologies are affected: on 706 ORE files none of these fixes changed an answer.
+- **Opt-in check:** [#899](https://github.com/MaastrichtU-IDS/rustdl/pull/899) finds many of these misses with `RUSTDL_WEDGE_DISTRUST_INVALID=1` (see
+  [2026-12-28](#2026-12-28-shared-model-checks-and-uberon)). Without the flag they are still silent.
+- **Next:** by default, first a signal for these cases, measured on real ontologies. A fix only if
+  real ontologies are affected: on 706 ORE files none of the earlier fixes changed an answer.
 - **GALEN cost:** the median was 9.6 s before [#886](https://github.com/MaastrichtU-IDS/rustdl/pull/886) and [#889](https://github.com/MaastrichtU-IDS/rustdl/pull/889). On `main` with [#886](https://github.com/MaastrichtU-IDS/rustdl/pull/886),
   [#889](https://github.com/MaastrichtU-IDS/rustdl/pull/889) and [#891](https://github.com/MaastrichtU-IDS/rustdl/pull/891) it was 7.9 s, and with [#890](https://github.com/MaastrichtU-IDS/rustdl/pull/890) 7.6 s. These were measured at different
   times, so they are only indicative.
@@ -117,9 +198,10 @@ One idea remains: index the conjunction matching in rule firing and back-folding
 change, it risks missed matches, and there is no reliable estimate of the files it would recover.
 **Decision: not now.**
 
-**What comes next:** for the files with very many classes, the open question is how to run fewer
-class tests, not faster ones. An investigation is counting for how many classes the saturation
-result is already complete, and under which condition a test can be skipped safely.
+**Fewer class tests:** for the files with very many classes, the question was how to run fewer
+class tests, not faster ones. Two opt-in answers are merged: skipping classes whose saturation
+result is proved complete ([#898](https://github.com/MaastrichtU-IDS/rustdl/pull/898)), and the shared model ([#903](https://github.com/MaastrichtU-IDS/rustdl/pull/903)). See
+[2026-12-28](#2026-12-28-shared-model-checks-and-uberon).
 
 ### 2. Prove "satisfiable" answers instead of trusting them
 
@@ -134,10 +216,10 @@ It lands as small pull requests, extracted from current `main`. The merged part 
 
 1. Bounded model search and the independent checker. **Merged** ([#885](https://github.com/MaastrichtU-IDS/rustdl/pull/885)).
 2. Regression fixtures and certificate validation. **Merged** ([#888](https://github.com/MaastrichtU-IDS/rustdl/pull/888)).
-3. Indexed checking. **In progress**, starting with a measurement of whether checking is slow at
-   all.
-4. Incremental and compact SAT encoding.
-5. Reuse of checked models across classes and elements.
+3. Indexed checking. **Merged** ([#895](https://github.com/MaastrichtU-IDS/rustdl/pull/895)).
+4. Incremental and compact SAT encoding. A compact encoding is **merged** ([#897](https://github.com/MaastrichtU-IDS/rustdl/pull/897)).
+5. Reuse of checked models across classes and elements. One shared model for all classes is
+   **merged**, off by default ([#901](https://github.com/MaastrichtU-IDS/rustdl/pull/901), [#903](https://github.com/MaastrichtU-IDS/rustdl/pull/903)).
 6. Witness-aware rules for inverse roles and inverse chains.
 7. Scheduling, adaptive sizes and budgets.
 
@@ -187,14 +269,13 @@ pull request, [#890](https://github.com/MaastrichtU-IDS/rustdl/pull/890), now me
 
 | Work | Can start | Conflicts with |
 |---|---|---|
-| 0. Signal for [#892](https://github.com/MaastrichtU-IDS/rustdl/issues/892) | now | other changes to `hyper.rs` |
+| 0. Default signal for [#892](https://github.com/MaastrichtU-IDS/rustdl/issues/892) | now | other changes to `hyper.rs` |
 | 1. Fewer class tests | now | other changes to `classify.rs`; other timing runs on the same machine |
-| 2. Indexed checking (item 3) | in progress | other changes to the finite-model code |
-| 2. Items 4 and 5 | after item 3 | other changes to the finite-model code |
+| 2. The rest of items 4 and 5 | now | other changes to the finite-model and shared-model code |
 | 2. Inverse-role rules (item 6) | now | other changes to saturation |
 | 2. Scheduling (item 7) | after items 1 to 5 | other changes to `classify.rs` |
 | 3. Assurance | now | nothing |
-| 4. Incremental, beyond EL | after the checker lands | 2, item 5 (shared model storage) |
+| 4. Incremental, beyond EL | now (the checker has landed) | 2, item 5 (shared model storage) |
 
 Only one series at a time should change deadlines, `incomplete` reporting or candidate order in
 `classify.rs`.

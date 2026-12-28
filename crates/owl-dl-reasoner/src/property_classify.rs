@@ -103,6 +103,10 @@ pub struct ConsistencySignals {
     /// invents one, so a non-zero count means the KB may be inconsistent. Always 0 on the
     /// light route, which runs no string check.
     pub string_check_incomplete: u64,
+    /// SWRL rules were applied. The materialized property assertions close the asserted
+    /// ones under the property axioms and do not read the rules, so an assertion that a
+    /// rule derives may be missing. Set by those surfaces only.
+    pub rule_values_may_be_missing: bool,
 }
 
 impl ConsistencySignals {
@@ -383,6 +387,7 @@ fn decide_converted(
             consistency_undetermined,
             relies_on_trusted_consistency,
             unencoded_chain_block_sats,
+            rule_values_may_be_missing: false,
             string_check_incomplete,
         },
     })

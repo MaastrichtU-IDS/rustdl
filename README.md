@@ -61,11 +61,15 @@ individuals**, **disjointness**, and complex (anonymous **Manchester**)
 **class-expression** satisfiability / entailment / instances — all sound, each
 reporting an `incomplete` flag.
 
+**SWRL rules** are read and applied by every command as DL-safe rules; see
+[SWRL rules](#swrl-rules) for what is supported.
+
 **Sound under-approximation (dropped *and reported*, never an error):** any axiom
 the conversion can't represent — the narrow datatype tail (nested composite
 ranges like `DataComplementOf(DataUnionOf(…))`, `∀` / range / cardinality *over* a
 union or complement, unparseable / cross-datatype literals), plus `HasKey`, SWRL
-rules, unresolved `Import`s (rustdl never loads an imported ontology: merge the
+rules with a built-in atom or a data variable that more than one atom uses,
+unresolved `Import`s (rustdl never loads an imported ontology: merge the
 import closure first, e.g. `robot merge`, and remove the `Import` declarations),
 and other unsupported constructs. Reasoning proceeds over the supported
 fragment; the dropped axioms are surfaced as a count-by-kind diagnostic
@@ -74,6 +78,62 @@ depending on them may be missed, never falsely asserted. String datatypes
 (`xsd:pattern`, length facets, the derived string types) have their own page:
 [`docs/string-datatypes.md`](docs/string-datatypes.md) says what is exact, what is
 weakened or dropped, and which signal reports it.
+
+## SWRL rules
+
+rustdl reads SWRL rules in every input format and applies them in every command. There is
+nothing to switch on. For example, with this ontology:
+
+```
+ObjectPropertyAssertion(:hasParent :Anna :Bram)
+ObjectPropertyAssertion(:hasBrother :Bram :Carl)
+ClassAssertion(:Doctor :Carl)
+SubClassOf(ObjectSomeValuesFrom(:hasUncle :Doctor) :HasDoctorUncle)
+
+# hasParent(x, y) and hasBrother(y, z) -> hasUncle(x, z)
+DLSafeRule(
+  Body(ObjectPropertyAtom(:hasParent Variable(<urn:swrl:var#x>) Variable(<urn:swrl:var#y>))
+       ObjectPropertyAtom(:hasBrother Variable(<urn:swrl:var#y>) Variable(<urn:swrl:var#z>)))
+  Head(ObjectPropertyAtom(:hasUncle Variable(<urn:swrl:var#x>) Variable(<urn:swrl:var#z>))))
+```
+
+`rustdl realize` reports that Anna is a `HasDoctorUncle`, and `rustdl property-values` lists that
+Carl is her uncle. To ask which axioms and rules make it so (with full IRIs):
+
+```sh
+rustdl justify family.ofn property <Anna> <hasUncle> <Carl>
+```
+
+**Rules apply to named individuals only.** This is the usual "DL-safe" reading. If the ontology
+only says that Anna has *some* parent, without naming one, the rule above doesn't apply to that
+parent.
+
+| Rule atom | Supported |
+|---|---|
+| class, including class expressions | yes |
+| object property | yes |
+| `sameAs`, `differentFrom` | yes |
+| data property | yes, unless several atoms share the same data variable |
+| built-in, such as `swrlb:add` or `swrlb:greaterThan` | no |
+
+- **Skipped rules are reported.** A rule with an unsupported atom is skipped as a whole and
+  counted in `dropped`, with the reason. rustdl may then miss answers, but it doesn't give wrong
+  ones because of it.
+- **Large rules.** A rule is also skipped if it would become more than 100,000 axioms.
+  `RUSTDL_RULE_GROUNDING_MAX` changes that limit.
+- **Speed.** rustdl first looks for a model without the rules and checks the rules on it. It only
+  does the full work if a rule fails there or is in doubt. `RUSTDL_RULES_LAST=0` turns this step
+  off. Ontologies with many individuals or nominals can still take much longer than without rules.
+- **Long chains.** A rule that extends its own property, such as `r(x, y), r(y, z) -> r(x, z)`,
+  is slow on long chains. With 300 individuals in a row, `consistent` gives no verdict.
+- **Lists of property assertions.** `property-values` also lists the object property assertions
+  that rules derive. It proves each one, and tries at most 10,000 assertions in at most a minute
+  for the rules, so it says that some may be missing. It doesn't look for data values that rules
+  derive. `realize --properties` lists neither, and says so. `justify` answers for a single
+  assertion.
+
+[The design](docs/superpowers/specs/2026-12-27-swrl-rules-design.md) has the exact semantics and
+the reasons behind them.
 
 ## Crates
 

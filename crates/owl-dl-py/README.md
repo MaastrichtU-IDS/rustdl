@@ -220,13 +220,15 @@ not provably complete on all of SROIQ. `saturation_only` and
 `per_pair_timeout_ms` are sound-but-incomplete by construction.
 
 Axioms the conversion cannot represent (data-property and datatype axioms outside
-the recognized preprocessing patterns, `HasKey`, SWRL rules, and `Import`
+the recognized preprocessing patterns, `HasKey`, SWRL rules with a
+built-in atom or a data variable that more than one atom uses, and `Import`
 declarations, which are never resolved) are dropped rather
 than raising an error: reasoning proceeds over the rest, a sound
 under-approximation. Every query then emits `DroppedAxiomsWarning` (#597), and
 `dropped_axioms(path)` reports their kinds and counts. An axiom kept in a weaker form
 is counted too, under an `approximated (…)` kind: every axiom using `xsd:date`, which is
-outside the OWL 2 datatype map and has no disjointness from other datatypes (#759). Role
+outside the OWL 2 datatype map and has no disjointness from other datatypes (#759). Other
+SWRL rules are applied as DL-safe rules, over the named individuals. Role
 chains longer than 2 are supported (decomposed into length-2 chains).
 
 See the [project documentation](https://github.com/MaastrichtU-IDS/rustdl) for

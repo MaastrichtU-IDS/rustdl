@@ -14,6 +14,23 @@ All notable changes to rustdl are documented here. Format is based on
   `--global-timeout-ms` and has bounds for its contexts and memory (`RUSTDL_SAT_INVERSE_MAX`). If it
   stops early, a note and the new `saturation_inverse_cuts` of the JSON outputs say so, and what it
   found stays. It does not change `completeness_guaranteed`.
+- SWRL rules are applied, by every command and in every input syntax, as DL-safe rules: their
+  variables range over the named individuals. Class, object property, `sameAs`,
+  `differentFrom` and data property atoms are supported. A rule with a built-in atom, or
+  with a data variable that more than one atom uses, is still dropped as a whole and
+  counted in `dropped` with its reason, as is a rule that would become more than
+  `RUSTDL_RULE_GROUNDING_MAX` axioms (default 100,000; `0` drops every rule that says
+  something). Rules are first checked on a model of the ontology without them, and reasoned with
+  only if some instance fails there or is in doubt; a "consistent" from that check is reported
+  as `relies_on_trusted_consistency`. `RUSTDL_RULES_LAST=0` turns the check off. On an ontology
+  with many individuals or nominals, applying rules can still take much longer than skipping them did.
+  A rule that closes a role under itself, such as `r(x,y), r(y,z) → r(x,z)`, is slow on long
+  chains: `consistent` gives no verdict on 300 individuals in a row. `property-values` (Python:
+  `object_property_values`) lists the object property assertions that rules derive; it proves
+  each one and tries at most 10,000, for at most a minute. `realize --properties` and
+  Python's `materialize_inferred_property_assertions` and
+  `materialize_inferred_data_property_assertions` do not list the assertions that rules derive;
+  they say so with a note or a `StructuralGapWarning`.
 - [`rustdl finite-model`](docs/finite-model.md) searches bounded domains and independently
   checks witnesses for consistency, class satisfiability and failed subsumption.
 - `rustdl finite-model --write-certificate` saves a checked model as a versioned JSON
@@ -23,9 +40,12 @@ All notable changes to rustdl are documented here. Format is based on
   model shared by all classes, check it against the axioms of the input, and take
   non-subsumptions from it instead of searching a model per class. Pairs and classes the
   model leaves open are decided as before. It helps large ontologies outside the fragment
-  saturation decides, needs an ontology without data axioms, nominals and `SameIndividual`,
-  and changes neither `completeness_guaranteed` nor the meaning of `incomplete`. The new
+  saturation decides, needs an ontology without data axioms, `ObjectHasValue` and
+  `SameIndividual`, and changes neither `completeness_guaranteed` nor the meaning of `incomplete`. The new
   `shared_model` object of `classify --json` says what it contributed, or why it was not used.
+  An ontology that is too large to build for at once is done in batches of classes. A class
+  for which the construction runs into a clash is reported empty once the wedge or the
+  tableau proves that from the few axioms behind the clash.
 - Experimental, off by default: `RUSTDL_SKIP_PROVEN_SEARCHES=1` makes `classify` skip the
   per-class search for classes whose saturation result is proved complete, because every
   axiom that can say something about them is in the fragment saturation decides. It helps
@@ -52,6 +72,8 @@ All notable changes to rustdl are documented here. Format is based on
   with nominals can still lose answers at either level.
 
 ### Fixed
+- `property-values`, `realize --properties` and Python's `materialize_*` no longer list edges of the
+  internal helper roles (`urn:rustdl-aux-role:…`) that a chain of three or more properties is split into.
 - `consistent` and `classify` find inconsistencies, and `realize` finds types, that travel
   from individual to individual through an inverse or symmetric role. The hypertableau did
   not retry a rule when the class it needs arrived at a neighbour on the other side of a

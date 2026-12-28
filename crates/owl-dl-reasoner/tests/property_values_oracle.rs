@@ -30,6 +30,38 @@ fn onto(src: &str) -> SetOntology<RcStr> {
     .0
 }
 
+/// A chain of three is split with a helper role. Its edges are not part of any answer.
+#[test]
+fn helper_roles_of_long_chains_are_not_listed() {
+    let o = onto(
+        r"Prefix(:=<http://ex/#>)
+          Ontology(<http://ex/>
+            SubObjectPropertyOf(ObjectPropertyChain(:p :q :r) :s)
+            ObjectPropertyAssertion(:p :a :b) ObjectPropertyAssertion(:q :b :c)
+            ObjectPropertyAssertion(:r :c :d))",
+    );
+    let wanted: Vec<(String, String, String)> = [
+        ("a", "p", "b"),
+        ("a", "s", "d"),
+        ("b", "q", "c"),
+        ("c", "r", "d"),
+    ]
+    .map(|(a, p, b)| {
+        (
+            format!("http://ex/#{a}"),
+            format!("http://ex/#{p}"),
+            format!("http://ex/#{b}"),
+        )
+    })
+    .to_vec();
+    assert_eq!(
+        inferred_object_property_values(&o, None).unwrap().triples(),
+        wanted
+    );
+    let listed = owl_dl_reasoner::materialize_object_property_assertions(&o).unwrap();
+    assert_eq!(listed, wanted);
+}
+
 /// Symmetric(:r); r(a,b) ⇒ r(b,a) entailed. Both directions are already in the
 /// `materialize_object_property_assertions` seed (the `ABox` saturator closes
 /// symmetric roles), so this exercises the seed-surfacing path, not the

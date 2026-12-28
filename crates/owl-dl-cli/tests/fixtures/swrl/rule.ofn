@@ -1,0 +1,13 @@
+Prefix(:=<http://e/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://e/o>
+Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:C))
+Declaration(ObjectProperty(:r)) Declaration(ObjectProperty(:s))
+Declaration(NamedIndividual(:a)) Declaration(NamedIndividual(:b)) Declaration(NamedIndividual(:c))
+ClassAssertion(:A :a) ClassAssertion(:C :c)
+ObjectPropertyAssertion(:r :a :b) ObjectPropertyAssertion(:r :b :c)
+DifferentIndividuals(:a :b)
+DLSafeRule(Body(ClassAtom(:A Variable(<urn:swrl:var#x>)) ObjectPropertyAtom(:r Variable(<urn:swrl:var#x>) Variable(<urn:swrl:var#y>)) DifferentIndividualsAtom(Variable(<urn:swrl:var#x>) Variable(<urn:swrl:var#y>))) Head(ObjectPropertyAtom(:s Variable(<urn:swrl:var#y>) :c) ClassAtom(:B Variable(<urn:swrl:var#y>))))
+DLSafeRule(Body(ObjectPropertyAtom(:s Variable(<urn:swrl:var#x>) Variable(<urn:swrl:var#y>))) Head(SameIndividualAtom(Variable(<urn:swrl:var#y>) :c) ClassAtom(ObjectSomeValuesFrom(:r :A) Variable(<urn:swrl:var#y>))))
+)

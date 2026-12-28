@@ -133,6 +133,10 @@ preparation: the closure under all other rules is complete, and the command goes
 Not covered: a saturation on another thread, and the time that the engine itself needs with
 `--saturation-only`, which has no limit without the flag either.
 
+With SWRL rules, `classify` closes the ontology with the rules lowered to axioms, and then, if the
+rules cannot change the classes, the one without them. The flag works on both: the lowered rules are
+axioms like others here.
+
 A command can saturate more than once (`classify` does so again for the wedge's seeds and in the
 consistency check), and each time the contexts are built again. To share them is left for later.
 
@@ -153,9 +157,9 @@ negation or a nested universal.
 ## Step 2
 
 Not started. Of the 121 subsumptions that full Uberon still misses, 117 are below
-`UBERON_0010000` (multicellular anatomical structure). It comes from the domain and the range of
-`RO_0002207` (directly develops from), both `CL_0000000 ⊔ UBERON_0010000`: a class with such an edge
-is one of the two, and what the edge or a neighbour says rules out the cell.
+`UBERON_0010000` (multicellular anatomical structure). The only unions with that
+class are the domain and the range of `RO_0002207` (directly develops from), both
+`CL_0000000 ⊔ UBERON_0010000`: a class with such an edge is one of the two, and what the edge or a neighbour says rules out the cell.
 
 *Rule.* A union `c ⊑ D₁ ⊔ … ⊔ Dₙ` belongs to a context like any other fact, from a subsumer, a
 domain, or a push over an edge (a range). `Dᵢ` is out if
@@ -183,12 +187,23 @@ context is a context: `x ∈ c` is in one of the `Dᵢ`, and not in one whose co
 - The one-round argument must be made again. `L` stays monotone, but the engine's own unions
   (`beyond_contexts` today) could then be dropped from the list.
 
-*Cost.* The cases are up to `n` more contexts for each context with an open union, and nested unions
-multiply: a case whose own members bring a further union gets cases again. Bounds: only wanted
-unions, rule 1 before rule 2, at most one level of nesting at first, and no cases for a union with a
-member that the context has. How many contexts Uberon would need is not measured. Only 9 of its
-axioms have an `∃` over `RO_0002207`, so few may be enough. A first experiment that only counts the
-contexts with an open, wanted union would tell, before any rule is written. The bounds and signals of step 1 cover the rest.
+*How contexts multiply.* A context with one open union of `n` members gets up to `n` more. With `k`
+open unions, a case context has `k - 1` of them open again, so up to `nᵏ` in the worst case, and a
+member that brings a union of its own adds to that. So: only wanted unions, rule 1 before rule 2, no
+cases for a union with a member that the context has, and at first no cases inside a case. This
+last limit makes it at most `1 + Σ nᵢ` for each context of step 1.
+
+*Bound and signal.* Case contexts count for `RUSTDL_SAT_INVERSE_MAX`, the memory estimate and the
+deadline, with the same signals. A union that the nesting limit leaves unsplit loses something in
+the same way, so it must count as `bound` too, or have its own count. After a cut, a case context
+that is not finished is taken as not empty, so its member stays open.
+
+*Expected cost on Uberon.* Not measured. 118 lines of the file have a union, and 89 axioms an `∃`
+over `RO_0002207`, its sub-role `RO_0002495` or its inverse; their subclasses inherit it. Per case context the cost is known: step 1 needs about 0.4 ms and 3 kB for each of its
+730,434 contexts. If a tenth of them had one open, wanted union of two members, that is 146,000 more
+contexts, a fifth more time and memory for the round. If `find_wanted` lets most unions through, it
+is a multiple and the bound cuts it. So the first step is an experiment that only counts the
+contexts with an open, wanted union, before any rule is written.
 
 The 143 empty classes still missing have not been traced to unions one by one.
 

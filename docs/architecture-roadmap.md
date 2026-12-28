@@ -94,7 +94,8 @@ rustdl is not measured. Whether anything is entailed that KM also misses was not
 ### Comparison with KM
 
 KM v2.1.3 (released 2026-12-27), one run at a time, 3 cores, 900 s limit. Where both reasoners
-finish, the answers are the same. KM v1.7.0 gave the same answers on these files. The times are CPU
+finish, the answers are the same. KM v1.7.0 gave the same answers on the first four files and did
+not finish the last. The times are CPU
 seconds on a busy machine; rustdl's come from other runs, so read them as rough.
 
 | File | Subsumption pairs | KM v2.1.3 | rustdl | rustdl, `RUSTDL_SHARED_MODEL=1` |

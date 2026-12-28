@@ -61,6 +61,7 @@
 //! tableau on the misses.
 
 mod facts;
+mod inverse;
 pub mod proof;
 mod rows;
 pub mod seed_sat;
@@ -389,6 +390,21 @@ fn sat_inverse_func_merge_enabled() -> bool {
     std::env::var_os("RUSTDL_SAT_INVERSE_FUNC_MERGE").is_none_or(|v| v != "0")
 }
 
+/// `RUSTDL_SAT_INVERSE`: reason with inverse roles, by contexts for successors that depend on
+/// their parent (`inverse.rs`). Default OFF; `=1` turns it on. Not while proofs are recorded.
+#[must_use]
+pub fn sat_inverse_enabled() -> bool {
+    std::env::var_os("RUSTDL_SAT_INVERSE").is_some_and(|v| v == "1")
+}
+
+/// `RUSTDL_SAT_INVERSE_MAX`: how many contexts one round of `RUSTDL_SAT_INVERSE` may make.
+fn sat_inverse_max() -> usize {
+    std::env::var("RUSTDL_SAT_INVERSE_MAX")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(4_000_000)
+}
+
 /// Configuration for [`saturate_with_config`].
 #[derive(Debug, Clone)]
 pub struct SaturateConfig {
@@ -404,6 +420,15 @@ impl Default for SaturateConfig {
             record_proofs: proof_enabled(),
         }
     }
+}
+
+/// The input as `RUSTDL_SAT_INVERSE` rewrites it (`inverse::rewrite`), or `None` to use it as
+/// it is.
+fn inverse_input(internal: &InternalOntology, record_proofs: bool) -> Option<InternalOntology> {
+    if record_proofs || !sat_inverse_enabled() {
+        return None;
+    }
+    inverse::rewrite(internal)
 }
 
 /// Compute the subsumer closure over the EL-fragment subset of
@@ -445,6 +470,8 @@ pub fn saturate_with_deadline(
     let Some(deadline) = deadline else {
         return (saturate(internal), false);
     };
+    let rewritten = inverse_input(internal, false);
+    let internal = rewritten.as_ref().unwrap_or(internal);
     let n = internal.vocabulary.num_classes();
     let role_super_map = build_role_super(internal);
     let (rules, tseitin, num_total_classes, maybe_trace) =
@@ -460,7 +487,7 @@ pub fn saturate_with_deadline(
         maybe_trace,
     );
     engine.seed(internal);
-    let aborted = engine.run_until(deadline);
+    let aborted = engine.run_until(deadline) || engine.run_inverse(Some(deadline));
     (engine.subsumers, aborted)
 }
 
@@ -481,6 +508,10 @@ pub fn saturate_with_exists_facts(
     Vec<(ClassId, RoleId, ClassId)>,
     std::collections::HashMap<ClassId, IndividualId>,
 ) {
+    // `RUSTDL_SAT_INVERSE` may add roles, which the caller does not know.
+    let num_roles = internal.vocabulary.num_roles();
+    let rewritten = inverse_input(internal, false);
+    let internal = rewritten.as_ref().unwrap_or(internal);
     let n = internal.vocabulary.num_classes();
     let role_super_map = build_role_super(internal);
     let (rules, tseitin, num_total_classes, maybe_trace) =
@@ -497,9 +528,11 @@ pub fn saturate_with_exists_facts(
     );
     engine.seed(internal);
     engine.run();
+    engine.run_inverse(None);
     let mut facts: Vec<(ClassId, RoleId, ClassId)> = engine
         .facts
         .iter()
+        .filter(|f| (f.role.index() as usize) < num_roles)
         .map(|f| (f.sub, f.role, f.target))
         .collect();
     facts.sort_unstable_by_key(|&(s, r, t)| (s.index(), r.index(), t.index()));
@@ -540,6 +573,8 @@ pub fn saturate_with_exists_facts(
 pub fn saturate_for_realize(
     internal: &InternalOntology,
 ) -> (Subsumers, HashMap<IndividualId, ClassId>) {
+    let rewritten = inverse_input(internal, false);
+    let internal = rewritten.as_ref().unwrap_or(internal);
     let n = internal.vocabulary.num_classes();
     let role_super_map = build_role_super(internal);
     let (mut rules, mut tseitin, _old_total, _trace) =
@@ -560,6 +595,7 @@ pub fn saturate_for_realize(
     );
     engine.seed(internal);
     engine.run();
+    engine.run_inverse(None);
     (engine.subsumers, nominal_by_ind)
 }
 
@@ -734,6 +770,8 @@ pub fn saturate_with_config(
     internal: &InternalOntology,
     cfg: &SaturateConfig,
 ) -> (Subsumers, Option<ProofTrace>) {
+    let rewritten = inverse_input(internal, cfg.record_proofs);
+    let internal = rewritten.as_ref().unwrap_or(internal);
     let n = internal.vocabulary.num_classes();
     let role_super_map = build_role_super(internal);
     let (rules, tseitin, num_total_classes, maybe_trace) =
@@ -750,6 +788,7 @@ pub fn saturate_with_config(
     );
     engine.seed(internal);
     engine.run();
+    engine.run_inverse(None);
     let trace = engine.proof_trace;
     (engine.subsumers, trace)
 }
@@ -773,6 +812,8 @@ pub fn saturate_with_config(
 pub(crate) fn build_run_engine_with_reserved(
     internal: &InternalOntology,
 ) -> (WorklistEngine, ClassId) {
+    let rewritten = inverse_input(internal, false);
+    let internal = rewritten.as_ref().unwrap_or(internal);
     let n = internal.vocabulary.num_classes();
     let role_super_map = build_role_super(internal);
     let (rules, mut tseitin, num_total_classes, maybe_trace) =
@@ -796,6 +837,7 @@ pub(crate) fn build_run_engine_with_reserved(
     );
     engine.seed(internal);
     engine.run();
+    engine.run_inverse(None);
     (engine, reserved_x)
 }
 
@@ -1714,6 +1756,51 @@ impl WorklistEngine {
         }
         self.finish();
         aborted
+    }
+
+    /// `RUSTDL_SAT_INVERSE`: with a finished closure, add what contexts for successors find,
+    /// and close again, until nothing is new. Returns whether `deadline` cut it short.
+    fn run_inverse(&mut self, deadline: Option<std::time::Instant>) -> bool {
+        let Some(inverse) = self.rules.inverse.clone() else {
+            return false;
+        };
+        let max = sat_inverse_max();
+        for n in 1.. {
+            let start = std::time::Instant::now();
+            let found = inverse::round(self, &inverse, max, deadline);
+            self.subsumers.inverse_cut |= found.cut || found.late;
+            tracing::debug!(
+                round = n,
+                contexts = found.contexts,
+                subsumers = found.subsumers.len(),
+                empty = found.empty.len(),
+                cut = found.cut,
+                ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+                "inverse roles"
+            );
+            let mut new = false;
+            for (x, h) in found.subsumers {
+                let (x, h) = (ClassId::new(x), ClassId::new(h));
+                new |= !self.subsumers.contains(x, h);
+                self.enqueue_subsumer(x, h);
+            }
+            for x in found.empty {
+                new |= !self.subsumers.unsatisfiable.contains(x as usize);
+                self.enqueue_unsat(ClassId::new(x));
+            }
+            if !new {
+                return found.late;
+            }
+            let late = deadline.is_some_and(|d| self.run_until(d));
+            if deadline.is_none() {
+                self.run();
+            }
+            if late || found.late {
+                self.subsumers.inverse_cut = true;
+                return true;
+            }
+        }
+        false
     }
 
     /// Post-fixpoint bookkeeping shared by [`Self::run`] and [`Self::run_until`].
@@ -3534,6 +3621,8 @@ pub struct Subsumers {
     /// stand-in also sets it (#307): an individual cannot be empty.  Private, set once by
     /// `WorklistEngine::run()`; read via [`Subsumers::top_is_unsat`].
     top_is_unsat: bool,
+    /// See [`Subsumers::inverse_cut`].
+    inverse_cut: bool,
 }
 
 impl Default for Subsumers {
@@ -3549,7 +3638,15 @@ impl Subsumers {
             unsatisfiable: FixedBitSet::with_capacity(n),
             globally_inconsistent: false,
             top_is_unsat: false,
+            inverse_cut: false,
         }
+    }
+
+    /// `RUSTDL_SAT_INVERSE` stopped at a bound (contexts, compiled classes or the deadline).
+    /// All that was derived holds; more may follow from the inverse roles.
+    #[must_use]
+    pub fn inverse_cut(&self) -> bool {
+        self.inverse_cut
     }
 
     fn class_index(c: ClassId) -> usize {
@@ -3814,6 +3911,9 @@ struct ElRules {
     /// Number of user-declared classes (synthetic ids start here). The
     /// inverse-functional merge only concludes named heads.
     num_user_classes: usize,
+    /// `RUSTDL_SAT_INVERSE`: the rules of `inverse.rs`. `None` when off, or when no role
+    /// axiom or universal gives a parent anything to say about its successor.
+    inverse: Option<std::sync::Arc<inverse::Inverse>>,
 }
 
 impl ElRules {
@@ -4326,7 +4426,8 @@ fn collect_el_rules_with_provenance(
     role_super: &HashMap<RoleId, HashSet<RoleId>>,
     record_proofs: bool,
 ) -> (ElRules, TseitinAllocator, usize, Option<ProofTrace>) {
-    let (rules, tseitin, total_classes) = collect_el_rules(internal, role_super);
+    let inverse = !record_proofs && sat_inverse_enabled();
+    let (rules, tseitin, total_classes) = collect_el_rules_with(internal, role_super, inverse);
     if !record_proofs {
         return (rules, tseitin, total_classes, None);
     }
@@ -4795,6 +4896,15 @@ fn collect_el_rules(
     internal: &InternalOntology,
     role_super: &HashMap<RoleId, HashSet<RoleId>>,
 ) -> (ElRules, TseitinAllocator, usize) {
+    collect_el_rules_with(internal, role_super, false)
+}
+
+/// [`collect_el_rules`]; `inverse` adds the rules of `RUSTDL_SAT_INVERSE`.
+fn collect_el_rules_with(
+    internal: &InternalOntology,
+    role_super: &HashMap<RoleId, HashSet<RoleId>>,
+    inverse: bool,
+) -> (ElRules, TseitinAllocator, usize) {
     let mut rules = ElRules::default();
     let mut tseitin = TseitinAllocator::new(internal.vocabulary.num_classes());
     // Pass 1: metadata that the SubClassOf lowering needs to see — in
@@ -5121,6 +5231,11 @@ fn collect_el_rules(
                 }
             }
         }
+    }
+
+    if inverse {
+        rules.inverse =
+            inverse::compile(internal, &mut rules, &mut tseitin).map(std::sync::Arc::new);
     }
 
     let total_classes = tseitin.next_id as usize;
@@ -8955,7 +9070,7 @@ mod tests {
     use owl_dl_core::convert::convert_ontology;
     use std::io::Cursor;
 
-    fn parse_internal(src: &str) -> InternalOntology {
+    pub(crate) fn parse_internal(src: &str) -> InternalOntology {
         let mut reader = Cursor::new(src);
         let (onto, _): (SetOntology<RcStr>, _) =
             read(&mut reader, ParserConfiguration::default()).expect("ofn parses");

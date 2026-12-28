@@ -2,6 +2,7 @@
 
 use std::io::Write;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use horned_owl::model::RcStr;
@@ -25,9 +26,51 @@ pub(crate) struct Args {
     /// Stop the construction at this number of contexts.
     #[arg(long)]
     max_contexts: Option<usize>,
+    /// Build for at most this many classes at a time. 0: batches only when all together are
+    /// too many.
+    #[arg(long, default_value_t = 0)]
+    batch: usize,
+    /// Stop after this time, with what is certified by then.
+    #[arg(long)]
+    max_seconds: Option<u64>,
     /// Rounds of revising choices, per order of alternatives.
     #[arg(long)]
     choice_rounds: Option<usize>,
+    /// Ask the tableau whether the clashing classes are unsatisfiable by the axioms that the
+    /// construction used on the way to the clash. A class it proves is one.
+    #[arg(long)]
+    prove: bool,
+}
+
+fn prove(
+    out: &mut impl Write,
+    r: &Report,
+    ontology: &SetOntology<RcStr>,
+    until: Instant,
+) -> Result<()> {
+    let internal = owl_dl_core::convert::convert_ontology(ontology)?;
+    let clashes = owl_dl_reasoner::clashes(r, &internal);
+    let started = Instant::now();
+    let empty = owl_dl_reasoner::unsatisfiable_by(&internal, &clashes, until);
+    let axioms: std::collections::BTreeSet<u32> =
+        clashes.iter().flat_map(|z| z.1).copied().collect();
+    writeln!(
+        out,
+        "# proved unsatisfiable: {} of {} clashing, by {} of {} axioms, {:.1} s",
+        empty.len(),
+        clashes.len(),
+        axioms.len(),
+        internal.axioms.len(),
+        started.elapsed().as_secs_f64()
+    )?;
+    for c in empty {
+        writeln!(
+            out,
+            "{} unsatisfiable (proved)",
+            internal.vocabulary.class_iri(c)
+        )?;
+    }
+    Ok(())
 }
 
 /// Whether something was certified, or could have been.
@@ -42,10 +85,19 @@ pub(crate) fn execute(args: &Args, ontology: &SetOntology<RcStr>) -> Result<bool
     if let Some(n) = args.choice_rounds {
         limits.max_choice_rounds = n;
     }
+    limits.batch = args.batch;
+    limits.deadline = args
+        .max_seconds
+        .map(|s| Instant::now() + Duration::from_secs(s));
     let mut out = std::io::stdout().lock();
+    let started = Instant::now();
     match run(ontology, &limits) {
         Ok(report) => {
+            let until = owl_dl_reasoner::proofs_until(started, None);
             print(&mut out, &report, args)?;
+            if args.prove {
+                prove(&mut out, &report, ontology, until)?;
+            }
             Ok(true)
         }
         Err(nothing) => {

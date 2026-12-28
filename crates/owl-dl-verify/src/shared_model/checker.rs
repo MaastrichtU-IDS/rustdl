@@ -31,8 +31,8 @@
 //!
 //! > `(x, y) ∈ rᴵ` iff some walk from `x` to `y` over base edges spells a word of `L(r)`.
 //!
-//! An individual that occurs in an assertion (or, when there are rules, is declared or occurs
-//! in one) denotes its candidate element; every other
+//! An individual that occurs in an assertion or in an `ObjectOneOf` (or, when there are
+//! rules, is declared or occurs in one) denotes its candidate element; every other
 //! declared individual may denote any element.
 //!
 //! **Role inclusions** (automata lemma). Suppose `L(r₁)·…·L(rₙ) ⊆ L(s)`. If
@@ -50,6 +50,7 @@
 //! **Class expressions** are evaluated exactly, by structural recursion, into the set of
 //! elements they denote ([`Set`]: a list or the complement of a list):
 //! - `⊤`, `⊥`, names, `¬`, `⊓`, `⊔`: set operations;
+//! - `{a, b, …}`: the elements of these individuals;
 //! - `∃r.X`: the elements from which a walk spelling a word of `L(r)` ends in `X`, computed
 //!   backwards from `X` × accepting states to the initial state; `∀r.X` is `¬∃r.¬X`;
 //! - `≥n r.X`, `∃r.Self`: allowed only when `L(r)` has no word longer than one letter. Then
@@ -85,7 +86,7 @@
 //!
 //! Every `match` over the kinds of source axioms and class expressions is exhaustive, without
 //! a wildcard. A kind that is not evaluated exactly makes [`Checker::new`] return a
-//! [`Refusal`], and no class is certified. That covers everything about data, nominals,
+//! [`Refusal`], and no class is certified. That covers everything about data, `ObjectHasValue`,
 //! `SameIndividual`, keys, rules with data atoms, unresolved imports, what the RDF/XML reader
 //! could not map, the bottom role, and the universal role
 //! except as the right side of an inclusion, where it is true in every interpretation.
@@ -246,7 +247,7 @@ pub fn individual_name<A: ForIRI>(i: &Individual<A>) -> String {
 }
 
 /// What one or more checked models show. See the module documentation for the claim.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Certificate {
     /// Per class of the checker: the possible superclasses, sorted, itself included.
     supers: Vec<Option<Vec<u32>>>,
@@ -307,6 +308,8 @@ enum Concept {
     Some(Signed, u32),
     AtLeast(u64, Signed, u32),
     HasSelf(Signed),
+    /// The elements of these individuals.
+    OneOf(Vec<u32>),
 }
 
 #[derive(Clone, Debug)]
@@ -594,7 +597,8 @@ impl Checker {
                 let least = self.concept(Concept::AtLeast(u64::from(*n), r, x));
                 Concept::And(vec![least, most])
             }
-            E::ObjectOneOf(_) => return Err(Refusal::Unsupported("ObjectOneOf")),
+            E::ObjectOneOf(v) if v.is_empty() => return Err(NO_OPERANDS),
+            E::ObjectOneOf(v) => Concept::OneOf(v.iter().map(|i| self.individual(i)).collect()),
             E::ObjectHasValue { .. } => return Err(Refusal::Unsupported("ObjectHasValue")),
             E::DataSomeValuesFrom { .. } => return Err(Refusal::Unsupported("DataSomeValuesFrom")),
             E::DataAllValuesFrom { .. } => return Err(Refusal::Unsupported("DataAllValuesFrom")),
@@ -868,6 +872,7 @@ impl Checker {
                 | Concept::Not(_)
                 | Concept::And(_)
                 | Concept::Or(_)
+                | Concept::OneOf(_)
                 | Concept::Some(..) => {}
             }
         }
@@ -1461,6 +1466,13 @@ impl<'a> Model<'a> {
         let set = match &self.checker.concepts[c as usize] {
             Concept::Top | Concept::AtLeast(0, _, _) => Set::all(),
             Concept::Bot => Set::of(Vec::new()),
+            Concept::OneOf(v) => {
+                work.spend(v.len())?;
+                let mut list: Vec<u32> = v.iter().map(|&i| self.individuals[i as usize]).collect();
+                list.sort_unstable();
+                list.dedup();
+                Set::of(list)
+            }
             Concept::Name(a) => return Ok(self.members[*a as usize].clone()),
             Concept::Not(x) => return Ok(self.evaluate(ev, *x, work)?.not()),
             Concept::And(v) => {

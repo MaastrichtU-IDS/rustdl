@@ -469,7 +469,10 @@ pub(crate) struct SharedModelJson {
     /// Decisions "not subsumed" taken from the models. Like `trusted_sat_refutations`, a
     /// count of decisions, not of distinct pairs.
     pub(crate) refuted_pairs: usize,
-    /// Classes for which the construction ran into a clash, and which were therefore
+    /// Classes found empty by a proof from few axioms: those that the construction used on the
+    /// way to a clash.
+    pub(crate) proved_empty: usize,
+    /// The other classes for which the construction ran into a clash, and which were therefore
     /// searched first. Not a result: such a class can be satisfiable.
     pub(crate) clash_candidates: usize,
     /// Why nothing was certified, `null` if something was: an axiom or expression that the
@@ -478,7 +481,7 @@ pub(crate) struct SharedModelJson {
     /// not tried (`too few classes need a search`; `no class needed a search`: saturation
     /// answered, or the run ended before).
     pub(crate) not_used: Option<String>,
-    /// Wall time of construction and checks. Part of the label phase's time.
+    /// Wall time of construction, checks and these proofs. Part of the label phase's time.
     pub(crate) wall_ms: u64,
 }
 
@@ -1295,6 +1298,7 @@ pub(crate) fn build_classify_json(
             certified: m.certified,
             open_pairs: m.open_pairs,
             refuted_pairs: stats.shared_model_pruned,
+            proved_empty: m.proved_empty,
             clash_candidates: m.clash_candidates,
             not_used: m.not_used.clone(),
             wall_ms: m.wall_ms,

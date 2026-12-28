@@ -70,7 +70,7 @@ impl Build<'_> {
                 into: HashMap::new(),
                 given: HashMap::new(),
             };
-            walk.to_clash(e, &next);
+            walk.follow(e, &next);
             while let Some(k) = walk.stack.pop() {
                 walk.fact(k);
             }
@@ -119,7 +119,8 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    fn to_clash(&mut self, mut e: u32, next: &HashMap<u32, (u32, u32)>) {
+    /// The way from `e` to a clash, and why each step is there.
+    fn follow(&mut self, mut e: u32, next: &HashMap<u32, (u32, u32)>) {
         while let Some(&(y, rule)) = next.get(&e) {
             if y == e {
                 self.rule(rule, e);

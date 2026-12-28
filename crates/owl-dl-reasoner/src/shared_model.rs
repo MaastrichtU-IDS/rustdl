@@ -408,7 +408,9 @@ mod tests {
         assert!(matches!(proved.oracle(a), Some(LabelOracle::Unsat { .. })));
         assert!(matches!(proved.oracle(b), Some(LabelOracle::Sat { .. })));
         let mut less = report.clone();
-        less.clash_axioms.values_mut().for_each(|v| drop(v.pop()));
+        for axioms in less.clash_axioms.values_mut() {
+            axioms.pop();
+        }
         let open = SharedModel::read(&less, &internal).prove(&less, &internal, None);
         assert_eq!((&open.clashing[..], open.stats.proved_empty), (&[a][..], 0));
         assert!(open.oracle(a).is_none());

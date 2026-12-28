@@ -17,6 +17,14 @@
 //! [`run`] puts them together: several candidates (alternatives of a disjunction taken in
 //! either order, choices revised after clashes), each checked by itself. A class certified by
 //! one of them is certified; a possible superclass remains only if no candidate refutes it.
+//!
+//! *Batches.* If all classes together are too many, the construction starts from some of them
+//! at a time. Each batch gives interpretations that are checked against all axioms by
+//! themselves, so their certificates are united like those of several candidates.
+//!
+//! *Clashes.* A class that clashes in the construction before any choice is probably
+//! unsatisfiable. [`Report::clash_axioms`] has the axioms on the way there, usually few, for
+//! an engine that can prove it. Nothing here does.
 
 pub(crate) mod automata;
 pub mod checker;

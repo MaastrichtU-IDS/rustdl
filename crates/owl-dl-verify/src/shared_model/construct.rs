@@ -13,6 +13,9 @@
 //!   traced to the choices behind them, which are then avoided in another round.
 //! - Successors that a functional role forces together are merged; `≥n` makes `n` copies.
 //!
+//! - Before that, every filler gets one element that is told nothing. What it learns holds in
+//!   every context, and contexts that start with it change their minds less often.
+//!
 //! None of this is proved, and a clash found here is not a proof of unsatisfiability: the
 //! result is a [`Candidate`] for the checker, and classes that clash are only leads.
 //!

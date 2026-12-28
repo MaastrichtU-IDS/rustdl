@@ -376,6 +376,49 @@ mod tests {
     }
 
     #[test]
+    fn the_axioms_behind_a_clash_suffice_for_a_proof() {
+        for (body, used) in [
+            // At a successor that a functional role merges, and told upwards.
+            (
+                "SubClassOf(:A ObjectSomeValuesFrom(:f :B)) SubClassOf(:A ObjectSomeValuesFrom(:g :C))
+                 SubObjectPropertyOf(:f :h) SubObjectPropertyOf(:g :h) FunctionalObjectProperty(:h)
+                 SubClassOf(:B ObjectAllValuesFrom(ObjectInverseOf(:h) :D)) DisjointClasses(:D :E)
+                 SubClassOf(:C ObjectAllValuesFrom(ObjectInverseOf(:g) :E))",
+                8,
+            ),
+            // The other way round: the child's successor is its creator.
+            (
+                "SubClassOf(:A ObjectSomeValuesFrom(:f :B)) DisjointClasses(:A :C)
+                 InverseFunctionalObjectProperty(:f)
+                 SubClassOf(:B ObjectSomeValuesFrom(ObjectInverseOf(:f) :C))",
+                4,
+            ),
+            // Along a transitive role and a chain, and told downwards.
+            (
+                "SubClassOf(:A ObjectSomeValuesFrom(:p :B)) SubClassOf(:B ObjectSomeValuesFrom(:p :C))
+                 TransitiveObjectProperty(:p) SubObjectPropertyOf(ObjectPropertyChain(:p :q) :q)
+                 SubClassOf(:C ObjectSomeValuesFrom(:q :D))
+                 DisjointClasses(:A ObjectSomeValuesFrom(:q :D))",
+                6,
+            ),
+            (
+                "SubClassOf(:A ObjectSomeValuesFrom(:p :B)) SubClassOf(:B ObjectSomeValuesFrom(:p :C))
+                 TransitiveObjectProperty(:p) SubClassOf(:A :T)
+                 SubClassOf(:T ObjectAllValuesFrom(:p :N)) DisjointClasses(:N :C)",
+                6,
+            ),
+        ] {
+            let rest = "SubClassOf(:B :X) SubClassOf(:X ObjectSomeValuesFrom(:s :Y))
+                        SubClassOf(:A ObjectSomeValuesFrom(:s :Y)) SubClassOf(:X :Z)";
+            let (report, internal) = report(&format!("{body} {rest}"));
+            let a = internal.vocabulary.class_id("urn:t#A").expect("known");
+            assert_eq!(report.closure_unsatisfiable, [], "{body}");
+            assert_eq!(report.clash_axioms.len(), used, "{body}");
+            assert_eq!(unsatisfiable_by(&internal, &report.clash_axioms, &[a], None), [a]);
+        }
+    }
+
+    #[test]
     fn a_certificate_against_the_closure_is_not_used() {
         let (mut report, internal) = report(BODY);
         report.contradictions.push((0, 1));

@@ -741,9 +741,10 @@ fn batches_certify_what_all_classes_together_do() {
 
 #[test]
 fn a_bound_that_is_too_small_for_all_classes_leads_to_batches() {
-    let body: String = (0..200)
-        .map(|i| format!("SubClassOf(:A{i} ObjectSomeValuesFrom(:r :B{i}))\n"))
-        .collect();
+    let mut body = String::new();
+    for i in 0..200 {
+        let _ = writeln!(body, "SubClassOf(:A{i} ObjectSomeValuesFrom(:r :B{i}))");
+    }
     let limits = Limits {
         max_contexts: 100,
         ..Limits::default()

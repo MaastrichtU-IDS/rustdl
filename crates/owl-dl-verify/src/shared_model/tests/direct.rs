@@ -5,8 +5,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use horned_owl::model::{
-    ClassExpression as CE, Component as C, ObjectPropertyExpression as OPE, RcStr,
-    SubObjectPropertyExpression as Sub,
+    Atom, ClassExpression as CE, Component as C, IArgument, Individual,
+    ObjectPropertyExpression as OPE, RcStr, Rule, SubObjectPropertyExpression as Sub,
 };
 use horned_owl::ontology::set::SetOntology;
 use owl_dl_core::set_operands::canonical;
@@ -20,6 +20,42 @@ pub(super) struct Direct {
     classes: BTreeMap<String, BTreeSet<usize>>,
     pub(super) roles: BTreeMap<String, Relation>,
     individuals: BTreeMap<String, usize>,
+    /// The named individuals that the ontology mentions: the values of rule variables.
+    named: BTreeSet<String>,
+}
+
+fn arguments(atom: &Atom<RcStr>) -> Vec<&IArgument<RcStr>> {
+    match atom {
+        Atom::ClassAtom { arg, .. } => vec![arg],
+        Atom::ObjectPropertyAtom { args, .. } => vec![&args.0, &args.1],
+        Atom::SameIndividualAtom(x, y) | Atom::DifferentIndividualsAtom(x, y) => vec![x, y],
+        other => panic!("not generated: {other:?}"),
+    }
+}
+
+fn mentioned(onto: &SetOntology<RcStr>) -> BTreeSet<String> {
+    let mut all: Vec<Individual<RcStr>> = Vec::new();
+    for c in onto {
+        match &c.component {
+            C::DeclareNamedIndividual(d) => all.push(d.0.clone().into()),
+            C::ClassAssertion(ax) => all.push(ax.i.clone()),
+            C::ObjectPropertyAssertion(ax) => all.extend([ax.from.clone(), ax.to.clone()]),
+            C::NegativeObjectPropertyAssertion(ax) => {
+                all.extend([ax.from.clone(), ax.to.clone()]);
+            }
+            C::DifferentIndividuals(ax) => all.extend(ax.0.iter().cloned()),
+            C::Rule(ax) => {
+                for t in ax.body.iter().chain(&ax.head).flat_map(arguments) {
+                    if let IArgument::Individual(i) = t {
+                        all.push(i.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    all.retain(|i| matches!(i, Individual::Named(_)));
+    all.iter().map(individual_name).collect()
 }
 
 fn converse(r: &Relation) -> Relation {
@@ -71,6 +107,7 @@ impl Direct {
                 .iter()
                 .map(|(i, e)| (i.clone(), *e as usize))
                 .collect(),
+            named: mentioned(onto),
         };
         out.close(onto);
         out
@@ -209,6 +246,43 @@ impl Direct {
         }
     }
 
+    /// Every assignment, one after the other.
+    fn rule(&self, rule: &Rule<RcStr>) -> bool {
+        let atoms = || rule.body.iter().chain(&rule.head);
+        let mut names: Vec<String> = Vec::new();
+        for t in atoms().flat_map(arguments) {
+            if let IArgument::Variable(v) = t {
+                names.push(v.0.to_string());
+            }
+        }
+        names.sort();
+        names.dedup();
+        let domain: Vec<usize> = self.named.iter().map(|i| self.individuals[i]).collect();
+        let total = domain.len().pow(u32::try_from(names.len()).unwrap());
+        (0..total).all(|mut code| {
+            let mut values: BTreeMap<&str, usize> = BTreeMap::new();
+            for name in &names {
+                values.insert(name, domain[code % domain.len()]);
+                code /= domain.len();
+            }
+            let at = |t: &IArgument<RcStr>| match t {
+                IArgument::Variable(v) => values[&*v.0],
+                IArgument::Individual(i) => self.individuals[&individual_name(i)],
+            };
+            let holds = |atom: &Atom<RcStr>| match atom {
+                Atom::ClassAtom { pred, arg } => self.extension(pred)[at(arg)],
+                Atom::ObjectPropertyAtom { pred, args } => {
+                    self.role(pred)[at(&args.0)][at(&args.1)]
+                }
+                Atom::SameIndividualAtom(x, y) => at(x) == at(y),
+                Atom::DifferentIndividualsAtom(x, y) => at(x) != at(y),
+                other => panic!("not generated: {other:?}"),
+            };
+            let head = !rule.head.is_empty() && rule.head.iter().all(holds);
+            !rule.body.iter().all(holds) || head
+        })
+    }
+
     /// Whether the axiom holds.
     pub(super) fn holds(&self, c: &C<RcStr>) -> bool {
         let canonical = canonical(c);
@@ -263,6 +337,7 @@ impl Direct {
                 let v: BTreeSet<usize> = ax.0.iter().map(at).collect();
                 v.len() == ax.0.len()
             }
+            C::Rule(rule) => self.rule(rule),
             // Closed under these by construction; test that too.
             C::SubObjectPropertyOf(_)
             | C::EquivalentObjectProperties(_)

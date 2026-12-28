@@ -124,7 +124,8 @@ pub(super) struct Rules {
     pub(super) functional: Vec<u32>,
     /// The closure: sorted superclasses of each class; empty if it is unsatisfiable.
     pub(super) rows: Vec<Vec<u32>>,
-    /// The prop of each individual that occurs in an assertion, by individual index.
+    /// The prop of each individual that needs an element, by individual index: those of the
+    /// assertions, and all declared ones on request.
     pub(super) individuals: BTreeMap<u32, u32>,
     pub(super) assertions: Vec<(u32, Signed, u32)>,
     known: HashMap<Nnf, u32>,
@@ -206,11 +207,14 @@ fn read(pool: &ConceptPool, c: ConceptId) -> Result<Nnf, GaveUp> {
 }
 
 impl Rules {
-    /// `automata`: those of the roles of `o`, in the order of its vocabulary.
+    /// `automata`: those of the roles of `o`, in the order of its vocabulary. With
+    /// `every_individual`, individuals that are only declared get an element too: the
+    /// variables of the source's rules range over them.
     pub(super) fn new(
         o: &InternalOntology,
         closure: &Subsumers,
         automata: RoleAutomata,
+        every_individual: bool,
     ) -> Result<Self, GaveUp> {
         let top = u32::try_from(o.vocabulary.num_classes()).map_err(|_| GaveUp::Rules)?;
         let rows = o
@@ -248,6 +252,13 @@ impl Rules {
             out.axiom(&o.concepts, axiom, &mut growth)?;
             if out.list.len() > MAX_RULES || out.props > MAX_PROPS {
                 return Err(GaveUp::Rules);
+            }
+        }
+        if every_individual {
+            for axiom in &o.axioms {
+                if let Axiom::DeclareNamedIndividual(i) = axiom {
+                    out.individual(i.index());
+                }
             }
         }
         out.functional.sort_unstable();

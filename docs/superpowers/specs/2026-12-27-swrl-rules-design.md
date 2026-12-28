@@ -127,7 +127,37 @@ of the axiom. Only `C ⊑ D` can then depend on the rules, through the types of 
 `subclass` and `sat` leave the rules out for every other class, and the ontology is classified without its rules only if no role edge, possible equality or rule
 instance meets a listed individual (`Reach::apart`): their parts of a model can then be taken
 from a model without the rules. RO has one such axiom and 25 rules; its `Self` leaves the second
-part open, so only the queries gain.
+part open, and the next paragraph's check of the listed class closes it.
+
+**Rules last** (`RUSTDL_RULES_LAST`, on; `rules_last.rs`). Consistency is first asked of the
+ontology without the rules, plus a name for each class expression in them (`CE ⊑ Q` in a body,
+`Q ⊑ CE` in a head). If the wedge has a model of that, every rule instance over the named
+individuals is evaluated on it. If all hold, it is a model of the rules too, and the answer has the
+trust of any wedge `Sat`, with the same signals. Otherwise the missing heads are asserted, closed
+under the rules, and the wedge runs again (at most 12 times). A model of the ontology
+with these assertions is one of the ontology, so a passed check proves consistency whatever was
+asserted, while a clash proves something only if nothing was. In every other case (a violated rule
+with no head, a clash after an assertion, a budget) the lowered rules decide, as before.
+
+An atom in doubt must make a body true and a head false:
+
+* a class is in the label of an individual's node, or false in the model;
+* a role in a body is read from the least closure of the edges under the role axioms (hierarchy,
+  inverse, symmetric, transitive, reflexive, chains), over the whole graph, unnamed nodes
+  included, with every node identified with all that could block it. The unravelled model maps onto
+  that quotient, so no path of the model is missed;
+* a role in a head is read from the closure over edges between individuals only.
+
+It is not used with a universal role, with `complex_disjoint` tiers, or where a wedge model may
+break a count of data values: there the usual route verifies the wedge's model on the main tableau,
+which would be another model than the one the rules were checked on. (`ore_ont_8250` is such a case.)
+
+A class query is consistency with one more element. An individual that is in `C` and not in `D`
+in some checked model refutes `C ⊑ D`; then `¬D` is asserted of the individuals in `C`; only then an unnamed
+element is added. A query is answered so only when the wedge dropped no clause. `classify`
+takes the classification without the rules, and shows for each listed class, by such models, that
+the rules add no superclass; these pairs count as `trusted_sat_refutations`. If one is left open it
+classifies with the lowered rules.
 
 **Rules cut at a grounded variable.** The fold of a body normally goes on from a grounded
 variable to all its neighbours. In a cycle through that variable this needs a second grounded

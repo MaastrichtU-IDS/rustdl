@@ -715,3 +715,31 @@ fn a_listed_individual_keeps_its_rules_in_the_class_hierarchy() {
         .collect();
     assert_eq!(above, ["http://e/A", "http://e/B"], "{c}");
 }
+
+/// `Self` and the listed class keep the rules in every query about that class. A model
+/// without them that satisfies them shows that they add nothing, and is reported as trusted.
+#[test]
+fn rules_that_hold_in_a_model_without_them_change_no_answer() {
+    let f = onto(
+        "Declaration(Class(:L)) EquivalentClasses(:L ObjectOneOf(:k :a)) SubClassOf(:L :D)
+         ObjectPropertyAssertion(:r :a :b) ClassAssertion(:B :b)
+         SubClassOf(:C ObjectHasSelf(:s)) ClassAssertion(ObjectUnionOf(:A :C) :b)
+         DLSafeRule(Body(ObjectPropertyAtom(:r ?x ?y) ClassAtom(:A ?y)) Head(ClassAtom(:B ?y)))
+         DLSafeRule(Body(ObjectPropertyAtom(:r ?x ?y) ClassAtom(:C ?y)) Head(ClassAtom(:B ?y)))",
+    );
+    let c = ask("classify", &f, &[]);
+    assert_eq!(c["direct_subsumptions"], json!([["http://e/L", "http://e/D"]]));
+    assert_eq!(c["incomplete"], json!(false));
+    assert_eq!(c["consistency_undetermined"], json!(false));
+    assert_eq!(c["relies_on_trusted_consistency"], json!(true));
+    assert_ne!(c["trusted_sat_refutations"], json!(0));
+    assert_eq!(c["completeness_guaranteed"], json!(false));
+    let v = ask("consistent", &f, &[]);
+    assert_eq!(v["consistent"], json!(true));
+    assert_eq!(v["relies_on_trusted_consistency"], json!(true));
+    let path = f.0.to_str().unwrap();
+    for (sup, answer) in [("A", "no"), ("B", "no"), ("D", "yes")] {
+        let (_, out, _) = run(&["subclass", path, "http://e/L", &format!("http://e/{sup}")]);
+        assert_eq!(out.lines().next(), Some(answer), "{sup}");
+    }
+}

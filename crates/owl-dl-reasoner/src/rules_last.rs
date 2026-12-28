@@ -801,20 +801,20 @@ mod tests {
         ] {
             assert_eq!(verdict(&format!("{role}{NO_T}")), "open", "{role}");
         }
-        assert_eq!(
-            verdict(&format!(
-                "ClassAssertion(:B :a) ClassAssertion(ObjectUnionOf(:B ObjectHasValue(:t :b)) :a)
-                 SubObjectPropertyOf(:t :r) ObjectPropertyAssertion(:r :a :b){NO_T}"
-            )),
-            "consistent"
-        );
-        assert_eq!(
-            verdict(&format!(
-                "ClassAssertion(ObjectSomeValuesFrom(:t :A) :a){NO_T}"
-            )),
-            "consistent",
-            "the end has no name"
-        );
+        // The rule could fire (else it is left out), and need not.
+        let may =
+            "ClassAssertion(:B :a) ClassAssertion(ObjectUnionOf(:B ObjectHasValue(:t :b)) :a)";
+        for role in [
+            "SubObjectPropertyOf(:t :r) ObjectPropertyAssertion(:r :a :b)",
+            // The end has no name.
+            "ClassAssertion(ObjectSomeValuesFrom(:t :A) :a)",
+        ] {
+            assert_eq!(
+                verdict(&format!("{may}{role}{NO_T}")),
+                "consistent",
+                "{role}"
+            );
+        }
     }
 
     #[test]

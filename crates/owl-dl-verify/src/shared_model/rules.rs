@@ -208,23 +208,24 @@ impl Growth {
     }
 }
 
-fn read(pool: &ConceptPool, c: ConceptId) -> Result<Nnf, GaveUp> {
+/// `nominals`: the prop of each individual that an expression names.
+fn read(pool: &ConceptPool, nominals: &BTreeMap<u32, u32>, c: ConceptId) -> Result<Nnf, GaveUp> {
     let each = |v: &[ConceptId]| -> Result<Vec<Nnf>, GaveUp> {
-        v.iter().map(|&x| read(pool, x)).collect()
+        v.iter().map(|&x| read(pool, nominals, x)).collect()
     };
     Ok(match pool.get(c) {
         ConceptExpr::Top => Nnf::Top,
         ConceptExpr::Bot => Nnf::Bot,
         ConceptExpr::Atomic(a) => Nnf::Name(a.index()),
-        ConceptExpr::Nominal(_) => return Err(GaveUp::Nominal),
+        ConceptExpr::Nominal(i) => Nnf::Name(nominals[&i.index()]),
         ConceptExpr::SelfRestriction(r) => Nnf::HasSelf(signed(*r)),
-        ConceptExpr::Not(x) => read(pool, *x)?.not(),
+        ConceptExpr::Not(x) => read(pool, nominals, *x)?.not(),
         ConceptExpr::And(v) => Nnf::And(each(v)?),
         ConceptExpr::Or(v) => Nnf::Or(each(v)?),
-        ConceptExpr::Some(r, x) => Nnf::Some(signed(*r), Box::new(read(pool, *x)?)),
-        ConceptExpr::All(r, x) => Nnf::All(signed(*r), Box::new(read(pool, *x)?)),
-        ConceptExpr::Min(n, r, x) => Nnf::min(*n, signed(*r), read(pool, *x)?),
-        ConceptExpr::Max(n, r, x) => Nnf::max(*n, signed(*r), read(pool, *x)?),
+        ConceptExpr::Some(r, x) => Nnf::Some(signed(*r), Box::new(read(pool, nominals, *x)?)),
+        ConceptExpr::All(r, x) => Nnf::All(signed(*r), Box::new(read(pool, nominals, *x)?)),
+        ConceptExpr::Min(n, r, x) => Nnf::min(*n, signed(*r), read(pool, nominals, *x)?),
+        ConceptExpr::Max(n, r, x) => Nnf::max(*n, signed(*r), read(pool, nominals, *x)?),
     })
 }
 
@@ -270,10 +271,16 @@ impl Rules {
             known: HashMap::new(),
             room: MAX_GROWTH,
         };
+        for c in o.concepts.iter_exprs() {
+            if let ConceptExpr::Nominal(i) = c {
+                out.individual(i.index());
+            }
+        }
+        let nominals = out.individuals.clone();
         for (i, axiom) in (0u32..).zip(&o.axioms) {
             out.axiom = i;
             let functional = out.functional.len();
-            out.axiom(&o.concepts, axiom, &mut growth)?;
+            out.axiom(&o.concepts, &nominals, axiom, &mut growth)?;
             if out.functional.len() > functional || about_roles(axiom) {
                 out.role_axioms.push(i);
             }
@@ -297,12 +304,13 @@ impl Rules {
     fn axiom(
         &mut self,
         pool: &ConceptPool,
+        nominals: &BTreeMap<u32, u32>,
         axiom: &Axiom,
         growth: &mut Growth,
     ) -> Result<(), GaveUp> {
         let mut read = |c: ConceptId| {
             growth.charge(pool, c)?;
-            read(pool, c)
+            read(pool, nominals, c)
         };
         let mut each =
             |v: &[ConceptId]| -> Result<Vec<Nnf>, GaveUp> { v.iter().map(|&c| read(c)).collect() };

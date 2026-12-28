@@ -45,7 +45,7 @@ impl Build<'_> {
             made: HashMap::new(),
             asked: HashMap::new(),
         }));
-        b.populate(ontology, classes);
+        b.populate(ontology, classes, &[]);
         if b.run(&mut Cost::default()).is_err() {
             return Vec::new();
         }

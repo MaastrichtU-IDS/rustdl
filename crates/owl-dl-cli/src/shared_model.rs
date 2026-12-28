@@ -25,6 +25,10 @@ pub(crate) struct Args {
     /// Stop the construction at this number of contexts.
     #[arg(long)]
     max_contexts: Option<usize>,
+    /// Build for at most this many classes at a time. 0: batches only when all together are
+    /// too many.
+    #[arg(long, default_value_t = 0)]
+    batch: usize,
     /// Rounds of revising choices, per order of alternatives.
     #[arg(long)]
     choice_rounds: Option<usize>,
@@ -71,6 +75,7 @@ pub(crate) fn execute(args: &Args, ontology: &SetOntology<RcStr>) -> Result<bool
     if let Some(n) = args.choice_rounds {
         limits.max_choice_rounds = n;
     }
+    limits.batch = args.batch;
     let mut out = std::io::stdout().lock();
     match run(ontology, &limits) {
         Ok(report) => {

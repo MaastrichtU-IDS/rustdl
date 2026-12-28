@@ -127,6 +127,17 @@ const BY_CASES: &str = "
     SubClassOf(ObjectIntersectionOf(:B :G) :P) SubClassOf(ObjectIntersectionOf(:C :G) :P)
 ";
 
+/// The checker and conversion number the classes differently: names connect them, not
+/// positions.
+#[test]
+fn certificates_go_by_name() {
+    const SORT: (&str, &str) = ("RUSTDL_CONVERT_HASH_SORT", "1");
+    let (off, on) = (classify(BY_CASES, &[SORT]), classify(BY_CASES, &[SORT, ON]));
+    assert_eq!(content(&on), content(&off));
+    assert_eq!(content(&on), content(&classify(BY_CASES, &[])));
+    assert_eq!(model(&on).certified, on.classes().len());
+}
+
 #[test]
 fn open_pairs_are_tested() {
     let facts = [
@@ -306,14 +317,14 @@ fn the_model_is_not_built_for_few_searches() {
     assert!(on.stats().completeness_guaranteed());
 }
 
-/// Not a result: the class is searched like any other, only earlier.
 #[test]
-fn clash_candidates_are_searched() {
+fn clash_candidates_are_proved_empty() {
     let on = both(
         "SubClassOf(:A ObjectSomeValuesFrom(:r :B)) DisjointClasses(:A :C)
          SubClassOf(:B ObjectAllValuesFrom(ObjectInverseOf(:r) :C))",
         &["A is empty"],
     );
-    assert_eq!(model(&on).clash_candidates, 1);
+    let model = model(&on);
+    assert_eq!((model.proved_empty, model.clash_candidates), (1, 0));
     assert_eq!(on.unsatisfiable_classes().len(), 1);
 }

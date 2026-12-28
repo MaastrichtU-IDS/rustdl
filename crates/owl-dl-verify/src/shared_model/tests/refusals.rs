@@ -72,7 +72,6 @@ fn unsupported_axioms_are_refused_by_name() {
 fn unsupported_expressions_are_refused_by_name() {
     let mut cases = Vec::new();
     for (kind, c) in [
-        ("ObjectOneOf", "ObjectOneOf(:i)"),
         ("ObjectHasValue", "ObjectHasValue(:r :i)"),
         ("DataSomeValuesFrom", "DataSomeValuesFrom(:d xsd:integer)"),
         ("DataAllValuesFrom", "DataAllValuesFrom(:d xsd:integer)"),

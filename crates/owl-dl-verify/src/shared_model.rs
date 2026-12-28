@@ -25,7 +25,7 @@ mod rules;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::Instant;
 
@@ -62,6 +62,9 @@ pub struct Limits {
     pub max_check_rounds: usize,
     /// Tell children only what an over-approximation finds relevant.
     pub relevance: bool,
+    /// Build for at most this many classes at a time; 0: for all, and in batches only if that
+    /// reaches one of the bounds above.
+    pub batch: usize,
     /// Stop, keeping what is certified so far.
     pub deadline: Option<Instant>,
 }
@@ -82,6 +85,7 @@ impl Default for Limits {
             max_check_work: 20_000_000_000,
             max_check_rounds: 50,
             relevance: true,
+            batch: 0,
             deadline: None,
         }
     }
@@ -98,7 +102,6 @@ pub enum GaveUp {
     Rules,
     /// A number restriction asks for too many successors.
     Cardinality,
-    Nominal,
     SameIndividual,
     /// An individual's element clashes without any choice.
     IndividualClash,
@@ -113,7 +116,6 @@ impl fmt::Display for GaveUp {
             Self::Deadline => "the deadline passed",
             Self::Rules => "too many rules",
             Self::Cardinality => "a number restriction asks for too many successors",
-            Self::Nominal => "nominals",
             Self::SameIndividual => "SameIndividual",
             Self::IndividualClash => "an individual clashes",
         })
@@ -230,21 +232,116 @@ fn unaccounted(checker: &Checker, internal: &InternalOntology) -> Vec<(String, u
     left.map(|(kind, &n)| (kind.clone(), n)).collect()
 }
 
+/// The size of a batch once all classes together are too many.
+const LARGE_BATCH: usize = 1000;
+/// A batch this small is not divided any more.
+const SMALL_BATCH: usize = 10;
+
+/// What the batches of a run share.
+struct Run<'a> {
+    checker: &'a Checker,
+    internal: &'a InternalOntology,
+    rules: &'a Rules,
+    limits: &'a Limits,
+    certificate: Option<Certificate>,
+    attempts: Vec<Attempt>,
+    /// By converted class id.
+    clashing: BTreeSet<u32>,
+    clash_axioms: BTreeSet<u32>,
+    cost: Cost,
+    /// Nothing more can be decided.
+    over: bool,
+}
+
+impl Run<'_> {
+    /// Whether class `i`, `id` in the converted ontology, is certified with no superclass
+    /// left but those of the closure.
+    fn decided(&self, (i, id): (u32, u32)) -> bool {
+        let supers = self.certificate.as_ref().and_then(|c| c.supers(i));
+        supers.is_some_and(|s| s.len() == self.rules.rows[id as usize].len())
+    }
+
+    /// Build and check models with an element for each of `roots`. An error: no candidate was
+    /// checked, for this reason.
+    fn batch(&mut self, roots: &[(u32, u32)]) -> Result<(), GaveUp> {
+        let limits = self.limits;
+        let classes: Vec<u32> = roots.iter().map(|r| r.1).collect();
+        let names = self.checker.individuals();
+        let constructor = Constructor::new(
+            self.internal,
+            self.rules,
+            &classes,
+            names,
+            limits,
+            &mut self.cost,
+        )?;
+        self.clashing.extend(constructor.clashing());
+        self.clash_axioms.extend(constructor.explained());
+        let mut cost = self.cost;
+        let mut tried = false;
+        for reverse in [false, true] {
+            if self.over || roots.iter().all(|&root| self.decided(root)) {
+                break;
+            }
+            let mut first = true;
+            let built = constructor.build(reverse, &mut cost, |candidate| {
+                tried = true;
+                self.check(&candidate, roots, std::mem::take(&mut first))
+            });
+            match built {
+                Err(reason) if !tried => return Err(reason),
+                Err(reason) => self.attempts.push(Attempt::GaveUp(reason)),
+                Ok(()) => {}
+            }
+        }
+        self.cost = cost;
+        Ok(())
+    }
+
+    /// Check a candidate and keep what it certifies. The elements that failed at first, if
+    /// another round of choices is worth it; after the `first` of an order it always is.
+    fn check(
+        &mut self,
+        candidate: &checker::Candidate,
+        roots: &[(u32, u32)],
+        first: bool,
+    ) -> Option<Vec<u32>> {
+        let (work, rounds) = (self.limits.max_check_work, self.limits.max_check_rounds);
+        match self.checker.certify(candidate, work, rounds) {
+            Ok(new) => {
+                self.attempts.push(Attempt::Checked);
+                let failing = new.first_failing.clone();
+                let before = self
+                    .certificate
+                    .as_ref()
+                    .map(|c| (c.certified(), c.unrefuted()));
+                let c = match &mut self.certificate {
+                    Some(c) => {
+                        c.merge(new);
+                        c
+                    }
+                    none => none.insert(new),
+                };
+                let helped = before != Some((c.certified(), c.unrefuted()));
+                let done = roots.iter().all(|&root| self.decided(root));
+                (!done && (first || helped)).then_some(failing)
+            }
+            Err(reason) => {
+                self.attempts.push(Attempt::Failed(reason));
+                // These would stop the next candidate too.
+                self.over = matches!(reason, CheckFailure::Deadline | CheckFailure::RuleBound);
+                (!self.over).then(Vec::new)
+            }
+        }
+    }
+}
+
 /// [`run`] for a source that is read, converted and saturated already. `internal` and
 /// `closure` steer the construction; the certificate rests on `checker` alone.
 ///
 /// # Errors
 ///
 /// When nothing is certified, and why.
-fn dbg_cpu() -> f64 {
-    let s = std::fs::read_to_string("/proc/self/stat").unwrap();
-    let v: Vec<&str> = s.rsplit(')').next().unwrap().split_whitespace().collect();
-    v[11].parse::<f64>().unwrap() / 100.0
-}
-pub(crate) fn dbg(w: &str) {
-    eprintln!("DBG t {:.1} {w}", dbg_cpu());
-}
-
 pub fn run_on(
     mut checker: Checker,
     internal: &InternalOntology,
@@ -252,7 +349,6 @@ pub fn run_on(
     limits: &Limits,
 ) -> Result<Report, Nothing> {
     checker.set_deadline(limits.deadline);
-    dbg("run_on");
     let left = unaccounted(&checker, internal);
     if !left.is_empty() {
         return Err(Nothing::Dropped(left));
@@ -260,12 +356,12 @@ pub fn run_on(
     if closure.globally_inconsistent() || closure.top_is_unsat() {
         return Err(Nothing::Inconsistent);
     }
-    let mut cost = Cost::default();
     let gave_up = |reason| Nothing::NoModel(vec![Attempt::GaveUp(reason)]);
     let roles = internal.vocabulary.roles().map(|(_, iri)| iri);
     let automata = checker.automata(roles);
     let rules = Rules::new(internal, closure, automata, checker.rules() > 0).map_err(gave_up)?;
-    // The classes to build for: those of the source that the closure leaves satisfiable.
+    // The classes to build for, with their positions: those of the source that the closure
+    // leaves satisfiable.
     let mut ids: Vec<Option<ClassId>> = Vec::new();
     let mut roots = Vec::new();
     let mut closure_unsatisfiable = Vec::new();
@@ -274,61 +370,60 @@ pub fn run_on(
         ids.push(id);
         match id {
             Some(id) if closure.is_unsatisfiable(id) => closure_unsatisfiable.push(i),
-            Some(id) => roots.push(id.index()),
+            Some(id) => roots.push((i, id.index())),
             None => {}
         }
     }
-    if let Ok(v) = std::env::var("SM_BATCH") {
-        let (k, n) = v.split_once('/').unwrap();
-        let (k, n): (usize, usize) = (k.parse().unwrap(), n.parse().unwrap());
-        let size = roots.len().div_ceil(n);
-        roots = roots.chunks(size).nth(k).unwrap().to_vec();
-    }
-    let constructor =
-        Constructor::new(internal, &rules, &roots, limits, &mut cost).map_err(gave_up)?;
-    let mut certificate: Option<Certificate> = None;
-    let mut attempts = Vec::new();
-    for reverse in [false, true] {
-        let mut first = true;
-        let built = constructor.build(reverse, &mut cost, |candidate| {
-            dbg("built");
-            let (work, rounds) = (limits.max_check_work, limits.max_check_rounds);
-            match checker.certify(&candidate, work, rounds) {
-                Ok(new) => {
-                    dbg(&format!(
-                        "checked, certified {} rounds {} removed {} of {} violated {:?}",
-                        new.certified(),
-                        new.rounds,
-                        new.removed,
-                        new.elements,
-                        new.first_failing.len()
-                    ));
-                    attempts.push(Attempt::Checked);
-                    let failing = new.first_failing.clone();
-                    let Some(c) = &mut certificate else {
-                        certificate = Some(new);
-                        return Some(failing);
-                    };
-                    let before = (c.certified(), c.unrefuted());
-                    c.merge(new);
-                    // Another round only while they help; the first of an order always counts.
-                    let first = std::mem::take(&mut first);
-                    (first || before != (c.certified(), c.unrefuted())).then_some(failing)
+    let mut run = Run {
+        checker: &checker,
+        internal,
+        rules: &rules,
+        limits,
+        certificate: None,
+        attempts: Vec::new(),
+        clashing: BTreeSet::new(),
+        clash_axioms: BTreeSet::new(),
+        cost: Cost::default(),
+        over: false,
+    };
+    // Every batch gives models of the whole ontology, so what they certify can be united.
+    let mut batches = match limits.batch {
+        0 => vec![roots],
+        n => roots.chunks(n).rev().map(<[_]>::to_vec).collect(),
+    };
+    while let Some(mut batch) = batches.pop() {
+        batch.retain(|&root| !run.decided(root));
+        if batch.is_empty() || run.over {
+            continue;
+        }
+        if let Err(reason) = run.batch(&batch) {
+            run.attempts.push(Attempt::GaveUp(reason));
+            let size = if batch.len() > LARGE_BATCH {
+                LARGE_BATCH
+            } else {
+                batch.len().div_ceil(2)
+            };
+            match reason {
+                GaveUp::Contexts | GaveUp::Facts | GaveUp::Bytes if batch.len() > SMALL_BATCH => {
+                    batches.extend(batch.chunks(size).rev().map(<[_]>::to_vec));
                 }
-                Err(reason) => {
-                    attempts.push(Attempt::Failed(reason));
-                    Some(Vec::new())
-                }
+                GaveUp::Contexts | GaveUp::Facts | GaveUp::Bytes => {}
+                // The same would stop every other batch.
+                _ => break,
             }
-        });
-        if let Err(reason) = built {
-            attempts.push(Attempt::GaveUp(reason));
         }
     }
+    let Run {
+        certificate,
+        attempts,
+        clashing,
+        clash_axioms,
+        cost,
+        ..
+    } = run;
     let Some(certificate) = certificate else {
         return Err(Nothing::NoModel(attempts));
     };
-    dbg("all");
     let known = u32::try_from(internal.vocabulary.num_classes()).unwrap_or(u32::MAX);
     let position = |c: u32| checker.class(internal.vocabulary.class_iri(ClassId::new(c)));
     let mut open = BTreeMap::new();
@@ -359,8 +454,7 @@ pub fn run_on(
         let rest = supers.iter().copied();
         open.insert(i, rest.filter(|d| row.binary_search(d).is_err()).collect());
     }
-    let clashing = constructor.clashing().iter();
-    let mut clashing: Vec<u32> = clashing.filter_map(|&c| position(c)).collect();
+    let mut clashing: Vec<u32> = clashing.into_iter().filter_map(position).collect();
     clashing.retain(|&c| certificate.supers(c).is_none());
     clashing.sort_unstable();
     Ok(Report {
@@ -369,7 +463,7 @@ pub fn run_on(
         open,
         closure_unsatisfiable,
         clashing,
-        clash_axioms: constructor.explained().to_vec(),
+        clash_axioms: clash_axioms.into_iter().collect(),
         contradictions,
         attempts,
         cost,

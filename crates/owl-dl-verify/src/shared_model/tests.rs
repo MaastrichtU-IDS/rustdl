@@ -102,13 +102,16 @@ impl Rng {
         let r = self.role(4);
         let (c, d) = (self.expression(depth - 1), self.expression(depth - 1));
         let n = self.below(4);
-        match self.below(11) {
+        match self.below(12) {
             0 => format!("ObjectIntersectionOf({c} {d})"),
             1 | 2 => format!("ObjectUnionOf({c} {d})"),
             3 => format!("ObjectComplementOf({c})"),
             4 | 5 => format!("ObjectSomeValuesFrom({r} {c})"),
             6 => format!("ObjectAllValuesFrom({r} {c})"),
             7 => format!("ObjectHasSelf({r})"),
+            10 => self
+                .pick(&["ObjectOneOf(:i0)", "ObjectOneOf(:i0 :i1)"])
+                .into(),
             8 => format!("ObjectMinCardinality({n} {r} {c})"),
             9 => format!("ObjectMaxCardinality({n} {r} {c})"),
             _ => format!("ObjectExactCardinality({n} {r} {c})"),
@@ -584,7 +587,9 @@ fn candidates(onto: &SetOntology<RcStr>, limits: &Limits) -> Vec<Candidate> {
         .filter(|z| !closure.is_unsatisfiable(z.0))
         .map(|z| z.0.index())
         .collect();
-    let Ok(constructor) = Constructor::new(&internal, &rules, &classes, limits, &mut cost) else {
+    let names = checker.individuals();
+    let constructor = Constructor::new(&internal, &rules, &classes, names, limits, &mut cost);
+    let Ok(constructor) = constructor else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -973,9 +978,18 @@ fn bounds_stop_the_run_with_a_reason() {
         }
     };
     let gave_up = |r| vec![Attempt::GaveUp(r)];
-    assert_eq!(stop(&|l| l.max_contexts = 30), gave_up(GaveUp::Contexts));
-    assert_eq!(stop(&|l| l.max_facts = 300), gave_up(GaveUp::Facts));
-    assert_eq!(stop(&|l| l.max_bytes = 100_000), gave_up(GaveUp::Bytes));
+    // Too small for the smallest batch as well.
+    let every = |change: &dyn Fn(&mut Limits), r| {
+        let attempts = stop(change);
+        assert!(attempts.len() > 1);
+        assert!(
+            attempts.iter().all(|&a| a == Attempt::GaveUp(r)),
+            "{attempts:?}"
+        );
+    };
+    every(&|l| l.max_contexts = 3, GaveUp::Contexts);
+    every(&|l| l.max_facts = 5, GaveUp::Facts);
+    every(&|l| l.max_bytes = 1_000, GaveUp::Bytes);
     let failed = |r| vec![Attempt::Failed(r); 2];
     assert_eq!(
         stop(&|l| l.max_check_work = 100),

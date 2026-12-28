@@ -3,11 +3,12 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write;
+use std::time::{Duration, Instant};
 
 use super::{
     Attempt, BuildError, Candidate, CheckFailure, Checker, Edge, GaveUp, Inclusion, Limits,
-    Nothing, Refusal, RoleAutomata, Work, convert_ontology, parse, parse_document, report, run,
-    saturate,
+    Nothing, Refusal, RoleAutomata, Work, candidates, convert_ontology, parse, parse_document,
+    report, run, saturate,
 };
 use crate::shared_model::{run_on, unaccounted};
 
@@ -498,7 +499,7 @@ fn only_a_tested_rule_excuses_a_dropped_axiom() {
 #[test]
 fn a_deadline_stops_the_run_with_a_reason() {
     let limits = Limits {
-        deadline: Some(std::time::Instant::now()),
+        deadline: Some(Instant::now()),
         ..Limits::default()
     };
     // A small ontology gets to the checker, a larger one does not.
@@ -525,7 +526,7 @@ fn a_deadline_stops_the_run_with_a_reason() {
 fn chains_into_one_role_are_bounded() {
     let fan = |n: u32| -> Vec<Inclusion> { (1..=n).map(|k| (vec![0, 2 * k], 0)).collect() };
     assert!(RoleAutomata::build(51, &fan(50)).is_ok());
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     let refused = RoleAutomata::build(2_001, &fan(2_000)).unwrap_err();
     assert_eq!(refused, BuildError::TooLarge);
     // Unbounded, this takes tens of minutes.
@@ -628,4 +629,126 @@ fn automata_follow_the_order_of_the_roles() {
         assert_eq!(built.inverse[built.inverse[a as usize] as usize], a);
         assert_eq!(built.states(a).start, built.start[a as usize]);
     }
+}
+
+/// `n` individuals and a rule with `variables` variables that nothing joins.
+fn unjoined_rule(n: usize, variables: usize) -> String {
+    let mut body = String::from("SubClassOf(:A :B)\n");
+    for i in 0..n {
+        let _ = writeln!(body, "ClassAssertion(:A :i{i})");
+    }
+    let atom = |v| format!("ClassAtom(:A Variable(<urn:v{v}>))");
+    let atoms: String = (0..variables).map(atom).collect::<Vec<_>>().join(" ");
+    body + &format!("DLSafeRule(Body({atoms}) Head({}))", atom(0))
+}
+
+#[test]
+fn the_assignments_of_a_rule_are_bounded_over_all_candidates() {
+    let onto = parse(&unjoined_rule(300, 4));
+    // One candidate uses the bound up, and no other is tried.
+    let stopped = Nothing::NoModel(vec![Attempt::Failed(CheckFailure::RuleBound)]);
+    assert_eq!(run(&onto, &Limits::default()).unwrap_err(), stopped);
+    // Few enough assignments are searched.
+    let report = report(&unjoined_rule(20, 3));
+    assert!(report.certifies("A"));
+}
+
+#[test]
+fn the_deadline_holds_within_a_rule() {
+    let onto = parse(&unjoined_rule(300, 4));
+    let candidate = &candidates(&onto, &Limits::default())[0];
+    let mut checker = Checker::new(&onto).unwrap();
+    checker.set_deadline(Some(Instant::now() + Duration::from_millis(50)));
+    let stopped = checker.certify(candidate, u64::MAX, 1);
+    assert_eq!(stopped.unwrap_err(), CheckFailure::Deadline);
+}
+
+#[test]
+fn an_individual_that_only_a_rule_names_gets_an_element() {
+    let atom = |c, i| format!("ClassAtom(:{c} :{i})");
+    let (a, b) = (atom("A", "i"), atom("B", "j"));
+    let body = format!("SubClassOf(:A :B) DLSafeRule(Body({a}) Head({b}))");
+    let made = report(&body);
+    assert!(made.certifies("A") && made.certifies("B"));
+    // The checker judges the element: with an empty body, `:i` has to be in `:A`.
+    let Nothing::NoModel(attempts) =
+        nothing(&format!("SubClassOf(:A :B) DLSafeRule(Body() Head({a}))"))
+    else {
+        panic!("no candidate");
+    };
+    assert_eq!(
+        attempts[0],
+        Attempt::Failed(CheckFailure::IndividualRemoved)
+    );
+}
+
+#[test]
+fn a_certificate_that_leaves_nothing_open_ends_the_run() {
+    let r = report("SubClassOf(:A ObjectSomeValuesFrom(:r :B)) SubClassOf(:B :C)");
+    assert_eq!(r.attempts, [Attempt::Checked]);
+    assert!(r.certificate.certified() == 3 && r.open.values().all(Vec::is_empty));
+    // One pair is open: `:A` is below `:E` by cases.
+    let r = report("SubClassOf(:A ObjectUnionOf(:C :D)) SubClassOf(:C :E) SubClassOf(:D :E)");
+    assert!(r.attempts.len() > 1);
+}
+
+#[test]
+fn object_one_of_holds_the_elements_of_its_individuals() {
+    // `:A` is `{i, j}`, so both are in `:B`, and `:i` alone is in `:C`.
+    let r = report(
+        "EquivalentClasses(:A ObjectOneOf(:i :j)) SubClassOf(:A :B)
+         EquivalentClasses(:C ObjectOneOf(:i)) SubClassOf(:D :B)
+         DifferentIndividuals(:i :j)",
+    );
+    for (c, supers) in [
+        ("A", vec!["A", "B"]),
+        ("B", vec!["B"]),
+        ("D", vec!["B", "D"]),
+    ] {
+        assert_eq!(r.supers(c), Some(supers.into_iter().collect()), "{c}");
+    }
+    assert_eq!(r.supers("C"), Some(["A", "B", "C"].into()));
+    // Three different elements do not fit into two.
+    let r = run(
+        &parse(
+            "SubClassOf(owl:Thing ObjectOneOf(:i :j)) DifferentIndividuals(:k :l :m)
+             Declaration(Class(:A))",
+        ),
+        &Limits::default(),
+    );
+    assert!(matches!(r, Err(Nothing::NoModel(_))), "{r:?}");
+}
+
+#[test]
+fn batches_certify_what_all_classes_together_do() {
+    let body = "SubClassOf(:A ObjectSomeValuesFrom(:r :B)) SubClassOf(:B ObjectUnionOf(:C :D))
+                SubClassOf(:C :E) SubClassOf(:D :E) SubClassOf(:X :A) SubClassOf(:X :F)
+                DisjointClasses(:F :E) SubClassOf(:Y :E) SubClassOf(:Y :F)
+                SubClassOf(:Z ObjectSomeValuesFrom(ObjectInverseOf(:r) :F))";
+    let onto = parse(body);
+    let whole = run(&onto, &Limits::default()).expect("a model");
+    for batch in 1..4 {
+        let limits = Limits {
+            batch,
+            ..Limits::default()
+        };
+        let parts = run(&onto, &limits).expect("a model");
+        assert_eq!(parts.open, whole.open, "{batch}");
+        assert!(parts.attempts.len() > whole.attempts.len());
+        assert!(!parts.certifies("Y") && parts.contradictions.is_empty());
+    }
+}
+
+#[test]
+fn a_bound_that_is_too_small_for_all_classes_leads_to_batches() {
+    let body: String = (0..200)
+        .map(|i| format!("SubClassOf(:A{i} ObjectSomeValuesFrom(:r :B{i}))\n"))
+        .collect();
+    let limits = Limits {
+        max_contexts: 100,
+        ..Limits::default()
+    };
+    let r = run(&parse(&body), &limits).expect("a model");
+    assert_eq!(r.certificate.certified(), 400);
+    assert!(r.attempts.contains(&Attempt::GaveUp(GaveUp::Contexts)));
 }

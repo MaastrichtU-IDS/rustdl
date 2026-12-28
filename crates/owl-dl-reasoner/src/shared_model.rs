@@ -30,8 +30,11 @@
 //!
 //! The converse is not claimed. A pair that is not refuted is *open* and goes to the same
 //! per-pair test as a wedge label; a class that is not certified gets its wedge search. The
-//! construction's clash candidates are searched first, so that a deadline does not cut them,
-//! and are otherwise treated like any class.
+//! construction's clash candidates are leads: the wedge or the tableau first tries to prove
+//! them unsatisfiable from the axioms that the construction used on the way to the clash
+//! ([`unsatisfiable_by`]). What follows from these axioms follows from `O'`, so a proof is
+//! final. A candidate without one is searched before the other classes, so that a deadline
+//! does not cut it, and is otherwise treated like any class.
 //!
 //! `completeness_guaranteed` is not raised, also when no pair is open.
 //!
@@ -77,12 +80,15 @@ pub struct SharedModelStats {
     /// Pairs of a certified class and a possible superclass that the models do not refute
     /// and the saturation closure does not prove.
     pub open_pairs: usize,
-    /// Classes searched first because the construction met a clash for them.
+    /// Classes with a clash in the construction that the wedge or the tableau proves
+    /// unsatisfiable from the axioms used on the way to it.
+    pub proved_empty: usize,
+    /// The others of these: searched first.
     pub clash_candidates: usize,
     /// Why nothing was certified: what the checker does not support, which bound or deadline
     /// stopped the construction, or why it was not tried.
     pub not_used: Option<String>,
-    /// Wall time of the construction and the checks.
+    /// Wall time of the construction, the checks and the proofs.
     pub wall_ms: u64,
 }
 
@@ -126,7 +132,11 @@ impl<'a> Source<'a> {
                     run_on(checker, internal, closure, &limits).map_err(|e| e.to_string())
                 });
             let mut out = match made {
-                Ok(report) => SharedModel::read(&report, internal),
+                Ok(report) => SharedModel::read(&report, internal).prove(
+                    &report.clash_axioms,
+                    internal,
+                    limits.deadline,
+                ),
                 Err(why) => SharedModel::unused(&why),
             };
             out.stats.wall_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -170,14 +180,13 @@ pub fn unsatisfiable_by(
     let empty = |&&c: &&ClassId| {
         let stop =
             |now: Instant| deadline.map_or(now + PROOF_BUDGET, |d| d.min(now + PROOF_BUDGET));
-        match prepared.classify_labels(c, Some(stop(Instant::now()))) {
-            LabelOracle::Unsat { .. } => true,
-            _ => {
-                let search = prepared
-                    .decide_classify_with_deadline(stop(Instant::now()), |pool| pool.atomic(c));
-                matches!(search, Ok(Some(false)))
-            }
+        let labels = prepared.classify_labels(c, Some(stop(Instant::now())));
+        if matches!(labels, LabelOracle::Unsat { .. }) {
+            return true;
         }
+        let search =
+            prepared.decide_classify_with_deadline(stop(Instant::now()), |pool| pool.atomic(c));
+        matches!(search, Ok(Some(false)))
     };
     classes.iter().filter(empty).copied().collect()
 }
@@ -187,6 +196,8 @@ pub fn unsatisfiable_by(
 pub(crate) struct SharedModel {
     /// Per certified class, the superclasses that are not refuted, itself included.
     labels: BTreeMap<ClassId, HashSet<ClassId>>,
+    /// Classes that an engine proves unsatisfiable from the axioms behind a clash.
+    empty: HashSet<ClassId>,
     /// Classes to search first.
     pub(crate) clashing: Vec<ClassId>,
     pub(crate) stats: SharedModelStats,
@@ -235,9 +246,33 @@ impl SharedModel {
         out
     }
 
+    /// Prove clash candidates unsatisfiable from `axioms`, those that the construction used on
+    /// the way to the clash.
+    fn prove(
+        mut self,
+        axioms: &[u32],
+        internal: &InternalOntology,
+        deadline: Option<Instant>,
+    ) -> Self {
+        if !self.clashing.is_empty() {
+            let empty = unsatisfiable_by(internal, axioms, &self.clashing, deadline);
+            self.empty = empty.into_iter().collect();
+            self.clashing.retain(|c| !self.empty.contains(c));
+            self.stats.clash_candidates = self.clashing.len();
+            self.stats.proved_empty = self.empty.len();
+        }
+        self
+    }
+
     /// The label set of a certified class: an absent class is refuted, a present one is open
     /// or in the closure.
     pub(crate) fn oracle(&self, c: ClassId) -> Option<LabelOracle> {
+        if self.empty.contains(&c) {
+            // What requires `c` may be left to do, as after a wedge `Unsat` of that kind.
+            return Some(LabelOracle::Unsat {
+                guard_refused: true,
+            });
+        }
         Some(LabelOracle::Sat {
             labels: self.labels.get(&c)?.clone(),
             derived_sups: Vec::new(),
@@ -307,6 +342,37 @@ mod tests {
         let a = internal.vocabulary.class_id("urn:t#A").expect("known");
         assert_eq!(model.clashing, [a]);
         assert!(model.oracle(a).is_none());
+    }
+
+    /// Only an engine's proof counts, and only from the axioms given to it.
+    #[test]
+    fn a_clash_candidate_is_empty_once_proved_from_the_axioms_behind_it() {
+        let (report, internal) = report(
+            "SubClassOf(:X :Y) SubClassOf(:A ObjectSomeValuesFrom(:r :B)) DisjointClasses(:A :C)
+             SubClassOf(:B ObjectAllValuesFrom(ObjectInverseOf(:r) :C)) SubClassOf(:Y :Z)",
+        );
+        let id = |c: &str| {
+            internal
+                .vocabulary
+                .class_id(&format!("urn:t#{c}"))
+                .expect("known")
+        };
+        let (a, b) = (id("A"), id("B"));
+        let axioms = &report.clash_axioms;
+        assert_eq!(axioms.len(), 3, "{axioms:?} of {:?}", internal.axioms);
+        assert_eq!(unsatisfiable_by(&internal, axioms, &[a, b], None), [a]);
+        for left_out in axioms {
+            let rest: Vec<u32> = axioms.iter().copied().filter(|i| i != left_out).collect();
+            assert_eq!(unsatisfiable_by(&internal, &rest, &[a, b], None), []);
+        }
+        let read = || SharedModel::read(&report, &internal);
+        let proved = read().prove(axioms, &internal, None);
+        assert!(proved.clashing.is_empty() && proved.stats.proved_empty == 1);
+        assert!(matches!(proved.oracle(a), Some(LabelOracle::Unsat { .. })));
+        assert!(matches!(proved.oracle(b), Some(LabelOracle::Sat { .. })));
+        let open = read().prove(&axioms[1..], &internal, None);
+        assert_eq!((&open.clashing[..], open.stats.proved_empty), (&[a][..], 0));
+        assert!(open.oracle(a).is_none());
     }
 
     #[test]

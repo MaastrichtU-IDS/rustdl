@@ -175,6 +175,8 @@ const LINK_BYTES: usize = 40;
 
 /// Facts derived before the first look at the clock.
 const FACTS_WITHOUT_CLOCK: usize = 1_000;
+/// Steps between two looks at the limits.
+const STEPS_PER_LOOK: usize = 4_096;
 
 /// What limits both phases.
 fn within(limits: &Limits, elements: usize, facts: usize, bytes: usize) -> Result<(), GaveUp> {
@@ -277,12 +279,14 @@ impl Merged<'_> {
 
     fn run(&mut self, limits: &Limits, cost: &mut Cost) -> Result<(), GaveUp> {
         let rules = self.rules;
-        let mut steps = 0u64;
+        let mut steps = 0;
         while let Some((e, p)) = self.queue.pop() {
-            steps += 1;
-            if steps.is_multiple_of(1024) {
+            steps += 1 + rules.with_body[p as usize].len();
+            if steps >= STEPS_PER_LOOK {
+                steps = 0;
                 cost.peak_bytes = cost.peak_bytes.max(self.bytes());
-                within(limits, self.props.len(), self.facts.len, self.bytes())?;
+                // The structure itself becomes several times as large.
+                within(limits, self.props.len(), 3 * self.facts.len, self.bytes())?;
             }
             for &m in &rules.starts[p as usize] {
                 self.add(e, m);
@@ -292,6 +296,7 @@ impl Merged<'_> {
                 for &(_, m) in at(&rules.back[p as usize], group.letter) {
                     group.sent.push(m);
                     self.sent += 1;
+                    steps += group.elements.len();
                     for &x in &group.elements {
                         self.add(x, m);
                     }
@@ -331,6 +336,15 @@ impl Merged<'_> {
     /// the filler does not have by itself.
     fn relevant(mut self, limits: &Limits) -> Result<Relevance, GaveUp> {
         let rules = self.rules;
+        let mut steps = 0;
+        let mut look = |n: usize| {
+            steps += n;
+            if steps < STEPS_PER_LOOK {
+                return Ok(());
+            }
+            steps = 0;
+            within(limits, 0, self.facts.len, 0)
+        };
         for steps in &mut self.steps {
             steps.sort_unstable();
         }
@@ -372,6 +386,7 @@ impl Merged<'_> {
         for (e, props) in (0u32..).zip(&self.props) {
             let filler = self.fillers[e as usize];
             for &p in props {
+                look(1 + rules.with_body[p as usize].len())?;
                 let useful = |&&i: &&u32| match rules.list[i as usize].head {
                     Head::Prop(h) => h < rules.top && !rules.below(filler, h) && fires(e, i, p),
                     Head::Edge(..) | Head::Loop(_) | Head::Clash | Head::Choice(_) => {
@@ -405,6 +420,7 @@ impl Merged<'_> {
             };
             let list = makes.get(&h).map_or(&[][..], Vec::as_slice);
             let props = &self.props[e as usize];
+            look(1 + list.len().min(props.len()))?;
             if list.len() > props.len() {
                 for &p in props {
                     for &i in makes_from.get(&(h, p)).into_iter().flatten() {
@@ -496,6 +512,8 @@ struct Build<'a> {
     dirty_queue: VecDeque<u32>,
     clashes: Vec<(u32, u32)>,
     choices: Vec<(u32, u32)>,
+    /// Steps since the last look at the limits.
+    steps: usize,
     roots: u32,
     /// Whether children are made without anything told: what they say then holds in every
     /// context, and creators that know it change their minds less often.
@@ -547,6 +565,7 @@ impl<'a> Build<'a> {
             dirty_queue: VecDeque::new(),
             clashes: Vec::new(),
             choices: Vec::new(),
+            steps: 0,
             roots: 0,
             alone: false,
             done: 0,
@@ -564,7 +583,12 @@ impl<'a> Build<'a> {
 
     /// Make an element for each of `classes`, in this order, and for each individual, whose
     /// names and elements are returned.
-    fn populate(&mut self, ontology: &InternalOntology, classes: &[u32]) -> Vec<(String, u32)> {
+    fn populate(
+        &mut self,
+        ontology: &InternalOntology,
+        classes: &[u32],
+        names: &[String],
+    ) -> Vec<(String, u32)> {
         let rules = self.rules;
         for &c in classes {
             self.element(c, 0, &[]);
@@ -580,6 +604,18 @@ impl<'a> Build<'a> {
             let name = iri.strip_prefix(ANON_IRI_PREFIX);
             let name = name.map_or_else(|| iri.to_owned(), |label| format!("_:{label}"));
             individuals.push((name, e));
+        }
+        // A name that conversion does not know occurs in a rule only. One element serves all
+        // of them, different ones or not: the checker judges.
+        let known: HashSet<String> = individuals
+            .iter()
+            .map(|z: &(String, u32)| z.0.clone())
+            .collect();
+        let mut unknown = names.to_vec();
+        unknown.retain(|name| !known.contains(name));
+        if !unknown.is_empty() {
+            let e = self.element(rules.top, MAX_COPIES, &[]);
+            individuals.extend(unknown.into_iter().map(|name| (name, e)));
         }
         self.roots = small(self.props.len());
         for &(x, role, y, axiom) in &rules.assertions {
@@ -658,6 +694,16 @@ impl<'a> Build<'a> {
             .as_ref()
             .map_or(0, |r| r.facts.slots.len() * 8);
         shared + 2 * cloned + causes + relevance
+    }
+
+    /// Count `n` steps, and look at the limits every so often.
+    fn look(&mut self, n: usize) -> Result<(), GaveUp> {
+        self.steps += n;
+        if self.steps < STEPS_PER_LOOK {
+            return Ok(());
+        }
+        self.steps = 0;
+        self.within_limits()
     }
 
     fn within_limits(&self) -> Result<(), GaveUp> {
@@ -774,10 +820,10 @@ impl<'a> Build<'a> {
     /// Apply the rules until nothing is left to do, or, the first time, until only choices
     /// are.
     fn run(&mut self, cost: &mut Cost) -> Result<(), GaveUp> {
-        let mut steps = 0u64;
         loop {
-            steps += 1;
-            if steps.is_multiple_of(1024) {
+            self.steps += 1;
+            if self.steps >= STEPS_PER_LOOK {
+                self.steps = 0;
                 cost.peak_bytes = cost.peak_bytes.max(self.bytes());
                 self.within_limits()?;
             }
@@ -809,6 +855,7 @@ impl<'a> Build<'a> {
                 for &(_, m) in at(back, group.letter) {
                     group.sent.push(m);
                     self.sent += 1;
+                    self.steps += group.elements.len();
                     for &x in &group.elements {
                         self.add(x, m);
                     }
@@ -816,6 +863,7 @@ impl<'a> Build<'a> {
             }
             self.groups[e as usize] = groups;
         }
+        self.steps += rules.with_body[p as usize].len();
         for &i in &rules.with_body[p as usize] {
             let rule = &rules.list[i as usize];
             if !rule.body.iter().all(|&b| b == p || self.has(e, b)) {
@@ -867,6 +915,7 @@ impl<'a> Build<'a> {
     fn choose(&mut self) -> bool {
         let rules = self.rules;
         let live = self.live();
+        self.steps += live.len() + self.choices.len();
         let mut later = Vec::new();
         let mut chosen = false;
         for (i, e) in std::mem::take(&mut self.choices) {
@@ -1059,6 +1108,7 @@ impl<'a> Build<'a> {
     fn serve(&mut self, x: u32) -> Result<(), GaveUp> {
         let rules = self.rules;
         let mut requests = std::mem::take(&mut self.requests[x as usize]);
+        self.look(requests.len() * (1 + rules.functional.len()))?;
         let (group, served) = self.merges(x, &requests);
         let letters: Vec<u32> = requests.iter().map(|r| rules.automata.of(r.role)).collect();
         let mut joined: HashMap<usize, u32> = HashMap::new();
@@ -1145,6 +1195,9 @@ impl<'a> Build<'a> {
         letters: &[u32],
     ) -> Result<Vec<u32>, GaveUp> {
         let rules = self.rules;
+        // Every request is compared with every other, and with every pair for a count.
+        let n = requests.len();
+        self.look(if requests[i].count == 1 { n } else { n * n })?;
         let (filler, letter) = (requests[i].filler, letters[i]);
         // Another request may ask for more: a filler below this one over a role below.
         let covers = |j: usize| {
@@ -1220,131 +1273,6 @@ impl<'a> Build<'a> {
             children.push(y);
         }
         Ok(children)
-    }
-
-    fn debug_stats(&self, o: &InternalOntology) {
-        let r = self.rules;
-        let show = |p: u32| -> String {
-            if p == NONE {
-                return "-".into();
-            }
-            if p & JOINT != 0 {
-                return format!("joint{}", p ^ JOINT);
-            }
-            if p < r.top {
-                return o
-                    .vocabulary
-                    .class_iri(owl_dl_core::ir::ClassId::new(p))
-                    .rsplit('/')
-                    .next()
-                    .unwrap()
-                    .to_owned();
-            }
-            let (q, f) = r.marker_of[p as usize];
-            if q != NONE {
-                return format!(
-                    "m{q}:{}",
-                    if f < r.top {
-                        o.vocabulary
-                            .class_iri(owl_dl_core::ir::ClassId::new(f))
-                            .rsplit('/')
-                            .next()
-                            .unwrap()
-                            .to_owned()
-                    } else {
-                        format!("p{f}")
-                    }
-                );
-            }
-            format!("p{p}")
-        };
-        let (mut cls, mut mark, mut oth) = (0usize, 0usize, 0usize);
-        let mut by: HashMap<u32, (usize, usize)> = HashMap::new();
-        let mut freq: HashMap<u32, usize> = HashMap::new();
-        let mut states: HashMap<u32, usize> = HashMap::new();
-        for (e, ps) in self.props.iter().enumerate() {
-            let b = by.entry(self.fillers[e]).or_default();
-            b.0 += 1;
-            b.1 += ps.len();
-            for &p in ps {
-                *freq.entry(p).or_default() += 1;
-                if p <= r.top {
-                    cls += 1
-                } else if r.marker_of[p as usize].0 != NONE {
-                    mark += 1;
-                    *states.entry(r.marker_of[p as usize].0).or_default() += 1;
-                } else {
-                    oth += 1
-                }
-            }
-        }
-        eprintln!(
-            "DBG elements {} roots {} facts class {cls} marker {mark} other {oth}; links {} keys {} items {} sent {} fillers {}",
-            self.props.len(),
-            self.roots,
-            self.links,
-            self.keys.len(),
-            self.key_items,
-            self.sent,
-            by.len()
-        );
-        let mut v: Vec<_> = by.into_iter().collect();
-        v.sort_by_key(|x| std::cmp::Reverse(x.1.0));
-        for (f, (n, k)) in v.iter().take(25) {
-            eprintln!("DBG filler {} contexts {n} facts {k}", show(*f));
-        }
-        let mut v: Vec<_> = freq.into_iter().collect();
-        v.sort_by_key(|x| std::cmp::Reverse(x.1));
-        for (f, n) in v.iter().take(30) {
-            eprintln!("DBG prop {} in {n}", show(*f));
-        }
-        let mut v: Vec<_> = states.into_iter().collect();
-        v.sort_by_key(|x| std::cmp::Reverse(x.1));
-        for (q, n) in v.iter().take(25) {
-            eprintln!(
-                "DBG state {q} accepts {} {:?}: {n}",
-                r.automata.accepts[*q as usize],
-                r.automata.next[*q as usize]
-                    .iter()
-                    .map(|&(l, z)| (
-                        r.automata
-                            .letter
-                            .iter()
-                            .position(|&x| x == l)
-                            .map(|i| o
-                                .vocabulary
-                                .role_iri(RoleId::new(i as u32 / 2))
-                                .rsplit('/')
-                                .next()
-                                .unwrap()
-                                .to_owned()
-                                + if i % 2 == 1 { "-" } else { "" })
-                            .unwrap_or_default(),
-                        z
-                    ))
-                    .collect::<Vec<_>>()
-            );
-        }
-        let mut keyfreq: HashMap<u32, usize> = HashMap::new();
-        for k in self.keys.keys() {
-            for &x in k.iter() {
-                *keyfreq.entry(x).or_default() += 1;
-            }
-        }
-        let mut v: Vec<_> = keyfreq.into_iter().collect();
-        v.sort_by_key(|x| std::cmp::Reverse(x.1));
-        for (x, n) in v.iter().take(40) {
-            eprintln!(
-                "DBG key {} in {n}",
-                if x & LETTER != 0 {
-                    format!("LETTER{}", x ^ LETTER)
-                } else if x & PARENT != 0 {
-                    "PARENT".into()
-                } else {
-                    show(*x)
-                }
-            );
-        }
     }
 
     /// The elements that clash or need one that does.
@@ -1439,11 +1367,13 @@ pub(super) struct Constructor<'a> {
 }
 
 impl<'a> Constructor<'a> {
-    /// Build everything that needs no choice, for `classes` (converted class ids).
+    /// Build everything that needs no choice, for `classes` (converted class ids) and the
+    /// individuals in `names`, which conversion need not know.
     pub(super) fn new(
         ontology: &'a InternalOntology,
         rules: &'a Rules,
         classes: &[u32],
+        names: &[String],
         limits: &'a Limits,
         cost: &mut Cost,
     ) -> Result<Self, GaveUp> {
@@ -1453,21 +1383,15 @@ impl<'a> Constructor<'a> {
             None
         };
         let mut b = Build::new(rules, limits, relevance);
-        let individuals = b.populate(ontology, classes);
+        let individuals = b.populate(ontology, classes, names);
         b.alone = true;
-        let res = b.run(cost);
-        b.debug_stats(ontology);
-        res?;
-        super::dbg("alone");
+        b.run(cost)?;
         b.alone = false;
         b.done = small(b.props.len());
         for e in 0..b.roots {
             b.touch(e);
         }
-        let res = b.run(cost);
-        b.debug_stats(ontology);
-        res?;
-        super::dbg("pre-choice");
+        b.run(cost)?;
         let dead = b.doomed();
         if individuals.iter().any(|(_, e)| dead.contains(e)) {
             return Err(GaveUp::IndividualClash);
@@ -1478,7 +1402,6 @@ impl<'a> Constructor<'a> {
             .map(|(_, &c)| c)
             .collect::<Vec<u32>>();
         let explained = b.explain(ontology, &clashing);
-        super::dbg("explained");
         b.facts.freeze();
         b.dead = Rc::new(dead);
         b.early = small(b.props.len());
@@ -1582,18 +1505,6 @@ fn relevance(
     for &(x, role, y, _) in &rules.assertions {
         m.edge(rules.automata.of(role), of[&x], of[&y]);
     }
-    let res = m.run(limits, cost);
-    eprintln!(
-        "DBG merged elements {} facts {} edges {} sent {}",
-        m.props.len(),
-        m.facts.len,
-        m.edges.len(),
-        m.sent
-    );
-    res?;
-    super::dbg("merged");
-    let r = m.relevant(limits)?;
-    super::dbg("relevant");
-    eprintln!("DBG relevant facts {}", r.facts.len);
-    Ok(r)
+    m.run(limits, cost)?;
+    m.relevant(limits)
 }

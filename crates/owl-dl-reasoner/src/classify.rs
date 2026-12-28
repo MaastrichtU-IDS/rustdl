@@ -97,7 +97,7 @@ impl ReportedClasses {
         for i in 0..num_class_ids {
             let id = owl_dl_core::ClassId::new(u32::try_from(i).expect("class count fits in u32"));
             let iri = internal.vocabulary.class_iri(id);
-            if iri.starts_with(owl_dl_core::DKEY_IRI_PREFIX) {
+            if owl_dl_core::is_hidden_class_iri(iri) {
                 pos_of_id.push(None);
                 continue;
             }
@@ -5364,6 +5364,50 @@ pub(crate) fn classify_top_down_internal_capturing(
     })
 }
 
+/// Classify `internal`, whose rules cannot add a class subsumption unless they make it
+/// inconsistent, through `plain`, the classification without the rules. The caller has run the
+/// inconsistency pre-check on `internal`; what it left open stays reported.
+fn classify_beside_rules(
+    internal: &InternalOntology,
+    closure: &owl_dl_saturation::Subsumers,
+    global_deadline: Option<Instant>,
+    plain: impl FnOnce() -> Result<Classification, ReasonError>,
+) -> Result<Classification, ReasonError> {
+    let mut inconsistent = crate::abox_check_enabled()
+        && matches!(
+            crate::abox_check::check(&crate::build_abox_check_inputs(internal).as_inputs(closure)),
+            crate::abox_check::AboxVerdict::Inconsistent { .. }
+        );
+    let data = if inconsistent {
+        crate::FastPathDataVerify::NotRun
+    } else {
+        crate::fast_path_data_count_verify(internal, closure, global_deadline)
+    };
+    inconsistent |= data == crate::FastPathDataVerify::Inconsistent;
+    if inconsistent {
+        let classes = ReportedClasses::collect(internal).iris().to_vec();
+        let index = classes.iter().cloned().zip(0..).collect();
+        return Ok(classify_inconsistent(
+            classes,
+            index,
+            analyze_fragment(internal),
+        ));
+    }
+    if data == crate::FastPathDataVerify::Consistent {
+        crate::clear_consistency_trusted_wedge();
+    }
+    // The run without the rules reports on its own consistency through the same thread-local
+    // signals. Consistency WITH the rules rests on the pre-check, so its signals are kept.
+    let undetermined = crate::take_consistency_undetermined();
+    let trusted = crate::take_consistency_trusted_wedge();
+    let mut c = plain()?;
+    if trusted {
+        crate::mark_consistency_trusted_wedge();
+    }
+    c.stats.consistency_probe_gave_up |= undetermined || data == crate::FastPathDataVerify::GaveUp;
+    Ok(c)
+}
+
 /// The body of [`classify_top_down_internal`]. Separated for the same reason as
 /// [`classify_internal_with_timeout_impl`]: several return paths, one place to
 /// stamp `stats.dropped`.
@@ -5489,13 +5533,16 @@ fn classify_top_down_internal_impl(
     // reporting `"consistent": true` where `rustdl consistent` reports
     // `inconsistent`.
     let mut wedge_cache = None;
+    let listed = internal.beside.is_some() && !internal.beside_except.is_empty();
+    let mut own_model = None;
+    let mut model = capture.or_else(|| listed.then_some(&mut own_model));
     if crate::classify_inconsistency_enabled()
         && crate::classify_inconsistency_precheck_capturing(
             internal,
             &closure,
             global_deadline,
             &mut wedge_cache,
-            capture,
+            model.as_deref_mut(),
         )
     {
         if std::env::var_os("RUSTDL_TRACE").is_some() {
@@ -5506,6 +5553,47 @@ fn classify_top_down_internal_impl(
             index,
             analyze_fragment(internal),
         ));
+    }
+
+    // SWRL rules that say nothing about classes in a consistent ontology: classify it
+    // without them (`InternalOntology::beside_rules()`).
+    if let Some(plain) = internal.beside_rules() {
+        return classify_beside_rules(internal, &closure, global_deadline, || {
+            classify_top_down_internal_impl(plain, source, per_pair_timeout, global_deadline, None)
+        });
+    }
+    // They may add superclasses to the classes that list individuals. Look for a model of
+    // everything that shows they do not, and only else classify with the rules.
+    if listed
+        && let (Some(plain), Some(model)) =
+            (&internal.beside, model.as_deref().and_then(Option::as_ref))
+        && !model.1.wedge_model_non_equality_block
+    {
+        let mut c = classify_beside_rules(internal, &closure, global_deadline, || {
+            classify_top_down_internal_impl(plain, source, per_pair_timeout, global_deadline, None)
+        })?;
+        if c.stats.inconsistent {
+            return Ok(c);
+        }
+        let position = |id| {
+            let at = reported.report_pos(id)?;
+            c.index.get(&reported.iris[at])
+        };
+        let known = |sub, sup| match (position(sub), position(sup)) {
+            (Some(&sub), Some(&sup)) => c.entails(sub, sup),
+            _ => false,
+        };
+        let refuted = crate::rules_last::listed_classes_unchanged(
+            internal,
+            model,
+            &reported.ids,
+            known,
+            global_deadline,
+        );
+        if let Some(refuted) = refuted {
+            *c.stats.prunes_of(crate::LabelOrigin::Wedge) += refuted;
+            return Ok(c);
+        }
     }
 
     // Pure-EL path: the closure is complete; reuse the naive

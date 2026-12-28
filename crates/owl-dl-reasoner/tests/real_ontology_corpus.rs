@@ -390,12 +390,8 @@ fn go_pure_el_classify() {
 //
 // RO carries 25 `DLSafeRule` (SWRL) axioms encoding ABox-level
 // inferences over object-property atoms, plus chain axioms.
-// rustdl skips SWRL rules (see `C::Rule(_)` in
-// `crates/owl-dl-core/src/convert.rs`), a sound under-approximation,
-// and since #557 counts each one in `dropped` as
-// `"Rule: unsupported axiom (SWRL)"`, so the completeness claims
-// that read `dropped` (e.g. `completeness_guaranteed`) are false
-// on RO.
+// They are applied (`crates/owl-dl-core/src/rules.rs`), but RO names
+// no individual, so none of them says anything here.
 //
 // HermiT on this box hit the 10-minute wrapper on RO (the earlier
 // session-start run took 1785 s = ~30 min); rustdl finishes the

@@ -1,14 +1,14 @@
 //! #619: `justify`, `prove`, `repair`, `diagnose` and `report` warn about dropped
 //! axioms, as every other reasoning command does. The fixture's SWRL rule
-//! `A(?x) → B(?x)` entails `A ⊑ B`, which conversion drops, so `justify` / `prove`
-//! answer "not entailed": exactly the answer the warning must qualify. Every case has
+//! `A(?x), swrlb:add(?v) → B(?x)` is dropped for its built-in atom, so `justify` / `prove`
+//! answer "not entailed" without it: exactly the answer the warning must qualify. Every case has
 //! a control: the same file without the rule drops nothing and warns nothing.
 #![allow(clippy::unwrap_used)]
 
 use std::path::PathBuf;
 use std::process::Command;
 
-const RULE_KIND: &str = "Rule: unsupported axiom (SWRL) ×1";
+const RULE_KIND: &str = "Rule: SWRL built-in atom ×1";
 const WARNING: &str = "axiom(s) not understood and dropped";
 
 /// `A ⊑ C`, `D ⊑ ⊥` (an unsatisfiable class for diagnose / report), plus `RULE`.
@@ -20,7 +20,8 @@ SubClassOf(:A :C)
 SubClassOf(:D owl:Nothing)
 RULE)";
 
-const RULE: &str = "DLSafeRule(Body(ClassAtom(:A Variable(<urn:swrl:var#x>))) \
+const RULE: &str = "DLSafeRule(Body(ClassAtom(:A Variable(<urn:swrl:var#x>)) \
+                    BuiltInAtom(<http://www.w3.org/2003/11/swrlb#add> Variable(<urn:v>))) \
                     Head(ClassAtom(:B Variable(<urn:swrl:var#x>))))";
 
 const A: &str = "http://e#A";
@@ -122,7 +123,7 @@ fn justify_warns_and_its_not_entailed_is_qualified() {
         &["justify", "PATH", "subclass", A, B],
         "a justification that needs a dropped axiom is missing",
     );
-    // The rule's entailment is what goes missing: "not entailed", now qualified.
+    // What the rule entails is what goes missing: "not entailed", now qualified.
     assert!(r.stdout.contains("not entailed"), "{}", r.stdout);
     assert!(ctl.stdout.contains("not entailed"), "{}", ctl.stdout);
 }
@@ -135,7 +136,7 @@ fn justify_json_carries_dropped_and_voids_enumeration_complete() {
     );
     let (j, c) = (json(&r), json(&ctl));
     assert_eq!(j["status"], "not-entailed", "{j}");
-    assert_eq!(j["dropped"]["Rule: unsupported axiom (SWRL)"], 1, "{j}");
+    assert_eq!(j["dropped"]["Rule: SWRL built-in atom"], 1, "{j}");
     assert_eq!(c["dropped"], serde_json::json!({}), "{c}");
     // The single-justification query on an entailed query: complete only without the
     // drop, too.
@@ -168,7 +169,7 @@ fn prove_warns_and_its_json_carries_dropped() {
     );
     let (j, c) = (json(&r), json(&ctl));
     assert_eq!(j["status"], "not-entailed", "{j}");
-    assert_eq!(j["dropped"]["Rule: unsupported axiom (SWRL)"], 1, "{j}");
+    assert_eq!(j["dropped"]["Rule: SWRL built-in atom"], 1, "{j}");
     assert_eq!(c["dropped"], serde_json::json!({}), "{c}");
     // An entailed query keeps its proof; the block rides on it too.
     let (r, _) = warns_on_the_drop_only(
@@ -177,7 +178,7 @@ fn prove_warns_and_its_json_carries_dropped() {
     );
     let j = json(&r);
     assert_eq!(j["status"], "entailed", "{j}");
-    assert_eq!(j["dropped"]["Rule: unsupported axiom (SWRL)"], 1, "{j}");
+    assert_eq!(j["dropped"]["Rule: SWRL built-in atom"], 1, "{j}");
 }
 
 #[test]
@@ -236,7 +237,7 @@ fn report_warns_and_its_html_shows_the_drop() {
         r.stdout
     );
     assert!(
-        r.stdout.contains("Rule: unsupported axiom (SWRL) ×1"),
+        r.stdout.contains("Rule: SWRL built-in atom ×1"),
         "{}",
         r.stdout
     );

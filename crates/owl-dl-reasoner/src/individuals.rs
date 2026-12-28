@@ -34,7 +34,7 @@ impl SameIndividuals {
     }
 
     /// `true` iff conversion dropped an axiom (#579: `dropped` is non-empty, e.g. an
-    /// unresolved `Import` or a SWRL rule), or a probe timed out, or ANY extension
+    /// unresolved `Import` or a rule), or a probe timed out, or ANY extension
     /// probe beyond the asserted-`SameIndividual` + derived-functional-merge seed
     /// was consulted. That seed alone is sound-complete for the converted axioms; any further pairwise
     /// `consistent_with_extra` probe relies on a "consistent" (satisfiable)
@@ -256,6 +256,8 @@ pub fn different_individuals<A: ForIRI>(
     onto: &SetOntology<A>,
     pair_deadline: Option<Duration>,
 ) -> Result<DifferentIndividuals, ReasonError> {
+    // The probes add an equality.
+    let _all = owl_dl_core::rules::keep_all_instances();
     let internal = convert_ontology(onto)?;
     if crate::query_kb_inconsistent(&internal) {
         return Err(ReasonError::Inconsistent);

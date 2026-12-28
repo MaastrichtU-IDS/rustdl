@@ -88,6 +88,7 @@ fn eligible(o: &InternalOntology) -> Result<(), Rebuild> {
         || !o.collapsed_operands.is_empty()
         || !o.capacity_folds.is_empty()
         || o.complex_disjoint.is_some()
+        || o.rules.total != 0
     {
         return Err(Rebuild::Conversion);
     }

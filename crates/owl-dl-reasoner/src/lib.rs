@@ -61,6 +61,7 @@ mod proven_rows;
 mod realize;
 pub mod repair;
 mod rss_probe;
+mod rules_last;
 mod shared_model;
 mod union_find;
 mod unlowered_guard;
@@ -185,12 +186,13 @@ pub fn materialize_object_property_assertions_reporting<A: horned_owl::model::Fo
         "materialize_object_property_assertions",
     )?;
     let out = object_property_assertions_checked(&internal, decided.as_ref().map(|d| &d.abox))?;
-    let signals = property_classify::surface_signals(
+    let mut signals = property_classify::surface_signals(
         decided.as_ref().map(|d| d.signals),
         &internal,
         "materialize_object_property_assertions",
         out.is_empty(),
     )?;
+    signals.rule_values_may_be_missing = internal.rules.applied > 0;
     Ok((out, signals))
 }
 
@@ -220,12 +222,13 @@ pub fn materialize_property_assertions_reporting<A: horned_owl::model::ForIRI>(
         return Err(ReasonError::Inconsistent);
     }
     let data = data_property_assertions_of(onto);
-    let signals = property_classify::surface_signals(
+    let mut signals = property_classify::surface_signals(
         decided.as_ref().map(|d| d.signals),
         &internal,
         "materialize_property_assertions",
         object.is_empty() && data.is_empty(),
     )?;
+    signals.rule_values_may_be_missing = internal.rules.applied > 0;
     Ok((object, data, signals))
 }
 
@@ -255,24 +258,46 @@ fn object_property_assertions_checked(
     }
 }
 
-/// [`materialize_object_property_assertions`] on an already-converted ontology,
-/// with the #313 guard but without #369's lazy consistency check: the seed of
-/// `inferred_object_property_values`, which checks on its own prepared ontology.
-///
-/// # Errors
-/// [`ReasonError::Inconsistent`] when the #313 guard finds a clash.
-pub(crate) fn materialize_object_property_assertions_from(
+/// [`materialize_object_property_assertions`] on an already-converted ontology, with the
+/// #313 guard but without #369's lazy consistency check.
+fn materialize_object_property_assertions_from(
+    internal: &InternalOntology,
+) -> Result<Vec<(String, String, String)>, ReasonError> {
+    let mut out = object_property_seed(internal)?;
+    out.retain(|(_, p, _)| !is_helper_role(p));
+    Ok(out)
+}
+
+/// Whether conversion made this role up for a leg of a longer chain.
+pub(crate) fn is_helper_role(iri: &str) -> bool {
+    iri.starts_with(owl_dl_core::nonsimple::AUX_ROLE_PREFIX)
+}
+
+/// The seed of `inferred_object_property_values`, which checks consistency on its own
+/// prepared ontology. With the edges of helper roles ([`is_helper_role`]): they link
+/// individuals that are worth a probe, but must not be reported.
+pub(crate) fn object_property_seed(
     internal: &InternalOntology,
 ) -> Result<Vec<(String, String, String)>, ReasonError> {
     let result = abox_saturation::saturate_abox_consistency(internal);
     if result.clash || query_kb_inconsistent_beyond_abox(internal) {
         return Err(ReasonError::Inconsistent);
     }
-    Ok(object_property_assertions_of(internal, &result))
+    Ok(named_edges(internal, &result))
 }
 
-/// The named object assertions of an `ABox` saturation, sorted.
+/// The object assertions of an `ABox` saturation, sorted, without helper roles.
 fn object_property_assertions_of(
+    internal: &InternalOntology,
+    result: &abox_saturation::SaturationResult,
+) -> Vec<(String, String, String)> {
+    let mut out = named_edges(internal, result);
+    out.retain(|(_, p, _)| !is_helper_role(p));
+    out
+}
+
+/// The edges of an `ABox` saturation between named individuals, sorted.
+fn named_edges(
     internal: &InternalOntology,
     result: &abox_saturation::SaturationResult,
 ) -> Vec<(String, String, String)> {
@@ -292,6 +317,7 @@ fn object_property_assertions_of(
         .filter(|(s, p, o)| {
             p != TOP
                 && p != BOT
+                && !owl_dl_core::is_rule_iri(p)
                 && !s.starts_with(owl_dl_core::convert::ANON_IRI_PREFIX)
                 && !o.starts_with(owl_dl_core::convert::ANON_IRI_PREFIX)
         })
@@ -381,12 +407,13 @@ pub fn materialize_data_property_assertions_reporting<A: horned_owl::model::ForI
         return Err(ReasonError::Inconsistent);
     }
     let out = data_property_assertions_of(onto);
-    let signals = property_classify::surface_signals(
+    let mut signals = property_classify::surface_signals(
         decided.as_ref().map(|d| d.signals),
         &internal,
         "materialize_data_property_assertions",
         out.is_empty(),
     )?;
+    signals.rule_values_may_be_missing = internal.rules.applied > 0;
     Ok((out, signals))
 }
 
@@ -4317,6 +4344,22 @@ pub(crate) fn classify_inconsistency_precheck_capturing(
         }
     }
 
+    // The SWRL rules checked on a model without them. `Open` leaves them to route 2.
+    if classify_wedge_inconsistency_enabled() {
+        match rules_last::rules_last(internal, None, route_deadline()) {
+            rules_last::RulesLast::Inconsistent => return true,
+            rules_last::RulesLast::Consistent(m) => {
+                mark_consistency_trusted_wedge();
+                note_consistency_trusted_gaps(m.gaps);
+                if let Some(slot) = capture {
+                    *slot = Some(m.witness);
+                }
+                return reflexive_empty_clause_inconsistent(internal);
+            }
+            rules_last::RulesLast::Open => {}
+        }
+    }
+
     // Route 2: the ABox-seeded wedge (#89). Its deadline is kept: a `Stalled` wedge
     // hands what is left of it to the main tableau (#571).
     let wedge_deadline = route_deadline();
@@ -5531,6 +5574,11 @@ fn sub_ontology(internal: &InternalOntology, idx: &[usize]) -> InternalOntology 
         collapsed_operands: internal.collapsed_operands,
         capacity_folds: internal.capacity_folds.clone(),
         complex_disjoint: internal.complex_disjoint,
+        rules: internal.rules,
+        // Only a batch's verdict is read, never its classes.
+        beside: None,
+        beside_except: Vec::new(),
+        rule_check: None,
     }
 }
 
@@ -9510,6 +9558,8 @@ pub(crate) struct ConsistencyCache {
     retry_candidate: std::sync::OnceLock<()>,
     /// As [`HyperCache::hard_deadline`].
     hard_deadline: Option<std::time::Instant>,
+    /// Set by [`Self::decide_viewing`]: a trusted `Sat` leaves its graph here.
+    view: Option<std::sync::OnceLock<owl_dl_tableau::model_view::ModelView>>,
     #[cfg(test)]
     force_initial_scan_cut: bool,
 }
@@ -9623,9 +9673,25 @@ impl ConsistencyCache {
             check_unravelling: owl_dl_tableau::wedge_check_unravelling_enabled(),
             retry_candidate: std::sync::OnceLock::new(),
             hard_deadline: None,
+            view: None,
             #[cfg(test)]
             force_initial_scan_cut: false,
         }
+    }
+
+    /// [`Self::decide_capturing`], also returning the graph behind a `Sat` (for the rules).
+    #[allow(clippy::type_complexity)]
+    pub(crate) fn decide_viewing(
+        &mut self,
+        deadline: std::time::Instant,
+    ) -> (
+        owl_dl_tableau::hyper::HyperResult,
+        Option<(owl_dl_tableau::model_view::ModelView, WedgeWitness)>,
+    ) {
+        self.view = Some(std::sync::OnceLock::new());
+        let (verdict, witness) = self.decide_capturing(Some(deadline));
+        let view = self.view.take().and_then(std::sync::OnceLock::into_inner);
+        (verdict, view.zip(witness))
     }
 
     /// #558: how far this wedge's KB is weaker than the input: clauses its matcher
@@ -9793,6 +9859,14 @@ impl ConsistencyCache {
         // #896: an invalid graph is no witness: realize would prune on it.
         let witness = (capture && verdict == HyperResult::Sat && !invalid)
             .then(|| self.witness_of_sat(&engine, rejected));
+        if let Some(view) = &self.view
+            && verdict == HyperResult::Sat
+            && !invalid
+            && !rejected
+            && let Some(model) = engine.model_view(self.num_individuals)
+        {
+            let _ = view.set(model);
+        }
         (
             if rejected || invalid {
                 HyperResult::Stalled
@@ -11330,6 +11404,11 @@ pub struct QueryStats {
     ///   If the `Sat` were ever wrong, the effect is a miss in the sound direction
     ///   ("satisfiable" / "not subsumed"), never a false positive.
     pub relies_on_trusted_consistency: bool,
+    /// The answer comes from a wedge model of the ontology without its SWRL rules, on which
+    /// the rules were then checked, or from there being none (`RUSTDL_RULES_LAST`; the single
+    /// queries only). It has the `ABox`: [`Self::relies_on_trusted_consistency`], set on a
+    /// counter-model, then means that model and not a dropped seed.
+    pub rules_checked_on_model: bool,
     /// #428: a positive answer ("unsatisfiable" / "subsumed") whose KB
     /// consistency stayed undetermined (the #369 lazy check's wedge stalled or was
     /// cut). On an inconsistent KB that answer holds vacuously. Set only by
@@ -11510,6 +11589,15 @@ pub(crate) enum QueryClass {
     Top,
     Bottom,
     Named(owl_dl_core::ClassId),
+}
+
+impl QueryClass {
+    fn id(self) -> Option<owl_dl_core::ir::ClassId> {
+        match self {
+            Self::Named(id) => Some(id),
+            Self::Top | Self::Bottom => None,
+        }
+    }
 }
 
 /// Resolve a named-class query argument. The built-in IRIs are matched BEFORE the
@@ -11705,6 +11793,13 @@ fn is_class_satisfiable_internal_full(
             .map(|(sat, stats, _)| (sat, stats));
     }
     let closure = class_query_guard(&internal)?;
+    if class.id().is_some()
+        && let Some(sat) =
+            rules_last::rules_last_query(&internal, class.id(), None, closure.as_ref())
+    {
+        return rules_last_answer(&internal, sat, false, "is_class_satisfiable");
+    }
+    let (internal, closure, ruled) = beside_rules(internal, closure, class.id());
     let (sat, mut stats, left) = is_class_satisfiable_keeping(internal, class_iri, closure)?;
     // #428: "unsatisfiable" may be the vacuous answer of an inconsistent KB;
     // `owl:Nothing` is unsatisfiable in every KB. Neither check sets
@@ -11712,13 +11807,63 @@ fn is_class_satisfiable_internal_full(
     // derive a clash, and the lazy check runs after a POSITIVE answer, which is
     // entailed whether or not the KB is consistent. Its wedge `Sat` only rules out
     // that the answer is vacuous; no answer rests on it.
-    let lazy = LazyCheck::run_if(!sat && class != QueryClass::Bottom, || {
-        class_query_lazy_check(&left, "is_class_satisfiable")
+    let asked = class != QueryClass::Bottom && (!sat || ruled.is_some());
+    let lazy = LazyCheck::run_if(asked, || {
+        class_query_lazy_check(ruled.as_ref().unwrap_or(&left), "is_class_satisfiable")
     })?;
     stats.consistency_undetermined = lazy.undetermined;
     // #493: the lazy check's own probe stalled, a likely bug; the answer stands.
     stats.no_verdict = lazy.no_verdict;
     Ok((sat, stats))
+}
+
+/// The answer of a named class query from [`rules_last::rules_last_query`]: `found` is whether
+/// there is a model with such an element, and a subsumption (`negate`) holds if there is none.
+pub(crate) fn rules_last_answer(
+    internal: &InternalOntology,
+    found: bool,
+    negate: bool,
+    surface: &str,
+) -> Result<(bool, QueryStats), ReasonError> {
+    // No such element: perhaps there is no model at all.
+    let lazy = LazyCheck::run_if(!found, || lazy_inconsistency_check_light(internal, surface))?;
+    let stats = QueryStats {
+        relies_on_trusted_consistency: found,
+        rules_checked_on_model: true,
+        consistency_undetermined: lazy.undetermined,
+        no_verdict: lazy.no_verdict,
+        dropped_axioms: internal.dropped.total(),
+        universal_role_ordinary: owl_dl_core::top_bottom_roles::universal_role_ordinary(internal),
+        data_case_split_risk: owl_dl_core::convert::data_case_split_risk(internal),
+        nonsimple_out_of_profile: internal.nonsimple_out_of_profile,
+        ..QueryStats::default()
+    };
+    Ok((found != negate, stats))
+}
+
+/// The ontology a named class query is asked of. When the SWRL rules can change its answer only
+/// by an inconsistency ([`InternalOntology::beside_rules_for`]), that is the ontology without
+/// them, and the one with them is returned too: whatever the answer, the lazy consistency
+/// check must run on it, since a counter-model without the rules does not show it consistent.
+///
+/// `sub`: the class whose superclasses are asked for; `None` for `⊤`, `⊥` and an expression.
+pub(crate) fn beside_rules(
+    internal: InternalOntology,
+    closure: Option<owl_dl_saturation::Subsumers>,
+    sub: Option<owl_dl_core::ir::ClassId>,
+) -> (
+    InternalOntology,
+    Option<owl_dl_saturation::Subsumers>,
+    Option<QueryOntology>,
+) {
+    match internal.beside_rules_for(sub) {
+        Some(plain) => (
+            (**plain).clone(),
+            None,
+            Some(QueryOntology::Unprepared(Box::new(internal))),
+        ),
+        None => (internal, closure, None),
+    }
 }
 
 /// #428: the #313 inconsistency guard of the named class queries
@@ -11952,6 +12097,7 @@ fn is_class_satisfiable_keeping_inner(
                 wedge_clauses_deferred: 0,
                 complex_disjoint_unverified: 0,
                 relies_on_trusted_consistency: false,
+                rules_checked_on_model: false,
                 consistency_undetermined: false,
                 no_verdict: false,
                 dropped_axioms: 0,
@@ -11975,6 +12121,7 @@ fn is_class_satisfiable_keeping_inner(
                 wedge_clauses_deferred: 0,
                 complex_disjoint_unverified: 0,
                 relies_on_trusted_consistency: false,
+                rules_checked_on_model: false,
                 consistency_undetermined: false,
                 no_verdict: false,
                 dropped_axioms: 0,
@@ -12006,6 +12153,7 @@ fn is_class_satisfiable_keeping_inner(
             wedge_clauses_deferred: deferred,
             complex_disjoint_unverified: cd_unverified,
             relies_on_trusted_consistency: trusted,
+            rules_checked_on_model: false,
             consistency_undetermined: false,
             no_verdict: false,
             dropped_axioms: 0,
@@ -12229,6 +12377,16 @@ fn is_consistent_internal_with(
     }
     if past(deadline) {
         return Ok(None);
+    }
+    if !route.wedge_stalled {
+        match rules_last::rules_last(&internal, None, deadline) {
+            rules_last::RulesLast::Consistent(_) => {
+                LAST_CONSISTENCY_WEDGE_SAT_TRUSTED.with(|c| c.set(true));
+                return Ok(Some(true));
+            }
+            rules_last::RulesLast::Inconsistent => return Ok(Some(false)),
+            rules_last::RulesLast::Open => {}
+        }
     }
     // #459: as in `is_consistent_internal_full`. A saturation the deadline cut is
     // no verdict here, so it answers `None`, never `true`.
@@ -12875,6 +13033,7 @@ fn is_consistent_internal_full_inner(
                 wedge_clauses_deferred: 0,
                 complex_disjoint_unverified: 0,
                 relies_on_trusted_consistency: false,
+                rules_checked_on_model: false,
                 consistency_undetermined: false,
                 no_verdict: false,
                 dropped_axioms: 0,
@@ -12884,6 +13043,21 @@ fn is_consistent_internal_full_inner(
                 string_check_incomplete: 0,
             },
         ));
+    }
+    match rules_last::rules_last(&internal, None, None) {
+        rules_last::RulesLast::Consistent(m) => {
+            return Ok((
+                true,
+                QueryStats {
+                    wedge_clauses_refused: m.gaps.0,
+                    wedge_clauses_deferred: m.gaps.1,
+                    relies_on_trusted_consistency: true,
+                    ..QueryStats::default()
+                },
+            ));
+        }
+        rules_last::RulesLast::Inconsistent => return Ok((false, QueryStats::default())),
+        rules_last::RulesLast::Open => {}
     }
     // #459: an input classify's saturation fast path admits, with no individual,
     // is decided by the EL saturator, as classify decides it. Without this it
@@ -12902,6 +13076,7 @@ fn is_consistent_internal_full_inner(
                 wedge_clauses_deferred: 0,
                 complex_disjoint_unverified: 0,
                 relies_on_trusted_consistency: false,
+                rules_checked_on_model: false,
                 consistency_undetermined: false,
                 no_verdict: false,
                 dropped_axioms: 0,
@@ -12945,6 +13120,7 @@ fn is_consistent_internal_full_inner(
                 wedge_clauses_deferred: 0,
                 complex_disjoint_unverified: 0,
                 relies_on_trusted_consistency: false,
+                rules_checked_on_model: false,
                 consistency_undetermined: false,
                 no_verdict: false,
                 dropped_axioms: 0,
@@ -12971,6 +13147,7 @@ fn is_consistent_internal_full_inner(
                 wedge_clauses_deferred: 0,
                 complex_disjoint_unverified: 0,
                 relies_on_trusted_consistency: false,
+                rules_checked_on_model: false,
                 consistency_undetermined: false,
                 no_verdict: false,
                 dropped_axioms: 0,
@@ -13008,6 +13185,7 @@ fn is_consistent_internal_full_inner(
                     wedge_clauses_deferred: deferred,
                     complex_disjoint_unverified: 0,
                     relies_on_trusted_consistency: false,
+                    rules_checked_on_model: false,
                     consistency_undetermined: false,
                     no_verdict: false,
                     dropped_axioms: 0,
@@ -13040,6 +13218,7 @@ fn is_consistent_internal_full_inner(
                     wedge_clauses_deferred: deferred,
                     complex_disjoint_unverified: 0,
                     relies_on_trusted_consistency: false,
+                    rules_checked_on_model: false,
                     consistency_undetermined: false,
                     no_verdict: false,
                     dropped_axioms: 0,
@@ -13072,6 +13251,7 @@ fn is_consistent_internal_full_inner(
                     wedge_clauses_deferred: deferred,
                     complex_disjoint_unverified: 0,
                     relies_on_trusted_consistency: trusted && !open,
+                    rules_checked_on_model: false,
                     consistency_undetermined: false,
                     no_verdict: false,
                     dropped_axioms: 0,
@@ -13183,6 +13363,7 @@ fn is_consistent_internal_full_inner(
             wedge_clauses_deferred: deferred,
             complex_disjoint_unverified: 0,
             relies_on_trusted_consistency: false,
+            rules_checked_on_model: false,
             consistency_undetermined: false,
             no_verdict: false,
             dropped_axioms: 0,
@@ -13637,12 +13818,20 @@ fn is_subclass_of_after_guard(
 ) -> Result<(bool, QueryStats), ReasonError> {
     let sub = resolve_query_class(&internal.vocabulary, sub_iri)?;
     let sup = resolve_query_class(&internal.vocabulary, super_iri)?;
+    let tautology = sub == sup || subsumption_is_tautology(sub, sup);
+    if !tautology
+        && let Some(counter) =
+            rules_last::rules_last_query(&internal, sub.id(), sup.id(), closure.as_ref())
+    {
+        return rules_last_answer(&internal, counter, true, "is_subclass_of");
+    }
+    let (internal, closure, ruled) = beside_rules(internal, closure, sub.id());
     let (holds, mut stats, left) = is_subclass_of_keeping(internal, sub_iri, super_iri, closure)?;
     // #428: as in `is_class_satisfiable_internal_full`. `C ⊑ C`, `C ⊑ ⊤` and
     // `⊥ ⊑ C` hold in every KB, so they are never the vacuous answer.
-    let tautology = sub == sup || subsumption_is_tautology(sub, sup);
-    let lazy = LazyCheck::run_if(holds && !tautology, || {
-        class_query_lazy_check(&left, "is_subclass_of")
+    let asked = !tautology && (holds || ruled.is_some());
+    let lazy = LazyCheck::run_if(asked, || {
+        class_query_lazy_check(ruled.as_ref().unwrap_or(&left), "is_subclass_of")
     })?;
     stats.consistency_undetermined = lazy.undetermined;
     // #493: as in `is_class_satisfiable_internal_full`.
@@ -13754,6 +13943,7 @@ fn is_subclass_of_keeping_inner(
         wedge_clauses_deferred: 0,
         complex_disjoint_unverified: 0,
         relies_on_trusted_consistency: false,
+        rules_checked_on_model: false,
         consistency_undetermined: false,
         no_verdict: false,
         dropped_axioms: 0,
@@ -13818,6 +14008,7 @@ fn is_subclass_of_keeping_inner(
                 wedge_clauses_deferred: 0,
                 complex_disjoint_unverified: 0,
                 relies_on_trusted_consistency: false,
+                rules_checked_on_model: false,
                 consistency_undetermined: false,
                 no_verdict: false,
                 dropped_axioms: 0,
@@ -13855,6 +14046,7 @@ fn is_subclass_of_keeping_inner(
             wedge_clauses_deferred: deferred,
             complex_disjoint_unverified: cd_unverified,
             relies_on_trusted_consistency: trusted,
+            rules_checked_on_model: false,
             consistency_undetermined: false,
             no_verdict: false,
             dropped_axioms: 0,
@@ -14134,6 +14326,15 @@ pub(crate) fn lazy_inconsistency_check_light(
             );
         }
         return Ok(LazyCheck::default());
+    }
+    let ms = lazy_query_consistency_ms();
+    let deadline = (ms > 0).then(|| started + std::time::Duration::from_millis(ms));
+    match rules_last::rules_last(internal, None, deadline) {
+        rules_last::RulesLast::Consistent(_) => return Ok(LazyCheck::default()),
+        rules_last::RulesLast::Inconsistent if mode == LazyConsistencyMode::On => {
+            return Err(ReasonError::Inconsistent);
+        }
+        rules_last::RulesLast::Inconsistent | rules_last::RulesLast::Open => {}
     }
     // `None`: the wedge turned off (`RUSTDL_WEDGE_CONSISTENCY=0`), or not built
     // because the ontology is over [`lazy_light_max_axioms`]: undetermined.
@@ -18471,6 +18672,33 @@ fn prove_tautology(internal: &InternalOntology) -> ProveEntailmentResult {
     })
 }
 
+/// Whether a step of the proof is about a class of the SWRL rule lowering.
+fn proof_shows_rule_class(
+    node: &owl_dl_saturation::proof::ProofNode,
+    internal: &InternalOntology,
+) -> bool {
+    use owl_dl_saturation::proof::DerivedFact;
+    let hidden = |c: owl_dl_core::ClassId| {
+        (c.index() as usize) < internal.vocabulary.num_classes()
+            && owl_dl_core::is_rule_iri(internal.vocabulary.class_iri(c))
+    };
+    if internal.rules.applied == 0 {
+        return false;
+    }
+    let mut todo = vec![node];
+    while let Some(n) = todo.pop() {
+        let shown = match n.conclusion {
+            DerivedFact::Sub(c, d) | DerivedFact::Exist(c, _, d) => hidden(c) || hidden(d),
+            DerivedFact::Unsat(c) => hidden(c),
+        };
+        if shown {
+            return true;
+        }
+        todo.extend(&n.premises);
+    }
+    false
+}
+
 /// The saturator's step proof for `sub ⊑ sup`, when it has one: a named pair the
 /// closure contains, or (#427) `C ⊑ ⊥` for a `C` the closure proves unsatisfiable.
 fn prove_step(
@@ -18497,6 +18725,11 @@ fn prove_step(
         (QueryClass::Named(c), _) => prove_unsatisfiability(&trace, c, &mut memo),
         _ => None,
     }?;
+    // Steps about the classes of the rule lowering explain nothing: the justification names
+    // the rule instead.
+    if proof_shows_rule_class(&root, internal) {
+        return None;
+    }
     Some(ProveEntailmentResult::SaturatorProof(Box::new(
         SaturatorProofData {
             root,
@@ -18617,6 +18850,8 @@ pub struct ProveFlags {
     /// on it: dropping the `ABox` can only lose entailments, so an entailment
     /// found without it holds regardless. Separate from `incomplete`.
     pub relies_on_trusted_consistency: bool,
+    /// [`QueryStats::rules_checked_on_model`], of a [`ProveEntailmentResult::NotEntailed`].
+    pub rules_checked_on_model: bool,
     /// #428: the ontology was found inconsistent, by the named class queries'
     /// guard ([`class_query_guard`], run before anything else) or by the #369 lazy
     /// check after the entailment held. The entailment then holds vacuously and
@@ -18730,6 +18965,7 @@ fn prove_entailment_rcstr_reporting_unwrapped(
                 ProveEntailmentResult::NotEntailed,
                 ProveFlags {
                     relies_on_trusted_consistency: stats.relies_on_trusted_consistency,
+                    rules_checked_on_model: stats.rules_checked_on_model,
                     ..ProveFlags::default()
                 },
             )
@@ -18865,7 +19101,7 @@ mod tests {
         ontology
     }
 
-    fn parse_internal_lib(src: &str) -> InternalOntology {
+    pub(super) fn parse_internal_lib(src: &str) -> InternalOntology {
         owl_dl_core::convert::convert_ontology(&parse(src)).expect("fixture converts")
     }
 
@@ -25153,6 +25389,11 @@ mod internal_flag_defaults {
             (
                 "RUSTDL_CONSISTENCY_COMPONENTS",
                 super::consistency_components_enabled,
+                true,
+            ),
+            (
+                "RUSTDL_RULES_LAST",
+                super::rules_last::rules_last_enabled,
                 true,
             ),
             // The 2026-08-17 incident: documented OFF, shipping ON since 0.4.10.

@@ -1889,7 +1889,7 @@ pub fn realize_saturation_only_internal(
         // `direct_types`. Filtering HERE (after `enumerate`) keeps the index a genuine
         // `ClassId`, which is the aliasing bug #68 fixed; filtering `class_iris` itself
         // would reintroduce it.
-        .filter(|(_, iri)| !iri.starts_with(owl_dl_core::DKEY_IRI_PREFIX))
+        .filter(|(_, iri)| !owl_dl_core::is_hidden_class_iri(iri))
         .filter(|(_, iri)| !unsat.contains(iri.as_str()))
         .map(|(i, iri)| (i, iri.as_str()))
         .collect();
@@ -2123,7 +2123,7 @@ pub(crate) fn realize_via_saturation_internal(
         // individual's nominal class — and `unsat` does not filter it either.
         // Left as-is deliberately rather than hardened blind; if you are here
         // because a `urn:rustdl-dkey:` IRI escaped into `realize` output, the
-        // fix is a `!iri.starts_with(owl_dl_core::DKEY_IRI_PREFIX)` guard here
+        // fix is a `!owl_dl_core::is_hidden_class_iri(iri)` guard here
         // and at the two `class_iris` builders below.
         let types: Vec<String> = nominal_by_ind
             .get(&ind)
@@ -2136,7 +2136,7 @@ pub(crate) fn realize_via_saturation_internal(
                     // Synthetic DKey filler classes are inside the class vocabulary,
                     // so the bound above does not exclude them — see the note at the
                     // `satisfiable` builders.
-                    .filter(|iri| !iri.starts_with(owl_dl_core::DKEY_IRI_PREFIX))
+                    .filter(|iri| !owl_dl_core::is_hidden_class_iri(iri))
                     .filter(|iri| !unsat.contains(iri.as_str()))
                     .collect()
             })
@@ -2458,7 +2458,7 @@ fn realize_tableau_internal_until(
         // `direct_types`. Filtering HERE (after `enumerate`) keeps the index a genuine
         // `ClassId`, which is the aliasing bug #68 fixed; filtering `class_iris` itself
         // would reintroduce it.
-        .filter(|(_, iri)| !iri.starts_with(owl_dl_core::DKEY_IRI_PREFIX))
+        .filter(|(_, iri)| !owl_dl_core::is_hidden_class_iri(iri))
         .filter(|(_, iri)| !unsat.contains(iri.as_str()))
         .map(|(i, iri)| (i, iri.as_str()))
         .collect();

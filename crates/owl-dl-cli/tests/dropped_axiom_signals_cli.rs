@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use std::process::Command;
 
 const IMPORT_KIND: &str = "Import: unsupported axiom (unresolved import)";
-const RULE_KIND: &str = "Rule: unsupported axiom (SWRL)";
+const RULE_KIND: &str = "Rule: SWRL built-in atom";
 const IMPORT: &str = "Import(<http://example.org/not-loaded>)";
 
 struct Fixture(PathBuf);
@@ -147,12 +147,14 @@ fn an_unresolved_import_withdraws_every_guarantee() {
     );
 }
 
-/// `A(?x), B(?y) -> r(?x,?y)` with `A(a)`, `B(b)` entails `r(a,b)` (HermiT). No seed
+/// `A(?x), B(?y), swrlb:add(?v) -> r(?x,?y)` with `A(a)`, `B(b)`: a rule dropped for its
+/// built-in, which may entail `r(a,b)`. No seed
 /// edge, so no extension probe runs, and every converted axiom is whitelisted: before
 /// #579 `incomplete` read false, the documented guarantee, while `r(a,b)` was missing.
 #[test]
 fn property_values_reads_dropped() {
-    let rule = "DLSafeRule(Body(ClassAtom(:A Variable(<urn:x>)) ClassAtom(:B Variable(<urn:y>))) \
+    let rule = "DLSafeRule(Body(ClassAtom(:A Variable(<urn:x>)) ClassAtom(:B Variable(<urn:y>)) \
+                BuiltInAtom(<http://www.w3.org/2003/11/swrlb#add> Variable(<urn:v>))) \
                 Head(ObjectPropertyAtom(:r Variable(<urn:x>) Variable(<urn:y>))))";
     let abox = "ClassAssertion(:A :a) ClassAssertion(:B :b)";
     for (tag, head, body, kind) in [
@@ -183,13 +185,14 @@ fn property_values_reads_dropped() {
     assert_eq!(v["structural_gaps"], serde_json::json!([]), "control: {v}");
 }
 
-/// The data half: `A(?x) -> d(?x, "v")` with `A(a)` entails `d(a, "v")`, which the
-/// passthrough misses. It reports the drop as the gap `data-dropped-axioms`.
+/// The data half: a dropped rule `A(?x), … -> d(?x, "v")` with `A(a)` may entail
+/// `d(a, "v")`, which the passthrough misses. It reports the drop as the gap `data-dropped-axioms`.
 #[test]
 fn data_property_values_report_the_drop_as_a_gap() {
     let f = Fixture::new(
         "",
-        "ClassAssertion(:A :a) DLSafeRule(Body(ClassAtom(:A Variable(<urn:x>))) \
+        "ClassAssertion(:A :a) DLSafeRule(Body(ClassAtom(:A Variable(<urn:x>)) \
+         BuiltInAtom(<http://www.w3.org/2003/11/swrlb#add> Variable(<urn:v>))) \
          Head(DataPropertyAtom(:d Variable(<urn:x>) \"v\")))",
         "pv-data-rule",
     );
@@ -204,9 +207,8 @@ fn data_property_values_report_the_drop_as_a_gap() {
     assert!(err.contains("data-dropped-axioms"), "{err}");
 }
 
-/// `-> sameAs(c, e)` (an empty body) entails `c = e`. No individual is declared
-/// and the rule's are never interned, so no probe runs and nothing else sets
-/// `incomplete`: before #579 it read `false` while missing the equality.
+/// A dropped rule `… -> sameAs(c, e)` may entail `c = e`: before #579 `incomplete` read
+/// `false`.
 /// `same_individuals`' seed is complete only for converted axioms.
 #[test]
 fn individuals_reads_dropped() {
@@ -217,7 +219,9 @@ fn individuals_reads_dropped() {
         )
     };
     let f = Fixture::raw(
-        &doc("DLSafeRule(Body() Head(SameIndividualAtom(:c :e)))"),
+        &doc(
+            "DLSafeRule(Body(BuiltInAtom(<http://www.w3.org/2003/11/swrlb#add> Variable(<urn:v>))) Head(SameIndividualAtom(:c :e)))",
+        ),
         "ind-rule",
     );
     let v = json(&["individuals", "--json", f.path()]);
@@ -230,11 +234,11 @@ fn individuals_reads_dropped() {
     assert_eq!(v["dropped"], serde_json::json!({}), "control: {v}");
 }
 
-/// `r(?x,?y) -> s(?x,?y)` entails `r ⊑ s`, which the structural hierarchy misses;
-/// both property surfaces report the drop as a gap and carry `dropped`.
+/// A dropped rule `r(?x,?y), … -> s(?x,?y)`: both property surfaces report the drop as a gap and carry `dropped`.
 #[test]
 fn property_hierarchy_and_disjoint_report_the_drop() {
-    let rule = "DLSafeRule(Body(ObjectPropertyAtom(:r Variable(<urn:x>) Variable(<urn:y>))) \
+    let rule = "DLSafeRule(Body(ObjectPropertyAtom(:r Variable(<urn:x>) Variable(<urn:y>)) \
+                BuiltInAtom(<http://www.w3.org/2003/11/swrlb#add> Variable(<urn:v>))) \
                 Head(ObjectPropertyAtom(:s Variable(<urn:x>) Variable(<urn:y>))))";
     let f = Fixture::new("", rule, "hier-rule");
     let v = json(&["property-hierarchy", "--json", f.path()]);

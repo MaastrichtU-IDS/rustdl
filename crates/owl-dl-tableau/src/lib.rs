@@ -46,6 +46,7 @@ mod counters;
 mod deps;
 mod graph;
 pub mod hyper;
+pub mod model_view;
 mod regime;
 pub mod replay;
 mod rules;

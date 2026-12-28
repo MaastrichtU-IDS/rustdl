@@ -475,20 +475,21 @@ fn only_a_tested_rule_excuses_a_dropped_axiom() {
     let onto = parse(&format!("{CHAIN_RULE}SubClassOf(:A :B)"));
     let checker = Checker::new(&onto).unwrap();
     let mut internal = convert_ontology(&onto).unwrap();
-    assert_eq!(internal.dropped.total(), 1);
+    assert_eq!(internal.dropped.total(), 0, "the rule is applied");
+    internal.dropped.record("Rule: one reason".into());
     assert_eq!(unaccounted(&checker, &internal), []);
     // A rule the checker has not seen.
     let none = Checker::new(&parse("SubClassOf(:A :B)")).unwrap();
-    let rule = ("Rule: unsupported axiom (SWRL)".to_owned(), 1);
+    let rule = ("Rule: one reason".to_owned(), 1);
     assert_eq!(unaccounted(&none, &internal), [rule]);
     // A converter that applies the rule leaves nothing to excuse.
     let applied = convert_ontology(&parse("SubClassOf(:A :B)")).unwrap();
     assert_eq!(unaccounted(&checker, &applied), []);
     // More dropped rules than tested ones.
     let mut two = internal.dropped.clone();
-    two.record("Rule: unsupported axiom (SWRL)".into());
+    two.record("Rule: another reason".into());
     let one = std::mem::replace(&mut internal.dropped, two);
-    assert_eq!(unaccounted(&checker, &internal).len(), 1);
+    assert_eq!(unaccounted(&checker, &internal).len(), 2);
     internal.dropped = one;
     // Something else besides the rule.
     internal.dropped.record("AnotherKind".into());

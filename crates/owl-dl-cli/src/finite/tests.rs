@@ -235,6 +235,16 @@ fn bounded_outcomes() {
     ));
 }
 
+/// Conversion applies a SWRL rule; the search and the checker read the source and do not.
+#[test]
+fn a_rule_is_refused_although_conversion_applies_it() {
+    let body = "ClassAssertion(:A :a) \
+                DLSafeRule(Body(ClassAtom(:A Variable(:x))) Head(ClassAtom(:B Variable(:x))))";
+    let ir = owl_dl_core::convert::convert_ontology(&parse(body)).unwrap();
+    assert!(ir.dropped.is_empty());
+    assert!(matches!(answer(body, &[], 1), Outcome::Unsupported { .. }));
+}
+
 #[test]
 fn conversion_losses_are_rejected_even_when_screened_first() {
     let bad = "DataSomeValuesFrom(:p DataComplementOf(DataUnionOf(xsd:integer xsd:string)))";
@@ -244,7 +254,7 @@ fn conversion_losses_are_rejected_even_when_screened_first() {
         r#"Annotation(<urn:rustdl:parse:logical-header> "1")"#,
         r#"Annotation(<urn:rustdl:parse:annotation-data-punning> "1")"#,
         "Import(<urn:missing>)",
-        "DLSafeRule(Body(ClassAtom(:A Variable(:x))) Head(ClassAtom(:B Variable(:x))))",
+        "DLSafeRule(Body(BuiltInAtom(:f Variable(:v))) Head(ClassAtom(:B :a)))",
         "HasKey(:A (:r) ())",
         "SubClassOf(:A BAD)",
         "EquivalentClasses(:A BAD)",

@@ -7,6 +7,23 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Added
+- SWRL rules are applied, by every command and in every input syntax, as DL-safe rules: their
+  variables range over the named individuals. Class, object property, `sameAs`,
+  `differentFrom` and data property atoms are supported. A rule with a built-in atom, or
+  with a data variable that more than one atom uses, is still dropped as a whole and
+  counted in `dropped` with its reason, as is a rule that would become more than
+  `RUSTDL_RULE_GROUNDING_MAX` axioms (default 100,000; `0` drops every rule that says
+  something). Rules are first checked on a model of the ontology without them, and reasoned with
+  only if some instance fails there or is in doubt; a "consistent" from that check is reported
+  as `relies_on_trusted_consistency`. `RUSTDL_RULES_LAST=0` turns the check off. On an ontology
+  with many individuals or nominals, applying rules can still take much longer than skipping them did.
+  A rule that closes a role under itself, such as `r(x,y), r(y,z) → r(x,z)`, is slow on long
+  chains: `consistent` gives no verdict on 300 individuals in a row. `property-values` (Python:
+  `object_property_values`) lists the object property assertions that rules derive; it proves
+  each one and tries at most 10,000, for at most a minute. `realize --properties` and
+  Python's `materialize_inferred_property_assertions` and
+  `materialize_inferred_data_property_assertions` do not list the assertions that rules derive;
+  they say so with a note or a `StructuralGapWarning`.
 - [`rustdl finite-model`](docs/finite-model.md) searches bounded domains and independently
   checks witnesses for consistency, class satisfiability and failed subsumption.
 - `rustdl finite-model --write-certificate` saves a checked model as a versioned JSON
@@ -48,6 +65,8 @@ All notable changes to rustdl are documented here. Format is based on
   with nominals can still lose answers at either level.
 
 ### Fixed
+- `property-values`, `realize --properties` and Python's `materialize_*` no longer list edges of the
+  internal helper roles (`urn:rustdl-aux-role:…`) that a chain of three or more properties is split into.
 - `consistent` and `classify` find inconsistencies, and `realize` finds types, that travel
   from individual to individual through an inverse or symmetric role. The hypertableau did
   not retry a rule when the class it needs arrived at a neighbour on the other side of a

@@ -14,8 +14,10 @@ use horned_owl::model::{
 use horned_owl::ontology::set::SetOntology;
 use owl_dl_core::dropped::DroppedAxioms;
 
+// Under `owl_dl_core::rules::QUERY_IRI_PREFIX`: a name that only the query has is no value of a
+// rule's variables.
 const PROBE_IRI: &str = "urn:rustdl-ce-probe:q";
-const PROBE_IRI_2: &str = "urn:rustdl-ce-probe:q2";
+const PROBE_IRI_2: &str = owl_dl_core::rules::QUERY_SUPERCLASS_IRI;
 
 /// Verdict for a complex-class-expression satisfiability/subsumption query.
 // #540: not `Copy` any more; it carries the probed conversion's `dropped`.
@@ -26,6 +28,7 @@ pub struct CeVerdict {
     incomplete: bool,
     completeness_guaranteed: bool,
     relies_on_trusted_consistency: bool,
+    rules_checked_on_model: bool,
     consistency_undetermined: bool,
     no_verdict: bool,
     dropped: DroppedAxioms,
@@ -87,6 +90,7 @@ impl CeVerdict {
             incomplete: true,
             completeness_guaranteed: false,
             relies_on_trusted_consistency: false,
+            rules_checked_on_model: false,
             consistency_undetermined: false,
             no_verdict: true,
             dropped,
@@ -94,6 +98,26 @@ impl CeVerdict {
             data_case_split_risk,
             complex_disjoint_unverified: 0,
             string_check_incomplete: 0,
+            unencoded_chain_block_sats: 0,
+        }
+    }
+
+    /// The verdict with what `stats` says about it.
+    fn from_stats(holds: bool, stats: QueryStats, dropped: DroppedAxioms) -> Self {
+        let (incomplete, completeness_guaranteed) = verdict_flags(stats, false);
+        Self {
+            holds,
+            incomplete,
+            completeness_guaranteed,
+            relies_on_trusted_consistency: stats.relies_on_trusted_consistency,
+            rules_checked_on_model: stats.rules_checked_on_model,
+            consistency_undetermined: stats.consistency_undetermined,
+            no_verdict: stats.no_verdict,
+            dropped,
+            universal_role_ordinary: stats.universal_role_ordinary,
+            data_case_split_risk: stats.data_case_split_risk,
+            complex_disjoint_unverified: stats.complex_disjoint_unverified,
+            string_check_incomplete: stats.string_check_incomplete,
             unencoded_chain_block_sats: 0,
         }
     }
@@ -129,6 +153,12 @@ impl CeVerdict {
     #[must_use]
     pub fn relies_on_trusted_consistency(&self) -> bool {
         self.relies_on_trusted_consistency
+    }
+
+    /// [`QueryStats::rules_checked_on_model`].
+    #[must_use]
+    pub fn rules_checked_on_model(&self) -> bool {
+        self.rules_checked_on_model
     }
 
     /// #369: the answer was positive ("unsatisfiable" / "subsumed") and the KB's
@@ -400,6 +430,7 @@ fn class_signature<A: ForIRI>(onto: &SetOntology<A>) -> HashSet<String> {
             Component::DataPropertyDomain(a) => collect_ce_classes(&a.ce, &mut out),
             Component::HasKey(a) => collect_ce_classes(&a.ce, &mut out),
             Component::ClassAssertion(a) => collect_ce_classes(&a.ce, &mut out),
+            Component::Rule(r) => out.extend(owl_dl_core::rules::rule_entities(r)),
             _ => {}
         }
     }
@@ -462,6 +493,21 @@ fn class_expression_satisfiable_unwrapped<A: ForIRI>(
         let dropped = internal.dropped.clone();
         let uro = owl_dl_core::top_bottom_roles::universal_role_ordinary(&internal);
         let dcs = owl_dl_core::convert::data_case_split_risk(&internal);
+        // Where they can, first look for a model without them that satisfies them.
+        let found = crate::rules_last::rules_last_query(
+            &internal,
+            internal.vocabulary.class_id(PROBE_IRI),
+            None,
+            closure.as_ref(),
+        );
+        if let Some(found) = found {
+            let (holds, stats) =
+                crate::rules_last_answer(&internal, found, false, "class_expression_satisfiable")?;
+            return Ok(CeVerdict::from_stats(holds, stats, dropped));
+        }
+        // Without the SWRL rules where these cannot matter. (An expression with a nominal,
+        // the universal role or a class of listed individuals turns that off in conversion.)
+        let (internal, closure, ruled) = crate::beside_rules(internal, closure, None);
         let (holds, stats, left) =
             match crate::is_class_satisfiable_keeping(internal, PROBE_IRI, closure) {
                 // #462: the sound direction of no verdict is "satisfiable".
@@ -472,7 +518,8 @@ fn class_expression_satisfiable_unwrapped<A: ForIRI>(
             };
         // #369: "unsatisfiable" on a KB only the wedge finds inconsistent is vacuous.
         let (lazy, lazy_sci) = crate::with_string_check_scope(|| {
-            crate::LazyCheck::run_if(!holds, || {
+            crate::LazyCheck::run_if(!holds || ruled.is_some(), || {
+                let left = ruled.as_ref().unwrap_or(&left);
                 left.lazy_inconsistency_check("class_expression_satisfiable")
             })
         });
@@ -490,6 +537,7 @@ fn class_expression_satisfiable_unwrapped<A: ForIRI>(
             incomplete,
             completeness_guaranteed,
             relies_on_trusted_consistency: stats.relies_on_trusted_consistency,
+            rules_checked_on_model: stats.rules_checked_on_model,
             consistency_undetermined: lazy.undetermined,
             // #493: the lazy check's own probe stalled (a likely bug); the answer stands.
             no_verdict: lazy.no_verdict,
@@ -543,6 +591,25 @@ fn class_expression_entailed_subclass_unwrapped<A: ForIRI>(
         let dropped = internal.dropped.clone();
         let uro = owl_dl_core::top_bottom_roles::universal_role_ordinary(&internal);
         let dcs = owl_dl_core::convert::data_case_split_risk(&internal);
+        // Where they can, first look for a model without them that satisfies them.
+        let found = crate::rules_last::rules_last_query(
+            &internal,
+            internal.vocabulary.class_id(PROBE_IRI),
+            internal.vocabulary.class_id(PROBE_IRI_2),
+            closure.as_ref(),
+        );
+        if let Some(found) = found {
+            let (holds, stats) = crate::rules_last_answer(
+                &internal,
+                found,
+                true,
+                "class_expression_entailed_subclass",
+            )?;
+            return Ok(CeVerdict::from_stats(holds, stats, dropped));
+        }
+        // Without the SWRL rules where these cannot matter. (An expression with a nominal,
+        // the universal role or a class of listed individuals turns that off in conversion.)
+        let (internal, closure, ruled) = crate::beside_rules(internal, closure, None);
         let (holds, stats, left) =
             match crate::is_subclass_of_keeping(internal, PROBE_IRI, PROBE_IRI_2, closure) {
                 // #462: the sound direction of no verdict is "not entailed".
@@ -553,7 +620,8 @@ fn class_expression_entailed_subclass_unwrapped<A: ForIRI>(
             };
         // #369: as in `class_expression_satisfiable`.
         let (lazy, lazy_sci) = crate::with_string_check_scope(|| {
-            crate::LazyCheck::run_if(holds, || {
+            crate::LazyCheck::run_if(holds || ruled.is_some(), || {
+                let left = ruled.as_ref().unwrap_or(&left);
                 left.lazy_inconsistency_check("class_expression_entailed_subclass")
             })
         });
@@ -571,6 +639,7 @@ fn class_expression_entailed_subclass_unwrapped<A: ForIRI>(
             incomplete,
             completeness_guaranteed,
             relies_on_trusted_consistency: stats.relies_on_trusted_consistency,
+            rules_checked_on_model: stats.rules_checked_on_model,
             consistency_undetermined: lazy.undetermined,
             // #493: as in `class_expression_satisfiable`.
             no_verdict: lazy.no_verdict,
@@ -662,6 +731,21 @@ mod tests {
     use super::{instances_guarantee, verdict_flags};
     use crate::QueryStats;
     use crate::realize::InstanceFlags;
+
+    #[test]
+    fn a_class_only_a_rule_names_is_in_the_signature() {
+        let text = "Ontology(<http://t/o> DLSafeRule(Body() \
+                    Head(ClassAtom(<http://t/B> <http://t/a>))))";
+        let (o, _): (
+            horned_owl::ontology::set::SetOntology<horned_owl::model::RcStr>,
+            _,
+        ) = horned_owl::io::ofn::reader::read(
+            &mut std::io::Cursor::new(text),
+            horned_owl::io::ParserConfiguration::default(),
+        )
+        .expect("parse");
+        assert!(super::class_signature(&o).contains("http://t/B"));
+    }
 
     /// The one state that guarantees a sat/subclass verdict.
     fn base() -> QueryStats {

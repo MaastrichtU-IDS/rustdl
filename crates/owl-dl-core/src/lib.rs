@@ -32,6 +32,7 @@ pub mod rdf;
 pub mod residual_absorbability;
 pub mod residual_trigger;
 pub mod role_hierarchy;
+pub mod rules;
 pub mod set_operands;
 pub mod string_facets;
 pub mod string_lang;
@@ -62,6 +63,7 @@ pub use ir::{ClassId, ConceptExpr, ConceptId, ConceptPool, IndividualId, Role, R
 pub use normalize::{is_nnf, nnf_axioms, nnf_complement, to_nnf};
 pub use ontology::{Axiom, CapacityFold, InternalOntology, SubRolePath};
 pub use role_hierarchy::{RoleHierarchy, RoleHierarchyBuilder};
+pub use rules::{is_hidden_class_iri, is_rule_iri};
 pub use set_operands::CollapsedOperands;
 pub use told::{ToldTables, build_told_tables};
 pub use transform::transform;

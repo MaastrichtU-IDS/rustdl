@@ -24,6 +24,8 @@ use super::{Atom, ClauseMatchPlan, HNode, HyperEngine, Role, Var, X, role_matche
 use smallvec::{SmallVec, smallvec};
 use std::collections::{HashMap, HashSet};
 
+mod view;
+
 /// Steps (contexts, clause candidates and neighbours tried) for one exit.
 pub(super) const UNRAVEL_STEP_BUDGET: u64 = 1_000_000;
 

@@ -914,7 +914,7 @@ pub(crate) struct DisjointJson {
     /// routes occurs, not that the answer is complete. Separate from `incomplete`,
     /// which means only that a deadline cut a probe.
     pub(crate) structural_gaps: Vec<String>,
-    /// #579: the axioms conversion dropped, by kind (an unresolved `Import`, a SWRL
+    /// #579: the axioms conversion dropped, by kind (an unresolved `Import`, a
     /// rule, `HasKey`, …), as in `classify --json`. Non-empty means the answer was
     /// computed without them.
     pub(crate) dropped: BTreeMap<String, u64>,
@@ -1567,7 +1567,7 @@ pub(crate) struct PropHierJson {
     /// routes occurs, not that the answer is complete. Separate from `incomplete`,
     /// which means only that a deadline cut a probe.
     pub(crate) structural_gaps: Vec<String>,
-    /// #579: the axioms conversion dropped, by kind (an unresolved `Import`, a SWRL
+    /// #579: the axioms conversion dropped, by kind (an unresolved `Import`, a
     /// rule, `HasKey`, …), as in `classify --json`. Non-empty means the answer was
     /// computed without them.
     pub(crate) dropped: BTreeMap<String, u64>,
@@ -1696,7 +1696,7 @@ pub(crate) struct IndividualsJson {
     pub(crate) no_verdict: bool,
     pub(crate) same_groups: Vec<Vec<String>>,
     pub(crate) different_pairs: Vec<[String; 2]>,
-    /// #579: the axioms conversion dropped, by kind (an unresolved `Import`, a SWRL
+    /// #579: the axioms conversion dropped, by kind (an unresolved `Import`, a
     /// rule, `HasKey`, …), as in `classify --json`. Non-empty means the answer was
     /// computed without them.
     pub(crate) dropped: BTreeMap<String, u64>,
@@ -1791,7 +1791,7 @@ pub(crate) struct PropertyValuesJson {
     /// it also means an axiom outside its edge-complete whitelist, a dropped axiom
     /// (#579), or a bounded extension probe, not only a deadline cut.
     pub(crate) structural_gaps: Vec<String>,
-    /// #579: the axioms conversion dropped, by kind (an unresolved `Import`, a SWRL
+    /// #579: the axioms conversion dropped, by kind (an unresolved `Import`, a
     /// rule, `HasKey`, …), as in `classify --json`. Non-empty means the answer was
     /// computed without them.
     pub(crate) dropped: BTreeMap<String, u64>,

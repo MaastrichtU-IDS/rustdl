@@ -45,6 +45,11 @@ All notable changes to rustdl are documented here. Format is based on
   with nominals can still lose answers at either level.
 
 ### Fixed
+- `consistent` and `classify` find inconsistencies, and `realize` finds types, that travel
+  from individual to individual through an inverse or symmetric role. The hypertableau did
+  not retry a rule when the class it needs arrived at a neighbour on the other side of a
+  stored edge, or two edges away, and took its incomplete model as an answer without a
+  sign (#902).
 - `classify` no longer lists every pair of classes that force different individuals on a
   functional role. The pairs were quadratic in those classes: 141.6 million on
   `ore_ont_10621` and `ore_ont_11270`, which ran out of memory at 8 GB. The hypertableau

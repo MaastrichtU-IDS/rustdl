@@ -7,11 +7,11 @@ use std::borrow::Cow;
 use std::collections::{BTreeSet, HashSet};
 
 use horned_owl::model::{
-    Build, Class, ClassExpression, Component, DataProperty, DataPropertyAssertion, DeclareClass,
-    DeclareNamedIndividual, DifferentIndividuals, EquivalentClasses, ForIRI, Individual, Literal,
-    MutableOntology, NegativeDataPropertyAssertion, NegativeObjectPropertyAssertion,
-    ObjectProperty, ObjectPropertyAssertion, ObjectPropertyExpression, SameIndividual,
-    SubObjectPropertyExpression,
+    AnonymousIndividual, Build, Class, ClassExpression, Component, DataProperty,
+    DataPropertyAssertion, DeclareClass, DeclareNamedIndividual, DifferentIndividuals,
+    EquivalentClasses, ForIRI, Individual, Literal, MutableOntology, NegativeDataPropertyAssertion,
+    NegativeObjectPropertyAssertion, ObjectProperty, ObjectPropertyAssertion,
+    ObjectPropertyExpression, SameIndividual, SubObjectPropertyExpression,
 };
 use horned_owl::ontology::set::SetOntology;
 
@@ -203,6 +203,8 @@ pub fn parse_query(parts: &[String]) -> Result<Entailment, String> {
 }
 
 const PROBE_IRI: &str = "urn:rustdl-justify-probe";
+/// Labels of anonymous individuals: a named one is a value of the variables of SWRL rules, so
+/// that `r(x,y) → s(x,y)` would seem to entail `r ⊑ s`.
 const PROBE_A: &str = "urn:rustdl-justify-probe-a";
 const PROBE_B: &str = "urn:rustdl-justify-probe-b";
 const PROBE_INT: &str = "http://www.w3.org/2001/XMLSchema#integer";
@@ -592,13 +594,13 @@ pub fn entails_reporting<A: ForIRI>(
                 vec![
                     Component::ObjectPropertyAssertion(ObjectPropertyAssertion {
                         ope: ope(&b, sub),
-                        from: named(&b, PROBE_A),
-                        to: named(&b, PROBE_B),
+                        from: unnamed(&b, PROBE_A),
+                        to: unnamed(&b, PROBE_B),
                     }),
                     Component::NegativeObjectPropertyAssertion(NegativeObjectPropertyAssertion {
                         ope: ope(&b, sup),
-                        from: named(&b, PROBE_A),
-                        to: named(&b, PROBE_B),
+                        from: unnamed(&b, PROBE_A),
+                        to: unnamed(&b, PROBE_B),
                     }),
                 ],
             )
@@ -626,13 +628,13 @@ pub fn entails_reporting<A: ForIRI>(
                 vec![
                     Component::ObjectPropertyAssertion(ObjectPropertyAssertion {
                         ope: ope(&bld, a),
-                        from: named(&bld, PROBE_A),
-                        to: named(&bld, PROBE_B),
+                        from: unnamed(&bld, PROBE_A),
+                        to: unnamed(&bld, PROBE_B),
                     }),
                     Component::ObjectPropertyAssertion(ObjectPropertyAssertion {
                         ope: ope(&bld, b),
-                        from: named(&bld, PROBE_A),
-                        to: named(&bld, PROBE_B),
+                        from: unnamed(&bld, PROBE_A),
+                        to: unnamed(&bld, PROBE_B),
                     }),
                 ],
             )
@@ -717,7 +719,7 @@ pub fn entails_reporting<A: ForIRI>(
                 onto,
                 vec![Component::DataPropertyAssertion(DataPropertyAssertion {
                     dp: b.data_property(sub.as_str()),
-                    from: named(&b, PROBE_A),
+                    from: unnamed(&b, PROBE_A),
                     to: sub_lit,
                 })],
             )?;
@@ -730,7 +732,7 @@ pub fn entails_reporting<A: ForIRI>(
                 vec![
                     Component::DataPropertyAssertion(DataPropertyAssertion {
                         dp: b.data_property(sub.as_str()),
-                        from: named(&b, PROBE_A),
+                        from: unnamed(&b, PROBE_A),
                         to: Literal::Datatype {
                             literal: "0".to_string(),
                             datatype_iri: b.iri(PROBE_INT),
@@ -738,7 +740,7 @@ pub fn entails_reporting<A: ForIRI>(
                     }),
                     Component::NegativeDataPropertyAssertion(NegativeDataPropertyAssertion {
                         dp: b.data_property(sup.as_str()),
-                        from: named(&b, PROBE_A),
+                        from: unnamed(&b, PROBE_A),
                         to: sup_lit,
                     }),
                 ],
@@ -781,7 +783,7 @@ pub fn entails_reporting<A: ForIRI>(
                 onto,
                 vec![Component::DataPropertyAssertion(DataPropertyAssertion {
                     dp: bld.data_property(a.as_str()),
-                    from: named(&bld, PROBE_A),
+                    from: unnamed(&bld, PROBE_A),
                     to: make_lit(),
                 })],
             )?;
@@ -793,7 +795,7 @@ pub fn entails_reporting<A: ForIRI>(
                 onto,
                 vec![Component::DataPropertyAssertion(DataPropertyAssertion {
                     dp: bld.data_property(b.as_str()),
-                    from: named(&bld, PROBE_A),
+                    from: unnamed(&bld, PROBE_A),
                     to: make_lit(),
                 })],
             )?;
@@ -807,12 +809,12 @@ pub fn entails_reporting<A: ForIRI>(
                 vec![
                     Component::DataPropertyAssertion(DataPropertyAssertion {
                         dp: bld.data_property(a.as_str()),
-                        from: named(&bld, PROBE_A),
+                        from: unnamed(&bld, PROBE_A),
                         to: make_lit(),
                     }),
                     Component::DataPropertyAssertion(DataPropertyAssertion {
                         dp: bld.data_property(b.as_str()),
-                        from: named(&bld, PROBE_A),
+                        from: unnamed(&bld, PROBE_A),
                         to: make_lit(),
                     }),
                 ],
@@ -884,6 +886,10 @@ fn inconsistent_with<A: ForIRI>(
 
 fn named<A: ForIRI>(b: &Build<A>, iri: &str) -> Individual<A> {
     Individual::Named(b.named_individual(iri))
+}
+
+fn unnamed<A: ForIRI>(_: &Build<A>, label: &str) -> Individual<A> {
+    Individual::Anonymous(AnonymousIndividual(label.to_owned().into()))
 }
 
 fn ope<A: ForIRI>(b: &Build<A>, iri: &str) -> ObjectPropertyExpression<A> {

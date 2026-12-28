@@ -140,6 +140,15 @@ with a negation (`differentFrom`), now first restricted to the successors of its
 (`∃r⁻.⊤`, implied); and a rule axiom absorbed on the class of all named individuals although it
 had a more specific trigger (`ConceptPool::common_class` is now the last choice).
 
+## Known cost
+
+`r(x,y), r(y,z) → r(x,z)` over a chain of `n` individuals entails `n²/2` edges, each through its own
+nominal: at 300 the consistency check ends without a verdict. The rule is not `Transitive(r)`, which
+also speaks of unnamed individuals and makes `r` non-simple. An exact remedy, not built: where
+only assertions and rules with nothing but role atoms over uncounted simple roles account for `E`,
+every edge of `E` is entailed, so such rules could be replaced by the assertions `E`. `prove` would
+then need the premises of each assertion, not one rule.
+
 ## What stays dropped (the whole rule, with the reason)
 
 * a built-in atom: `Rule: SWRL built-in atom`;
@@ -148,6 +157,9 @@ had a more specific trigger (`ConceptPool::common_class` is now the last choice)
 * a class atom, data range or literal that conversion does not represent exactly:
   `Rule: unsupported concept/data range in a SWRL atom`;
 * a data range atom over a literal: `Rule: SWRL data range atom on a literal`;
+* an instance that does not fold (not known to happen; a guard):
+  `Rule: SWRL rule with an instance of no tree form`;
+* a rule for which no plan is found within the search limit: `Rule: SWRL rule with too many variables`;
 * past the grounding budget (`RUSTDL_RULE_GROUNDING_MAX` axioms per ontology, cheapest rules
   first): `Rule: SWRL grounding budget`.
 

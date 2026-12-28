@@ -196,6 +196,19 @@ fn is_annotation<A: ForIRI>(c: &C<A>) -> bool {
     )
 }
 
+/// The class that stands for the expression of a query starts with this.
+pub const QUERY_IRI_PREFIX: &str = "urn:rustdl-ce-probe";
+
+/// Whether `c` is the axiom that adds the expression of a query to the ontology.
+fn is_query<A: ForIRI>(c: &C<A>) -> bool {
+    let query = |ce: &CE<A>| matches!(ce, CE::Class(c) if c.0.starts_with(QUERY_IRI_PREFIX));
+    match c {
+        C::EquivalentClasses(e) => e.0.iter().any(query),
+        C::SubClassOf(a) => query(&a.sub) || query(&a.sup),
+        _ => false,
+    }
+}
+
 fn is_universal<A: ForIRI>(ope: &OPE<A>) -> bool {
     let (OPE::ObjectProperty(p) | OPE::InverseObjectProperty(p)) = ope;
     p.0.as_ref() == OWL_TOP_OBJECT_PROPERTY
@@ -265,6 +278,7 @@ fn scan<A: ForIRI>(src: &SetOntology<A>) -> Facts<A> {
     let classes = listings(src);
     let mut listings = HashSet::new();
     let mut walk = Walk::new(Scan::default());
+    let mut asked = Walk::new(Scan::default());
     let mut declared = HashSet::new();
     let (mut nominal, mut nominal_in_tbox, mut connected) = (false, false, false);
     for ac in src {
@@ -272,6 +286,10 @@ fn scan<A: ForIRI>(src: &SetOntology<A>) -> Facts<A> {
         if is_annotation(&ac.component)
             || matches!(&ac.component, C::SubObjectPropertyOf(a) if is_universal(&a.sup))
         {
+            continue;
+        }
+        if is_query(&ac.component) {
+            asked.component(&ac.component);
             continue;
         }
         walk.component(&ac.component);
@@ -294,8 +312,15 @@ fn scan<A: ForIRI>(src: &SetOntology<A>) -> Facts<A> {
         }
     }
     let seen = walk.into_visit();
+    let asked = asked.into_visit();
+    nominal |= asked.nominal;
+    nominal_in_tbox |= asked.nominal;
     let named = seen.named.len();
-    let individuals: Vec<_> = seen.named.into_iter().chain(seen.anonymous).collect();
+    // A name that only the query has is no value of a rule's variables.
+    let mut others = seen.anonymous;
+    others.extend(asked.anonymous);
+    others.extend(asked.named.into_iter().filter(|i| !seen.named.contains(i)));
+    let individuals: Vec<_> = seen.named.into_iter().chain(others).collect();
     let index: HashMap<_, _> = individuals
         .iter()
         .enumerate()
@@ -312,7 +337,7 @@ fn scan<A: ForIRI>(src: &SetOntology<A>) -> Facts<A> {
         listed,
         nominal_in_tbox,
         nominal,
-        universal_role: seen.universal_role,
+        universal_role: seen.universal_role || asked.universal_role,
         connected,
     }
 }
@@ -414,13 +439,19 @@ pub fn lower<A: ForIRI>(src: &SetOntology<A>) -> Option<Lowered<A>> {
             applied.insert(r);
         }
     }
-    dropped.extend(lost.values().map(|why| format!("Rule: {why}")));
-    plans.retain(|(_, c, _)| applied.contains(&c.rule));
-
     let mut out = Emit::new(&facts, &names);
+    plans.retain(|(_, c, _)| applied.contains(&c.rule));
     for (_, c, p) in &plans {
         out.ground(c, p);
     }
+    // Never half a rule.
+    for &r in &out.unwritten {
+        applied.remove(&r);
+        lost.insert(r, "SWRL rule with an instance of no tree form");
+    }
+    out.axioms.retain(|(_, r)| applied.contains(r));
+    plans.retain(|(_, c, _)| applied.contains(&c.rule));
+    dropped.extend(lost.values().map(|why| format!("Rule: {why}")));
     let mut ontology = plain.clone();
     for (component, _) in &out.axioms {
         ontology.insert(component.clone());
@@ -971,10 +1002,6 @@ struct Plan {
     /// The term the head is stated of, and whether that is the second one of a binary head.
     root: Option<Term>,
     turned: bool,
-    /// Whether the fold goes on from an individual to its other neighbours. If not, each
-    /// neighbour states its own atom with the individual, and a cycle through a grounded
-    /// variable is cut there.
-    through: bool,
     /// Axioms for one grounding, and over all of them.
     per_instance: usize,
     axioms: usize,
@@ -1010,12 +1037,11 @@ fn plan<A: ForIRI>(c: &Clause<A>, facts: &Facts<A>, names: &Names<A>) -> Option<
                 return None;
             }
             let ground: Vec<usize> = pick.iter().map(|&i| vars[i]).collect();
-            for (&(root, turned), through) in roots.iter().flat_map(|r| [(r, true), (r, false)]) {
+            for &(root, turned) in &roots {
                 let mut plan = Plan {
                     ground: ground.clone(),
                     root,
                     turned,
-                    through,
                     per_instance: 0,
                     axioms: 0,
                     bindings: None,
@@ -1069,6 +1095,8 @@ struct Emit<'a, A: ForIRI> {
     uses_link: bool,
     links: usize,
     inverses: usize,
+    /// Rules with an instance that was not written.
+    unwritten: BTreeSet<usize>,
 }
 
 /// One fold: what it has still to place.
@@ -1079,8 +1107,10 @@ struct Fold<'c, A: ForIRI> {
     differ: Vec<bool>,
     /// Free variables with a place in the tree, and individuals already written out.
     placed: BTreeSet<Term>,
-    /// See [`Plan::through`].
-    through: bool,
+    /// The part of each free variable: those that role atoms between free variables join.
+    part: HashMap<usize, usize>,
+    /// The parts some variable of which has a place.
+    begun: HashSet<usize>,
 }
 
 impl<'a, A: ForIRI> Emit<'a, A> {
@@ -1094,6 +1124,7 @@ impl<'a, A: ForIRI> Emit<'a, A> {
             uses_link: false,
             links: 0,
             inverses: 0,
+            unwritten: BTreeSet::new(),
         }
     }
 
@@ -1114,6 +1145,10 @@ impl<'a, A: ForIRI> Emit<'a, A> {
     }
 
     /// The axioms of `c` for one assignment of its grounded variables.
+    ///
+    /// The plan was tried with distinct individuals for the grounded variables, but here two of
+    /// them, or one and a constant of the rule, can be the same. So [`Self::fold`] decides by
+    /// the free variables alone. Should an instance not fold all the same, the rule is dropped.
     fn instance(&mut self, c: &Clause<A>, plan: &Plan, value: &[usize]) {
         let done = self.fold(c, plan, |t| match t {
             Term::Var(v) => plan
@@ -1123,7 +1158,9 @@ impl<'a, A: ForIRI> Emit<'a, A> {
                 .map_or(t, |i| Term::Ind(value[i])),
             Term::Ind(_) => t,
         });
-        debug_assert!(done.is_some(), "a planned fold fits every grounding");
+        if done.is_none() || refuse_instance() {
+            self.unwritten.insert(c.rule);
+        }
     }
 
     /// The axioms of `c` for the assignments of its grounded variables.
@@ -1186,22 +1223,24 @@ impl<'a, A: ForIRI> Emit<'a, A> {
             classes: vec![false; c.classes.len()],
             differ: vec![false; c.differ.len()],
             placed: BTreeSet::from([root]),
-            through: plan.through,
+            part: variable_parts(&c),
+            begun: HashSet::new(),
         };
-        let mut conjuncts = self.visit(&mut fold, root, true)?;
+        let mut conjuncts = self.visit(&mut fold, root)?;
         // Body parts the head's subject does not reach.
         while let Some(t) = fold.unplaced() {
             fold.placed.insert(t);
-            let part = self.visit(&mut fold, t, true)?;
+            let part = self.visit(&mut fold, t)?;
             let link = self.link(c.rule, part);
             conjuncts.push(link);
         }
-        debug_assert!(
-            [&fold.roles, &fold.classes, &fold.differ]
-                .iter()
-                .all(|v| v.iter().all(|done| *done)),
-            "a rule atom was left out"
-        );
+        if [&fold.roles, &fold.classes, &fold.differ]
+            .iter()
+            .any(|v| v.contains(&false))
+        {
+            // An atom was left out.
+            return None;
+        }
         if let (Term::Ind(i), 1) = (root, conjuncts.len()) {
             // Only the nominal: the head is a fact.
             let a = self.individual(i);
@@ -1312,9 +1351,13 @@ impl<'a, A: ForIRI> Emit<'a, A> {
         )
     }
 
-    /// What the body says of `t` and the part of the tree below it, as a conjunction. `top`:
-    /// `t` is where this part of the fold starts.
-    fn visit(&mut self, fold: &mut Fold<'_, A>, t: Term, top: bool) -> Option<Vec<CE<A>>> {
+    /// What the body says of `t` and the part of the tree below it, as a conjunction.
+    ///
+    /// Each connected part of the free variables is one tree. An individual leads into a part
+    /// only if no variable of it has a place yet; else it is a leaf, and the variables of the
+    /// part state their atoms with it. So `None` depends only on the atoms between free
+    /// variables (a cycle), never on which individuals coincide.
+    fn visit(&mut self, fold: &mut Fold<'_, A>, t: Term) -> Option<Vec<CE<A>>> {
         let clause = fold.clause;
         let mut out = vec![match t {
             Term::Var(_) => {
@@ -1339,7 +1382,10 @@ impl<'a, A: ForIRI> Emit<'a, A> {
                 out.push(CE::ObjectComplementOf(Box::new(self.nominal(other))));
             }
         }
-        // Claim every neighbour before descending: a variable has one place.
+        if let Term::Var(v) = t {
+            fold.begun.insert(fold.part[&v]);
+        }
+        // A variable claims every neighbour before going down: a free variable has one place.
         let mut below: Vec<(usize, bool, Term, bool)> = Vec::new();
         for (i, (_, s, o)) in clause.roles.iter().enumerate() {
             if fold.roles[i] || (*s != t && *o != t) {
@@ -1347,33 +1393,92 @@ impl<'a, A: ForIRI> Emit<'a, A> {
             }
             let inverse = *s != t;
             let other = if inverse { *s } else { *o };
-            if !fold.through && !top && matches!((t, other), (Term::Ind(_), Term::Var(_))) {
-                // Left to the variable.
-                continue;
-            }
-            // `t` has its place already. An individual is a leaf wherever it occurs again.
-            let open = fold.placed.insert(other);
-            if matches!(other, Term::Var(_)) && !open {
-                if matches!(t, Term::Var(_)) {
-                    return None;
+            let step = match (t, other) {
+                (Term::Var(_), Term::Var(_)) => {
+                    if !fold.placed.insert(other) {
+                        return None;
+                    }
+                    (i, inverse, other, true)
                 }
-                // The variable states this atom itself, with `t` as a leaf.
-                continue;
-            }
-            fold.roles[i] = true;
-            below.push((i, inverse, other, open));
-        }
-        for (i, inverse, other, open) in below {
-            let part = match (open, other) {
-                (false, Term::Ind(j)) => vec![self.nominal(j)],
-                _ => self.visit(fold, other, false)?,
+                (Term::Ind(_), Term::Var(v)) => {
+                    if fold.begun.contains(&fold.part[&v]) {
+                        // The variable states this atom.
+                        continue;
+                    }
+                    fold.placed.insert(other);
+                    (i, inverse, other, true)
+                }
+                // An individual is a leaf wherever it occurs again.
+                (_, Term::Ind(_)) => (i, inverse, other, fold.placed.insert(other)),
             };
-            let ope = self.direction(&clause.roles[i].0, inverse);
-            let class = self.exists(clause.rule, ope, part);
+            fold.roles[i] = true;
+            if matches!(t, Term::Ind(_)) {
+                let class = self.step(fold, step)?;
+                out.push(class);
+            } else {
+                below.push(step);
+            }
+        }
+        for step in below {
+            let class = self.step(fold, step)?;
             out.push(class);
         }
         Some(out)
     }
+
+    /// `∃r.K` for the role atom `i` and its other end; `open`: that end is written out here.
+    fn step(
+        &mut self,
+        fold: &mut Fold<'_, A>,
+        (i, inverse, other, open): (usize, bool, Term, bool),
+    ) -> Option<CE<A>> {
+        let part = match (open, other) {
+            (false, Term::Ind(j)) => vec![self.nominal(j)],
+            _ => self.visit(fold, other)?,
+        };
+        let clause = fold.clause;
+        let ope = self.direction(&clause.roles[i].0, inverse);
+        Some(self.exists(clause.rule, ope, part))
+    }
+}
+
+/// The connected parts of the free variables of `c`, each named by its least variable.
+fn variable_parts<A: ForIRI>(c: &Clause<A>) -> HashMap<usize, usize> {
+    let var = |t: Term| match t {
+        Term::Var(v) => Some(v),
+        Term::Ind(_) => None,
+    };
+    let mut part: HashMap<usize, usize> = body_terms(c)
+        .into_iter()
+        .chain(head_terms(c))
+        .filter_map(var)
+        .map(|v| (v, v))
+        .collect();
+    for (_, s, o) in &c.roles {
+        if let (Some(s), Some(o)) = (var(*s), var(*o)) {
+            let (a, b) = (part[&s], part[&o]);
+            for p in part.values_mut().filter(|p| **p == a.max(b)) {
+                *p = a.min(b);
+            }
+        }
+    }
+    part
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Makes every instance count as unwritten.
+    static REFUSE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+fn refuse_instance() -> bool {
+    REFUSE.get()
+}
+
+#[cfg(not(test))]
+fn refuse_instance() -> bool {
+    false
 }
 
 impl<A: ForIRI> Fold<'_, A> {

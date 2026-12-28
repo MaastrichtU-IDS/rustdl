@@ -532,3 +532,64 @@ fn a_listing_of_individuals_is_no_nominal() {
         assert!(o.beside_rules_for(None).is_some(), "{more}");
     }
 }
+
+/// Every instance of a rule folds, also where grounded variables take one value or that of a
+/// constant: every atom pattern over four variables and a constant, every way to coincide.
+#[test]
+fn coinciding_individuals_never_lose_an_instance() {
+    let terms = ["?w", "?x", "?y", "?z", ":a"];
+    let mut state = 7u64;
+    let mut next = |n: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(state >> 33).unwrap() % n
+    };
+    for _ in 0..3_000 {
+        let atoms: Vec<String> = (0..2 + next(4))
+            .map(|_| {
+                let (s, o) = (terms[next(5)], terms[next(5)]);
+                format!("ObjectPropertyAtom(:{} {s} {o})", ["r", "s"][next(2)])
+            })
+            .collect();
+        let (s, o) = (terms[next(4)], terms[next(5)]);
+        // `A(..)` keeps the pruning away: the nominal in the TBox.
+        let text = format!(
+            "SubClassOf(:A ObjectOneOf(:a)) ClassAssertion(:A :b) \
+             DLSafeRule(Body({}) Head(ObjectPropertyAtom(:t {s} {o})))",
+            atoms.join(" ")
+        );
+        let l = lowered(&rule(&text));
+        assert!(l.dropped.is_empty(), "{:?}: {text}", l.dropped);
+    }
+}
+
+/// Should an instance not fold, the whole rule goes, with a reason.
+#[test]
+fn a_rule_with_an_unwritten_instance_is_dropped_visibly() {
+    REFUSE.set(true);
+    let l = lowered(&rule(
+        "ClassAssertion(:A :a) DLSafeRule(Body(ClassAtom(:A ?x)) Head(ClassAtom(:B ?x)))",
+    ));
+    REFUSE.set(false);
+    assert_eq!(
+        l.dropped,
+        ["Rule: SWRL rule with an instance of no tree form"]
+    );
+    assert_eq!((l.summary.applied, l.origins.len()), (0, 0));
+    assert!(l.beside.is_none());
+}
+
+/// Two subjects of an inverse functional role can be one individual, so a rule body can join
+/// their edges (`Reach::build`, both ends of a counted role).
+#[test]
+fn an_inverse_functional_role_joins_the_edges_of_its_subjects() {
+    let l = lowered(&rule(
+        "InverseFunctionalObjectProperty(:r) ObjectPropertyAssertion(:r :a :c) \
+         ObjectPropertyAssertion(:r :b :c) ObjectPropertyAssertion(:s :a :d) \
+         ObjectPropertyAssertion(:t :b :e) \
+         DLSafeRule(Body(ObjectPropertyAtom(:s ?x ?y) ObjectPropertyAtom(:t ?x ?z)) \
+         Head(ObjectPropertyAtom(:u ?y ?z)))",
+    ));
+    assert_eq!(l.summary.applied, 1, "u(d, e) is entailed");
+}

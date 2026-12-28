@@ -3470,6 +3470,13 @@ fn run() -> Result<()> {
                     signals.string_check_incomplete,
                     "realize --properties",
                 );
+                if signals.rule_values_may_be_missing {
+                    eprintln!(
+                        "note: realize --properties: the ontology has SWRL rules, and the property \
+                         section does not list what they derive; ask `property-values`, or \
+                         `justify` for one assertion."
+                    );
+                }
             }
             // #493: last, so every section and warning above is printed first.
             exit_if_no_verdict(r.no_verdict());

@@ -181,12 +181,13 @@ pub fn materialize_object_property_assertions_reporting<A: horned_owl::model::Fo
         "materialize_object_property_assertions",
     )?;
     let out = object_property_assertions_checked(&internal, decided.as_ref().map(|d| &d.abox))?;
-    let signals = property_classify::surface_signals(
+    let mut signals = property_classify::surface_signals(
         decided.as_ref().map(|d| d.signals),
         &internal,
         "materialize_object_property_assertions",
         out.is_empty(),
     )?;
+    signals.rule_values_may_be_missing = internal.rules.applied > 0;
     Ok((out, signals))
 }
 
@@ -216,12 +217,13 @@ pub fn materialize_property_assertions_reporting<A: horned_owl::model::ForIRI>(
         return Err(ReasonError::Inconsistent);
     }
     let data = data_property_assertions_of(onto);
-    let signals = property_classify::surface_signals(
+    let mut signals = property_classify::surface_signals(
         decided.as_ref().map(|d| d.signals),
         &internal,
         "materialize_property_assertions",
         object.is_empty() && data.is_empty(),
     )?;
+    signals.rule_values_may_be_missing = internal.rules.applied > 0;
     Ok((object, data, signals))
 }
 
@@ -378,12 +380,13 @@ pub fn materialize_data_property_assertions_reporting<A: horned_owl::model::ForI
         return Err(ReasonError::Inconsistent);
     }
     let out = data_property_assertions_of(onto);
-    let signals = property_classify::surface_signals(
+    let mut signals = property_classify::surface_signals(
         decided.as_ref().map(|d| d.signals),
         &internal,
         "materialize_data_property_assertions",
         out.is_empty(),
     )?;
+    signals.rule_values_may_be_missing = internal.rules.applied > 0;
     Ok((out, signals))
 }
 

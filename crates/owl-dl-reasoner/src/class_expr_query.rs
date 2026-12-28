@@ -14,6 +14,8 @@ use horned_owl::model::{
 use horned_owl::ontology::set::SetOntology;
 use owl_dl_core::dropped::DroppedAxioms;
 
+// Under `owl_dl_core::rules::QUERY_IRI_PREFIX`: a name that only the query has is no value of a
+// rule's variables.
 const PROBE_IRI: &str = "urn:rustdl-ce-probe:q";
 const PROBE_IRI_2: &str = "urn:rustdl-ce-probe:q2";
 

@@ -15,6 +15,11 @@ All notable changes to rustdl are documented here. Format is based on
   `RUSTDL_RULE_GROUNDING_MAX` axioms (default 100,000; `0` drops every rule that says
   something). On an ontology with many individuals or nominals, applying rules can take much longer
   than skipping them did.
+  A rule that closes a role under itself, such as `r(x,y), r(y,z) → r(x,z)`, is slow on long
+  chains: `consistent` gives no verdict on 300 individuals in a row. `realize --properties` and
+  Python's `materialize_inferred_property_assertions` and
+  `materialize_inferred_data_property_assertions` do not list the assertions that rules derive;
+  they say so with a note or a `StructuralGapWarning`.
 - [`rustdl finite-model`](docs/finite-model.md) searches bounded domains and independently
   checks witnesses for consistency, class satisfiability and failed subsumption.
 - `rustdl finite-model --write-certificate` saves a checked model as a versioned JSON

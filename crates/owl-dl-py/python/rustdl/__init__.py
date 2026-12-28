@@ -1384,13 +1384,15 @@ def materialize_inferred_property_assertions(path):
     """Every inferred object property assertion `(subject, property, object)`
     entailed over named individuals (asserted + derived via property hierarchy /
     inverse / symmetric / role chains / transitivity). Sound under-approximation
-    (no anonymous-witness or disjunctive-derived edges). Raises if the ontology
-    is inconsistent. Emits `ConsistencyUndeterminedWarning` when its consistency
+    (no anonymous-witness, disjunctive-derived or rule-derived edges). Raises if the
+    ontology is inconsistent. Emits `StructuralGapWarning` when SWRL rules were applied,
+    whose edges are not listed, `ConsistencyUndeterminedWarning` when its consistency
     could not be decided within the budget, and `TrustedConsistencyWarning` when it
     rests on an unproven model (#739)."""
-    rows, undetermined, trusted, str_cut = _materialize_inferred_property_assertions_native(
-        path
+    rows, gaps, undetermined, trusted, str_cut = (
+        _materialize_inferred_property_assertions_native(path)
     )
+    _warn_if_structural_gaps("materialize_inferred_property_assertions", gaps)
     _warn_if_string_check_incomplete("materialize_inferred_property_assertions", str_cut)
     _warn_if_consistency_undetermined(
         "materialize_inferred_property_assertions", undetermined

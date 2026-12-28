@@ -547,10 +547,7 @@ fn a_class_query_beside_the_rules_still_sees_their_inconsistency() {
     assert_eq!((code, out.trim()), (0, "no"));
     let (code, out, _) = run(&["sat", path, sub]);
     assert_eq!(code, 0);
-    assert!(
-        out.contains("satisfiable") && !out.contains("unsat"),
-        "{out}"
-    );
+    assert_eq!(out.trim(), "sat");
     // `¬B` through a role and a union, so that the first, cheap checks do not see it.
     let bad = onto(&body(
         "SubClassOf(:A ObjectUnionOf(:C :D)) SubClassOf(:C ObjectComplementOf(:B))
@@ -562,4 +559,134 @@ fn a_class_query_beside_the_rules_still_sees_their_inconsistency() {
         assert_ne!(code, 0, "{args:?}: {out}");
         assert!(err.contains("inconsistent"), "{args:?}: {out} {err}");
     }
+}
+
+/// A rule speaks of named individuals only, so it entails no property axiom: `r(x,y) → s(x,y)`
+/// is not `r ⊑ s`. `justify` and `repair` ask with probe individuals, which must be unnamed.
+/// One case per kind of property axiom, each with the axiom itself as the control.
+#[test]
+fn no_rule_justifies_a_property_axiom() {
+    let object = |b: &str, h: &str| {
+        format!(
+            "DLSafeRule(Body(ObjectPropertyAtom(:{b} ?x ?y)) Head(ObjectPropertyAtom(:{h} ?x ?y)))"
+        )
+    };
+    let zero = "\"0\"^^xsd:integer";
+    let data = |b: &str, h: &str| {
+        format!(
+            "DLSafeRule(Body(DataPropertyAtom(:{b} ?x {zero})) Head(DataPropertyAtom(:{h} ?x {zero})))"
+        )
+    };
+    let cases = [
+        (
+            "subproperty",
+            "r",
+            "s",
+            object("r", "s"),
+            "SubObjectPropertyOf(:r :s)",
+        ),
+        (
+            "equiv-property",
+            "r",
+            "s",
+            object("r", "s") + &object("s", "r"),
+            "EquivalentObjectProperties(:r :s)",
+        ),
+        (
+            "disjoint-property",
+            "r",
+            "s",
+            "DLSafeRule(Body(ObjectPropertyAtom(:r ?x ?y) ObjectPropertyAtom(:s ?x ?y)) \
+             Head(ClassAtom(owl:Nothing ?x)))"
+                .to_owned(),
+            "DisjointObjectProperties(:r :s)",
+        ),
+        (
+            "subdata-property",
+            "d",
+            "e",
+            data("d", "e"),
+            "SubDataPropertyOf(:d :e)",
+        ),
+        (
+            "equiv-data-property",
+            "d",
+            "e",
+            data("d", "e") + &data("e", "d"),
+            "EquivalentDataProperties(:d :e)",
+        ),
+        (
+            "disjoint-data-property",
+            "d",
+            "e",
+            format!(
+                "DLSafeRule(Body(DataPropertyAtom(:d ?x {zero}) DataPropertyAtom(:e ?x {zero})) \
+                 Head(ClassAtom(owl:Nothing ?x)))"
+            ),
+            "DisjointDataProperties(:d :e)",
+        ),
+    ];
+    for (kind, p, q, rules, axiom) in cases {
+        let (p, q) = (format!("http://e/{p}"), format!("http://e/{q}"));
+        let base = format!("Declaration(DataProperty(:e)) ClassAssertion(:A :a) {rules}");
+        for (extra, entailed) in [("", false), (axiom, true)] {
+            let f = onto(&format!("{base} {extra}"));
+            let path = f.0.to_str().unwrap();
+            for command in [&["justify"][..], &["justify", "--laconic"], &["repair"]] {
+                let mut args = command.to_vec();
+                args.extend([path, kind, &p, &q]);
+                let (_, out, err) = run(&args);
+                let name = axiom.split('(').next().unwrap();
+                let shown = !out.starts_with("not entailed");
+                assert_eq!(
+                    shown, entailed,
+                    "{command:?} {kind} {extra} ({name}): {out} {err}"
+                );
+                assert!(!out.contains("justify-probe"), "{out}");
+            }
+        }
+    }
+}
+
+/// An individual that only the query names is not one of the ontology's: no rule fires on it.
+#[test]
+fn a_rule_does_not_fire_on_an_individual_of_the_query() {
+    let f = onto("ClassAssertion(:A :a) DLSafeRule(Body() Head(ClassAtom(:B ?x)))");
+    let path = f.0.to_str().unwrap();
+    for (name, holds) in [("new", false), ("a", true)] {
+        let one = format!("{{<http://e/{name}>}}");
+        let (_, out, _) = run(&["subclass-expr", path, &one, "<http://e/B>"]);
+        assert_eq!(
+            out.lines().next(),
+            Some(if holds { "yes" } else { "no" }),
+            "{name}"
+        );
+        let (_, out, _) = run(&["sat-expr", path, &format!("{one} and not <http://e/B>")]);
+        assert_eq!(out.starts_with("unsat"), holds, "{name}: {out}");
+        let (_, out, _) = run(&["instances-expr", path, "<http://e/B>"]);
+        assert_eq!(out.trim(), "http://e/a");
+    }
+}
+
+/// `realize --properties` does not list what rules derive, and says so when there are rules.
+#[test]
+fn the_materialized_properties_say_that_rules_are_not_read() {
+    let rule = "DLSafeRule(Body(ObjectPropertyAtom(:r ?x ?y)) Head(ObjectPropertyAtom(:s ?y ?x)))";
+    for (rules, said) in [("", false), (rule, true)] {
+        let f = onto(&format!("ObjectPropertyAssertion(:r :a :b) {rules}"));
+        let (code, out, err) = run(&["realize", "--properties", f.0.to_str().unwrap()]);
+        assert_eq!(code, 0);
+        assert!(out.contains("http://e/r"), "{out}");
+        assert_eq!(err.contains("has SWRL rules"), said, "{err}");
+    }
+}
+
+/// Grounded variables that coincide with each other or with a constant lose no instance.
+#[test]
+fn instances_with_coinciding_individuals_are_applied() {
+    assert!(!consistent(
+        "ObjectPropertyAssertion(:r :a :a) ObjectPropertyAssertion(:s :a :a)
+         DLSafeRule(Body(ObjectPropertyAtom(:r ?x ?y) ObjectPropertyAtom(:s ?z ?y)
+         ObjectPropertyAtom(:s ?y ?z) ObjectPropertyAtom(:r :a ?x)) Head(ClassAtom(owl:Nothing ?y)))"
+    ));
 }

@@ -689,7 +689,8 @@ def materialize_inferred_class_assertions(path: str) -> list[tuple[str, str]]:
 
 def materialize_inferred_property_assertions(path: str) -> list[tuple[str, str, str]]:
     """Inferred object property assertions (subject, property, object) over named
-    individuals. Emits `ConsistencyUndeterminedWarning` (#369)."""
+    individuals, without those that SWRL rules derive (`StructuralGapWarning` when rules
+    were applied). Emits `ConsistencyUndeterminedWarning` (#369)."""
     ...
 
 def materialize_inferred_data_property_assertions(

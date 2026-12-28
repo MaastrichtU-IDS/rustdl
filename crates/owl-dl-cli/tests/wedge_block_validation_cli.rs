@@ -354,7 +354,7 @@ enum Expect {
     /// A local check finds the violation: (A) at the parent, (B) at the blocker, or the
     /// joint reading of several copies.
     Invalid,
-    /// The check cannot decide it: different parent-edge roles (`eb1`, `eb2`), a `≤` the
+    /// The check cannot decide it: different parent-edge roles (`eb2`), a `≤` the
     /// copy may push onto the parent (`im1`), or a body that is not a star (`d2`, `gp4`).
     Unvalidatable,
 }
@@ -395,7 +395,9 @@ const WRONG: &[(&str, &str, Expect)] = &[
     // node that was merged into another, so it is a child of the survivor only through the
     // absorbed node's `kids`.
     ("wedge_block_validation", "mrg_lateh_d1", Expect::Invalid),
-    ("wedge_block_validation", "eb1", Expect::Unvalidatable),
+    // Undecided before #902: the wrong graph that this file ends in changed with the
+    // clause triggers, and the check now finds the violation.
+    ("wedge_block_validation", "eb1", Expect::Invalid),
     ("wedge_block_validation", "eb2", Expect::Unvalidatable),
     ("wedge_block_validation", "im1", Expect::Unvalidatable),
     ("wedge_block_validation", "d2", Expect::Unvalidatable),

@@ -236,8 +236,14 @@ fn unaccounted(checker: &Checker, internal: &InternalOntology) -> Vec<(String, u
 /// # Errors
 ///
 /// When nothing is certified, and why.
-fn dbg_cpu() -> f64 { let s = std::fs::read_to_string("/proc/self/stat").unwrap(); let v: Vec<&str> = s.rsplit(')').next().unwrap().split_whitespace().collect(); v[11].parse::<f64>().unwrap() / 100.0 }
-pub(crate) fn dbg(w: &str) { eprintln!("DBG t {:.1} {w}", dbg_cpu()); }
+fn dbg_cpu() -> f64 {
+    let s = std::fs::read_to_string("/proc/self/stat").unwrap();
+    let v: Vec<&str> = s.rsplit(')').next().unwrap().split_whitespace().collect();
+    v[11].parse::<f64>().unwrap() / 100.0
+}
+pub(crate) fn dbg(w: &str) {
+    eprintln!("DBG t {:.1} {w}", dbg_cpu());
+}
 
 pub fn run_on(
     mut checker: Checker,
@@ -245,7 +251,8 @@ pub fn run_on(
     closure: &Subsumers,
     limits: &Limits,
 ) -> Result<Report, Nothing> {
-    checker.set_deadline(limits.deadline); dbg("run_on");
+    checker.set_deadline(limits.deadline);
+    dbg("run_on");
     let left = unaccounted(&checker, internal);
     if !left.is_empty() {
         return Err(Nothing::Dropped(left));
@@ -288,7 +295,15 @@ pub fn run_on(
             let (work, rounds) = (limits.max_check_work, limits.max_check_rounds);
             match checker.certify(&candidate, work, rounds) {
                 Ok(new) => {
-                    dbg(&format!("checked, certified {} rounds {} removed {} of {} violated {:?}", new.certified(), new.rounds, new.removed, new.elements, new.first_failing.len())); attempts.push(Attempt::Checked);
+                    dbg(&format!(
+                        "checked, certified {} rounds {} removed {} of {} violated {:?}",
+                        new.certified(),
+                        new.rounds,
+                        new.removed,
+                        new.elements,
+                        new.first_failing.len()
+                    ));
+                    attempts.push(Attempt::Checked);
                     let failing = new.first_failing.clone();
                     let Some(c) = &mut certificate else {
                         certificate = Some(new);

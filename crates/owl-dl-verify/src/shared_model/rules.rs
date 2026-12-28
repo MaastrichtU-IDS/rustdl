@@ -693,7 +693,9 @@ impl Rules {
                 rule.body.push(top);
             }
             if let Head::Choice(options) = &rule.head
-                && options.iter().any(|o| everywhere.binary_search(&o.0).is_ok())
+                && options
+                    .iter()
+                    .any(|o| everywhere.binary_search(&o.0).is_ok())
             {
                 rule.head = Head::Prop(top);
             }

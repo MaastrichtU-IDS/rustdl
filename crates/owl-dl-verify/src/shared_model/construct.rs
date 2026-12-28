@@ -497,6 +497,11 @@ struct Build<'a> {
     clashes: Vec<(u32, u32)>,
     choices: Vec<(u32, u32)>,
     roots: u32,
+    /// Whether children are made without anything told: what they say then holds in every
+    /// context, and creators that know it change their minds less often.
+    alone: bool,
+    /// Elements before this one that are no roots were made that way, and are done.
+    done: u32,
     /// Whether the rules without choices are exhausted; causes are kept from then on.
     choosing: bool,
     /// Elements made before.
@@ -543,6 +548,8 @@ impl<'a> Build<'a> {
             clashes: Vec::new(),
             choices: Vec::new(),
             roots: 0,
+            alone: false,
+            done: 0,
             choosing: false,
             early: 0,
             dead: Rc::default(),
@@ -603,6 +610,9 @@ impl<'a> Build<'a> {
     }
 
     fn add(&mut self, e: u32, p: u32) {
+        if self.roots <= e && e < self.done {
+            return;
+        }
         if !self.idle(e, p) && self.facts.add(fact(e, p)) {
             if self.choosing {
                 self.why.insert(fact(e, p), self.causes.len());
@@ -699,6 +709,17 @@ impl<'a> Build<'a> {
             // The way to a known superclass may be idle.
             for &d in &self.rules.rows[filler as usize] {
                 self.add(e, d);
+            }
+        }
+        if !self.alone
+            && self.trace.is_none()
+            && let Some(&id) = self.keys.get(&[][..])
+            && let Some(&general) = self.contexts.get(&(filler, 0, id))
+            && general != e
+        {
+            // These hold in every context. By number: a root may be learning still.
+            for i in 0..self.props[general as usize].len() {
+                self.add(e, self.props[general as usize][i]);
             }
         }
         if filler & JOINT == 0 {
@@ -1160,6 +1181,13 @@ impl<'a> Build<'a> {
         if count > MAX_COPIES {
             return Err(GaveUp::Cardinality);
         }
+        if self.alone {
+            let y = self.element(filler, 0, &[]);
+            if requests[i].children.first() != Some(&y) {
+                self.link(letter, x, y);
+            }
+            return Ok(vec![y]);
+        }
         let mut key = self.told(x, letter);
         // What the filler implies on its own needs no context of its own.
         let alone = self
@@ -1273,7 +1301,29 @@ impl<'a> Build<'a> {
         let mut v: Vec<_> = states.into_iter().collect();
         v.sort_by_key(|x| std::cmp::Reverse(x.1));
         for (q, n) in v.iter().take(25) {
-            eprintln!("DBG state {q} accepts {} {:?}: {n}", r.automata.accepts[*q as usize], r.automata.next[*q as usize].iter().map(|&(l, z)| (r.automata.letter.iter().position(|&x| x == l).map(|i| o.vocabulary.role_iri(RoleId::new(i as u32/2)).rsplit('/').next().unwrap().to_owned() + if i % 2 == 1 { "-" } else { "" }).unwrap_or_default(), z)).collect::<Vec<_>>());
+            eprintln!(
+                "DBG state {q} accepts {} {:?}: {n}",
+                r.automata.accepts[*q as usize],
+                r.automata.next[*q as usize]
+                    .iter()
+                    .map(|&(l, z)| (
+                        r.automata
+                            .letter
+                            .iter()
+                            .position(|&x| x == l)
+                            .map(|i| o
+                                .vocabulary
+                                .role_iri(RoleId::new(i as u32 / 2))
+                                .rsplit('/')
+                                .next()
+                                .unwrap()
+                                .to_owned()
+                                + if i % 2 == 1 { "-" } else { "" })
+                            .unwrap_or_default(),
+                        z
+                    ))
+                    .collect::<Vec<_>>()
+            );
         }
         let mut keyfreq: HashMap<u32, usize> = HashMap::new();
         for k in self.keys.keys() {
@@ -1404,9 +1454,20 @@ impl<'a> Constructor<'a> {
         };
         let mut b = Build::new(rules, limits, relevance);
         let individuals = b.populate(ontology, classes);
+        b.alone = true;
         let res = b.run(cost);
         b.debug_stats(ontology);
-        res?; super::dbg("pre-choice");
+        res?;
+        super::dbg("alone");
+        b.alone = false;
+        b.done = small(b.props.len());
+        for e in 0..b.roots {
+            b.touch(e);
+        }
+        let res = b.run(cost);
+        b.debug_stats(ontology);
+        res?;
+        super::dbg("pre-choice");
         let dead = b.doomed();
         if individuals.iter().any(|(_, e)| dead.contains(e)) {
             return Err(GaveUp::IndividualClash);

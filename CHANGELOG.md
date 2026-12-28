@@ -13,8 +13,10 @@ All notable changes to rustdl are documented here. Format is based on
   with a data variable that more than one atom uses, is still dropped as a whole and
   counted in `dropped` with its reason, as is a rule that would become more than
   `RUSTDL_RULE_GROUNDING_MAX` axioms (default 100,000; `0` drops every rule that says
-  something). On an ontology with many individuals or nominals, applying rules can take much longer
-  than skipping them did.
+  something). Rules are first checked on a model of the ontology without them, and reasoned with
+  only if some instance fails there or is in doubt; a "consistent" from that check is reported
+  as `relies_on_trusted_consistency`. `RUSTDL_RULES_LAST=0` turns the check off. On an ontology
+  with many individuals or nominals, applying rules can still take much longer than skipping them did.
   A rule that closes a role under itself, such as `r(x,y), r(y,z) → r(x,z)`, is slow on long
   chains: `consistent` gives no verdict on 300 individuals in a row. `realize --properties` and
   Python's `materialize_inferred_property_assertions` and

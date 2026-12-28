@@ -770,7 +770,11 @@ mod tests {
     }
 
     fn verdict(body: &str) -> &'static str {
-        match rules_last(&read(body), None, None) {
+        let o = read(body);
+        if !super::applies(&o) {
+            return "not checked";
+        }
+        match rules_last(&o, None, None) {
             RulesLast::Consistent(_) => "consistent",
             RulesLast::Inconsistent => "inconsistent",
             RulesLast::Open => "open",
@@ -787,7 +791,7 @@ mod tests {
             "EquivalentObjectProperties(:r :t) ObjectPropertyAssertion(:r :a :b)",
             "InverseObjectProperties(:r :t) ObjectPropertyAssertion(:r :a :b)",
             "SubObjectPropertyOf(:r ObjectInverseOf(:t)) ObjectPropertyAssertion(:r :a :b)",
-            "ReflexiveObjectProperty(:t)",
+            "ReflexiveObjectProperty(:t) ClassAssertion(:A :a)",
             "SubClassOf(:A ObjectHasSelf(:t)) ClassAssertion(:A :a)",
             // Through elements without a name.
             "TransitiveObjectProperty(:t)
@@ -822,7 +826,7 @@ mod tests {
         let rule = " DLSafeRule(Body(ClassAtom(ObjectSomeValuesFrom(:r :A) ?x))
             Head(ClassAtom(owl:Nothing ?x)))";
         let in_it = "ClassAssertion(ObjectSomeValuesFrom(:r ObjectIntersectionOf(:A :B)) :a)";
-        assert_ne!(verdict(&format!("{in_it}{rule}")), "consistent");
+        assert_eq!(verdict(&format!("{in_it}{rule}")), "open");
         let not = "ClassAssertion(ObjectSomeValuesFrom(:r :B) :a)";
         assert_eq!(verdict(&format!("{not}{rule}")), "consistent");
     }
@@ -848,14 +852,19 @@ mod tests {
 
     #[test]
     fn a_role_head_has_to_be_certain() {
-        // The two unnamed elements may stand for one another, so `r∘s` may reach `b` from `b`.
-        let body = "SubObjectPropertyOf(ObjectPropertyChain(:r :s) :t)
-            ClassAssertion(ObjectSomeValuesFrom(:r ObjectIntersectionOf(:A
-                ObjectSomeValuesFrom(:s ObjectOneOf(:b)))) :a)
-            ClassAssertion(ObjectSomeValuesFrom(:r :A) :b)
-            NegativeObjectPropertyAssertion(:t :b :b)
-            DLSafeRule(Body(ClassAtom(owl:Thing :b)) Head(ObjectPropertyAtom(:t :b :b)))";
-        assert_eq!(verdict(body), "open");
+        // Of the two unnamed elements the later one may be blocked by the earlier one, as far
+        // as the labels say, and `r∘s` would then reach `b` from the individual in `C`.
+        for (whole, part) in [(":a", ":c"), (":c", ":a")] {
+            let body = format!(
+                "SubObjectPropertyOf(ObjectPropertyChain(:r :s) :t)
+                 ClassAssertion(ObjectSomeValuesFrom(:r ObjectIntersectionOf(:A
+                     ObjectSomeValuesFrom(:s ObjectOneOf(:b)))) {whole})
+                 ClassAssertion(ObjectSomeValuesFrom(:r :A) {part}) ClassAssertion(:C {part})
+                 ObjectPropertyDomain(:t :B) DisjointClasses(:B :C)
+                 DLSafeRule(Body(ClassAtom(:C ?x)) Head(ObjectPropertyAtom(:t ?x :b)))"
+            );
+            assert_eq!(verdict(&body), "open", "{part}");
+        }
     }
 
     #[test]

@@ -2220,12 +2220,13 @@ fn write_classification<W: Write>(out: &mut W, h: &Classification) -> std::io::R
     if let Some(model) = &stats.shared_model {
         writeln!(
             out,
-            "# shared model: classes={} class_sat={} pruned={} open_pairs={} clash_candidates={} \
+            "# shared model: classes={} class_sat={} pruned={} open_pairs={} proved_empty={} clash_candidates={} \
              wall_ms={}{}",
             model.certified,
             stats.shared_model_sat_hits,
             stats.shared_model_pruned,
             model.open_pairs,
+            model.proved_empty,
             model.clash_candidates,
             model.wall_ms,
             model

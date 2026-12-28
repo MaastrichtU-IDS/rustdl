@@ -38,15 +38,28 @@ fn lists_what_is_certified_and_what_stays_open() {
 
 #[test]
 fn names_the_reason_when_nothing_is_certified() {
-    let (code, out) = run("refused", "SubClassOf(:A ObjectOneOf(:i))", &[]);
+    let (code, out) = run("refused", "SubClassOf(:A ObjectHasValue(:r :i))", &[]);
     assert_eq!(code, Some(3));
     assert_eq!(
         out,
-        "# nothing certified: refused: unsupported: ObjectOneOf\n"
+        "# nothing certified: refused: unsupported: ObjectHasValue\n"
     );
     let (code, out) = run("bound", "SubClassOf(:A :B)", &["--max-contexts", "1"]);
     assert_eq!(code, Some(3));
     assert!(out.contains("the bound on contexts was reached"), "{out}");
+}
+
+#[test]
+fn proves_a_clash_from_the_axioms_behind_it() {
+    let axioms = "SubClassOf(:A ObjectSomeValuesFrom(:r :B)) DisjointClasses(:A :C) \
+                  SubClassOf(:B ObjectAllValuesFrom(ObjectInverseOf(:r) :C)) SubClassOf(:B :D)";
+    for batch in ["0", "1"] {
+        let (code, out) = run("prove", axioms, &["--prove", "--batch", batch]);
+        assert_eq!(code, Some(0), "{out}");
+        let proved = "# proved unsatisfiable: 1 of 1 clashing, by 3 of ";
+        assert!(out.contains(proved), "{out}");
+        assert!(out.contains("\nurn:t#A unsatisfiable (proved)\n"), "{out}");
+    }
 }
 
 #[test]

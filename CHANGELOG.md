@@ -33,9 +33,12 @@ All notable changes to rustdl are documented here. Format is based on
   model shared by all classes, check it against the axioms of the input, and take
   non-subsumptions from it instead of searching a model per class. Pairs and classes the
   model leaves open are decided as before. It helps large ontologies outside the fragment
-  saturation decides, needs an ontology without data axioms, nominals and `SameIndividual`,
-  and changes neither `completeness_guaranteed` nor the meaning of `incomplete`. The new
+  saturation decides, needs an ontology without data axioms, `ObjectHasValue` and
+  `SameIndividual`, and changes neither `completeness_guaranteed` nor the meaning of `incomplete`. The new
   `shared_model` object of `classify --json` says what it contributed, or why it was not used.
+  An ontology that is too large to build for at once is done in batches of classes. A class
+  for which the construction runs into a clash is reported empty once the wedge or the
+  tableau proves that from the few axioms behind the clash.
 - Experimental, off by default: `RUSTDL_SKIP_PROVEN_SEARCHES=1` makes `classify` skip the
   per-class search for classes whose saturation result is proved complete, because every
   axiom that can say something about them is in the fragment saturation decides. It helps

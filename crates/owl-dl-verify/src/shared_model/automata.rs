@@ -83,6 +83,20 @@ fn small(n: usize) -> u32 {
     u32::try_from(n).expect("bounded far below u32::MAX")
 }
 
+/// The incoming transitions, given the outgoing ones.
+fn backwards(next: &[Vec<(u32, u32)>]) -> Vec<Vec<(u32, u32)>> {
+    let mut prev = vec![Vec::new(); next.len()];
+    for (p, moves) in (0u32..).zip(next) {
+        for &(l, q) in moves {
+            prev[q as usize].push((l, p));
+        }
+    }
+    for list in &mut prev {
+        list.sort_unstable();
+    }
+    prev
+}
+
 #[derive(Clone, Default)]
 struct Nfa {
     states: u32,
@@ -156,16 +170,10 @@ impl RoleAutomata {
                 return Err(BuildError::TooLarge);
             }
         }
-        out.prev = vec![Vec::new(); out.next.len()];
-        for (p, moves) in out.next.iter_mut().enumerate() {
+        for moves in &mut out.next {
             moves.sort_unstable();
-            for &(l, q) in moves.iter() {
-                out.prev[q as usize].push((l, small(p)));
-            }
         }
-        for list in &mut out.prev {
-            list.sort_unstable();
-        }
+        out.prev = backwards(&out.next);
         Ok(out)
     }
 
@@ -192,6 +200,46 @@ impl RoleAutomata {
             }
         }
         out
+    }
+
+    /// The same languages with one state for all states, of any letter, from which the same
+    /// words are accepted. Letters then share states: [`Self::first`] and [`Self::states`]
+    /// mean nothing any more.
+    pub(crate) fn shared(mut self) -> Self {
+        let n = self.next.len();
+        let mut class: Vec<u32> = self.accepts.iter().map(|&a| u32::from(a)).collect();
+        let mut count = 0;
+        let mut firsts = Vec::new();
+        loop {
+            // Split by the classes that the moves lead to.
+            let mut index: HashMap<(u32, Vec<(u32, u32)>), u32> = HashMap::new();
+            firsts.clear();
+            let refined: Vec<u32> = (0..n)
+                .map(|q| {
+                    let moves = self.next[q].iter().map(|&(l, p)| (l, class[p as usize]));
+                    let fresh = small(index.len());
+                    let c = *index.entry((class[q], moves.collect())).or_insert(fresh);
+                    if c == fresh {
+                        firsts.push(q);
+                    }
+                    c
+                })
+                .collect();
+            class = refined;
+            if firsts.len() == count {
+                break;
+            }
+            count = firsts.len();
+        }
+        for q in &mut self.start {
+            *q = class[*q as usize];
+        }
+        self.accepts = firsts.iter().map(|&q| self.accepts[q]).collect();
+        let moves = |&q: &usize| self.next[q].iter().map(|&(l, p)| (l, class[p as usize]));
+        self.next = firsts.iter().map(|q| moves(q).collect()).collect();
+        self.prev = backwards(&self.next);
+        self.first.clear();
+        self
     }
 
     pub(crate) fn letters(&self) -> usize {

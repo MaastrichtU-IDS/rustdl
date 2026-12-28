@@ -317,14 +317,14 @@ fn the_model_is_not_built_for_few_searches() {
     assert!(on.stats().completeness_guaranteed());
 }
 
-/// Not a result: the class is searched like any other, only earlier.
 #[test]
-fn clash_candidates_are_searched() {
+fn clash_candidates_are_proved_empty() {
     let on = both(
         "SubClassOf(:A ObjectSomeValuesFrom(:r :B)) DisjointClasses(:A :C)
          SubClassOf(:B ObjectAllValuesFrom(ObjectInverseOf(:r) :C))",
         &["A is empty"],
     );
-    assert_eq!(model(&on).clash_candidates, 1);
+    let model = model(&on);
+    assert_eq!((model.proved_empty, model.clash_candidates), (1, 0));
     assert_eq!(on.unsatisfiable_classes().len(), 1);
 }

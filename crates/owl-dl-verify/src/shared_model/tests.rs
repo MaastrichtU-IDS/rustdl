@@ -96,19 +96,24 @@ impl Rng {
     }
 
     fn expression(&mut self, depth: usize) -> String {
+        const INDIVIDUALS: [&str; 4] = [":i0", ":i1", ":i3", ":i4"];
         if depth == 0 || self.chance(25) {
             return self.class();
         }
         let r = self.role(4);
         let (c, d) = (self.expression(depth - 1), self.expression(depth - 1));
         let n = self.below(4);
-        match self.below(11) {
+        match self.below(12) {
             0 => format!("ObjectIntersectionOf({c} {d})"),
             1 | 2 => format!("ObjectUnionOf({c} {d})"),
             3 => format!("ObjectComplementOf({c})"),
             4 | 5 => format!("ObjectSomeValuesFrom({r} {c})"),
             6 => format!("ObjectAllValuesFrom({r} {c})"),
             7 => format!("ObjectHasSelf({r})"),
+            10 => {
+                let some = &INDIVIDUALS[..=self.below(INDIVIDUALS.len())];
+                format!("ObjectOneOf({})", some.join(" "))
+            }
             8 => format!("ObjectMinCardinality({n} {r} {c})"),
             9 => format!("ObjectMaxCardinality({n} {r} {c})"),
             _ => format!("ObjectExactCardinality({n} {r} {c})"),
@@ -237,7 +242,7 @@ impl Rng {
             roles: (0..4).map(|r| format!("urn:t#r{r}")).collect(),
             labels,
             edges,
-            individuals: ["urn:t#i0", "urn:t#i1", "_:i2"]
+            individuals: ["urn:t#i0", "urn:t#i1", "urn:t#i3", "urn:t#i4", "_:i2"]
                 .map(|i| (i.to_owned(), self.below(n) as u32))
                 .to_vec(),
         }
@@ -591,7 +596,7 @@ fn candidates(onto: &SetOntology<RcStr>, limits: &Limits) -> Vec<Candidate> {
     };
     let mut out = Vec::new();
     for reverse in [false, true] {
-        let _ = constructor.build(reverse, &mut cost, |c| {
+        let _ = constructor.build(reverse, true, &mut cost, |c| {
             out.push(c);
             Some(Vec::new())
         });
@@ -975,9 +980,18 @@ fn bounds_stop_the_run_with_a_reason() {
         }
     };
     let gave_up = |r| vec![Attempt::GaveUp(r)];
-    assert_eq!(stop(&|l| l.max_contexts = 30), gave_up(GaveUp::Contexts));
-    assert_eq!(stop(&|l| l.max_facts = 300), gave_up(GaveUp::Facts));
-    assert_eq!(stop(&|l| l.max_bytes = 100_000), gave_up(GaveUp::Bytes));
+    // Too small for the smallest batch as well.
+    let every = |change: &dyn Fn(&mut Limits), r| {
+        let attempts = stop(change);
+        assert!(attempts.len() > 1);
+        assert!(
+            attempts.iter().all(|&a| a == Attempt::GaveUp(r)),
+            "{attempts:?}"
+        );
+    };
+    every(&|l| l.max_contexts = 3, GaveUp::Contexts);
+    every(&|l| l.max_facts = 5, GaveUp::Facts);
+    every(&|l| l.max_bytes = 1_000, GaveUp::Bytes);
     let failed = |r| vec![Attempt::Failed(r); 2];
     assert_eq!(
         stop(&|l| l.max_check_work = 100),

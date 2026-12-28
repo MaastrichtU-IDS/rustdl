@@ -43,16 +43,17 @@ pub(crate) struct Args {
 
 fn prove(out: &mut impl Write, r: &Report, ontology: &SetOntology<RcStr>) -> Result<()> {
     let internal = owl_dl_core::convert::convert_ontology(ontology)?;
-    let class = |&i: &u32| internal.vocabulary.class_id(&r.classes[i as usize]);
-    let classes: Vec<_> = r.clashing.iter().filter_map(class).collect();
+    let clashes = owl_dl_reasoner::clashes(r, &internal);
     let started = std::time::Instant::now();
-    let empty = owl_dl_reasoner::unsatisfiable_by(&internal, &r.clash_axioms, &classes, None);
+    let empty = owl_dl_reasoner::unsatisfiable_by(&internal, &clashes, None);
+    let axioms: std::collections::BTreeSet<u32> =
+        clashes.iter().flat_map(|z| z.1).copied().collect();
     writeln!(
         out,
         "# proved unsatisfiable: {} of {} clashing, by {} of {} axioms, {:.1} s",
         empty.len(),
-        classes.len(),
-        r.clash_axioms.len(),
+        clashes.len(),
+        axioms.len(),
         internal.axioms.len(),
         started.elapsed().as_secs_f64()
     )?;

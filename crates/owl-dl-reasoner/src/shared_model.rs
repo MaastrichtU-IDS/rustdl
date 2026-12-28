@@ -132,11 +132,9 @@ impl<'a> Source<'a> {
                     run_on(checker, internal, closure, &limits).map_err(|e| e.to_string())
                 });
             let mut out = match made {
-                Ok(report) => SharedModel::read(&report, internal).prove(
-                    &report.clash_axioms,
-                    internal,
-                    limits.deadline,
-                ),
+                Ok(report) => {
+                    SharedModel::read(&report, internal).prove(&report, internal, limits.deadline)
+                }
                 Err(why) => SharedModel::unused(&why),
             };
             out.stats.wall_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -153,42 +151,70 @@ impl<'a> Source<'a> {
     }
 }
 
-/// Longest search for one class in [`unsatisfiable_by`].
+/// Longest search for one class in [`unsatisfiable_by`], for each engine.
 const PROOF_BUDGET: Duration = Duration::from_secs(5);
 
-/// Which of `classes` the wedge or the tableau proves unsatisfiable from `axioms` alone
-/// (positions in `internal.axioms`). What follows from some of the axioms follows from all of
-/// them, so each class returned is unsatisfiable in `internal`. Nothing is said about the
-/// others: a model of some of the axioms need not be one of the rest.
-#[must_use]
-pub fn unsatisfiable_by(
+/// The axioms at `positions` (sorted) of `internal` by themselves, ready for a search.
+fn part(
     internal: &InternalOntology,
-    axioms: &[u32],
-    classes: &[ClassId],
+    positions: &[u32],
     deadline: Option<Instant>,
-) -> Vec<ClassId> {
+) -> Option<PreparedOntology> {
     let all = std::iter::zip(0u32.., &internal.axioms);
-    let used = all.filter(|(i, _)| axioms.binary_search(i).is_ok());
+    let used = all.filter(|(i, _)| positions.binary_search(i).is_ok());
     let part = InternalOntology {
         axioms: used.map(|(_, axiom)| axiom.clone()).collect(),
         ..internal.clone()
     };
-    let Ok(Some(prepared)) = PreparedOntology::from_internal_with_deadline(part, deadline, None)
-    else {
-        return Vec::new();
+    let prepared = PreparedOntology::from_internal_with_deadline(part, deadline, None);
+    prepared.ok().flatten()
+}
+
+/// Which of the classes in `clashes` the wedge or the tableau proves unsatisfiable from the
+/// axioms given with them (sorted positions in `internal.axioms`) alone. What follows from
+/// some of the axioms follows from all of them, so each class returned is unsatisfiable in
+/// `internal`. Nothing is said about the others: a model of some of the axioms need not be
+/// one of the rest.
+///
+/// The wedge first tries every class with the axioms of all; the classes that are left are
+/// tried with their own.
+#[must_use]
+pub fn unsatisfiable_by(
+    internal: &InternalOntology,
+    clashes: &[(ClassId, &[u32])],
+    deadline: Option<Instant>,
+) -> Vec<ClassId> {
+    let stop = || {
+        let latest = Instant::now() + PROOF_BUDGET;
+        deadline.map_or(latest, |d| d.min(latest))
     };
-    let empty = |&&c: &&ClassId| {
-        let stop =
-            |now: Instant| deadline.map_or(now + PROOF_BUDGET, |d| d.min(now + PROOF_BUDGET));
-        let labels = prepared.classify_labels(c, Some(stop(Instant::now())));
-        if matches!(labels, LabelOracle::Unsat { .. }) {
-            return true;
-        }
-        let search =
-            prepared.decide_classify_with_deadline(stop(Instant::now()), |pool| pool.atomic(c));
-        matches!(search, Ok(Some(false)))
+    let wedge = |prepared: &PreparedOntology, c| {
+        let labels = prepared.classify_labels(c, Some(stop()));
+        matches!(labels, LabelOracle::Unsat { .. })
     };
-    classes.iter().filter(empty).copied().collect()
+    let mut union: Vec<u32> = clashes.iter().flat_map(|z| z.1).copied().collect();
+    union.sort_unstable();
+    union.dedup();
+    let together = part(internal, &union, deadline);
+    let empty = |&&(c, axioms): &&(ClassId, &[u32])| {
+        together.as_ref().is_some_and(|all| wedge(all, c))
+            || part(internal, axioms, deadline).is_some_and(|own| {
+                let search = |own: &PreparedOntology| {
+                    own.decide_classify_with_deadline(stop(), |pool| pool.atomic(c))
+                };
+                wedge(&own, c) || matches!(search(&own), Ok(Some(false)))
+            })
+    };
+    clashes.iter().filter(empty).map(|z| z.0).collect()
+}
+
+/// The clash candidates of a report with the axioms behind each.
+#[must_use]
+pub fn clashes<'a>(report: &'a Report, internal: &InternalOntology) -> Vec<(ClassId, &'a [u32])> {
+    let class = |i: u32| internal.vocabulary.class_id(&report.classes[i as usize]);
+    let all = report.clash_axioms.iter();
+    all.filter_map(|(&i, axioms)| Some((class(i)?, &axioms[..])))
+        .collect()
 }
 
 /// What the certificate says, by class id.
@@ -246,16 +272,16 @@ impl SharedModel {
         out
     }
 
-    /// Prove clash candidates unsatisfiable from `axioms`, those that the construction used on
-    /// the way to the clash.
+    /// Prove clash candidates unsatisfiable from the axioms that the construction used on the
+    /// way to the clash.
     fn prove(
         mut self,
-        axioms: &[u32],
+        report: &Report,
         internal: &InternalOntology,
         deadline: Option<Instant>,
     ) -> Self {
         if !self.clashing.is_empty() {
-            let empty = unsatisfiable_by(internal, axioms, &self.clashing, deadline);
+            let empty = unsatisfiable_by(internal, &clashes(report, internal), deadline);
             self.empty = empty.into_iter().collect();
             self.clashing.retain(|c| !self.empty.contains(c));
             self.stats.clash_candidates = self.clashing.len();
@@ -358,19 +384,32 @@ mod tests {
                 .expect("known")
         };
         let (a, b) = (id("A"), id("B"));
-        let axioms = &report.clash_axioms;
-        assert_eq!(axioms.len(), 3, "{axioms:?} of {:?}", internal.axioms);
-        assert_eq!(unsatisfiable_by(&internal, axioms, &[a, b], None), [a]);
+        let all = clashes(&report, &internal);
+        let &[(class, axioms)] = &all[..] else {
+            panic!("one clash");
+        };
+        assert_eq!(
+            (class, axioms.len()),
+            (a, 3),
+            "{axioms:?} of {:?}",
+            internal.axioms
+        );
+        let prove = |axioms: &[u32]| unsatisfiable_by(&internal, &[(a, axioms), (b, axioms)], None);
+        assert_eq!(prove(axioms), [a]);
         for left_out in axioms {
             let rest: Vec<u32> = axioms.iter().copied().filter(|i| i != left_out).collect();
-            assert_eq!(unsatisfiable_by(&internal, &rest, &[a, b], None), []);
+            assert_eq!(prove(&rest), []);
         }
-        let read = || SharedModel::read(&report, &internal);
-        let proved = read().prove(axioms, &internal, None);
+        // The other class's axioms count too.
+        let halves = [(a, &axioms[..1]), (b, &axioms[1..])];
+        assert_eq!(unsatisfiable_by(&internal, &halves, None), [a]);
+        let proved = SharedModel::read(&report, &internal).prove(&report, &internal, None);
         assert!(proved.clashing.is_empty() && proved.stats.proved_empty == 1);
         assert!(matches!(proved.oracle(a), Some(LabelOracle::Unsat { .. })));
         assert!(matches!(proved.oracle(b), Some(LabelOracle::Sat { .. })));
-        let open = read().prove(&axioms[1..], &internal, None);
+        let mut less = report.clone();
+        less.clash_axioms.values_mut().for_each(|v| drop(v.pop()));
+        let open = SharedModel::read(&less, &internal).prove(&less, &internal, None);
         assert_eq!((&open.clashing[..], open.stats.proved_empty), (&[a][..], 0));
         assert!(open.oracle(a).is_none());
     }
@@ -413,8 +452,9 @@ mod tests {
             let (report, internal) = report(&format!("{body} {rest}"));
             let a = internal.vocabulary.class_id("urn:t#A").expect("known");
             assert_eq!(report.closure_unsatisfiable, [], "{body}");
-            assert_eq!(report.clash_axioms.len(), used, "{body}");
-            assert_eq!(unsatisfiable_by(&internal, &report.clash_axioms, &[a], None), [a]);
+            let all = clashes(&report, &internal);
+            assert_eq!((all.len(), all[0].1.len()), (1, used), "{body}");
+            assert_eq!(unsatisfiable_by(&internal, &all, None), [a]);
         }
     }
 

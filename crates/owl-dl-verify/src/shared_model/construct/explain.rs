@@ -35,9 +35,9 @@ pub(super) struct Trace {
 }
 
 impl Build<'_> {
-    /// The axioms used on the way to a clash for each of `classes`; sorted. Empty if they
+    /// For each of `classes`, the axioms used on the way to a clash, sorted. Nothing if they
     /// cannot be told within the limits.
-    pub(super) fn explain(&self, ontology: &InternalOntology, classes: &[u32]) -> Vec<u32> {
+    pub(super) fn explain(&self, ontology: &InternalOntology, classes: &[u32]) -> Vec<Vec<u32>> {
         if classes.is_empty() {
             return Vec::new();
         }
@@ -58,22 +58,51 @@ impl Build<'_> {
             return Vec::new();
         }
         let trace = b.trace.take().expect("set above");
-        let mut walk = Walk {
-            built: &b,
-            trace: &trace,
-            axioms: b.rules.role_axioms.iter().copied().collect(),
-            seen: HashSet::new(),
-            stack: Vec::new(),
-            into: HashMap::new(),
-            given: HashMap::new(),
-        };
-        walk.clashes(small(classes.len()));
-        while let Some(k) = walk.stack.pop() {
-            walk.fact(k);
+        let next = b.ways();
+        let each = 0..small(classes.len());
+        each.map(|e| {
+            let mut walk = Walk {
+                built: &b,
+                trace: &trace,
+                axioms: b.rules.role_axioms.iter().copied().collect(),
+                seen: HashSet::new(),
+                stack: Vec::new(),
+                into: HashMap::new(),
+                given: HashMap::new(),
+            };
+            walk.to_clash(e, &next);
+            while let Some(k) = walk.stack.pop() {
+                walk.fact(k);
+            }
+            let mut axioms: Vec<u32> = walk.axioms.into_iter().collect();
+            axioms.sort_unstable();
+            axioms
+        })
+        .collect()
+    }
+
+    /// The next step of a shortest way to a clash, from every element that leads to one:
+    /// a child and `NONE`, or the element itself and the rule that clashes.
+    fn ways(&self) -> HashMap<u32, (u32, u32)> {
+        let mut next: HashMap<u32, (u32, u32)> = HashMap::new();
+        let mut reached = Vec::new();
+        for &(rule, e) in &self.clashes {
+            next.entry(e).or_insert_with(|| {
+                reached.push(e);
+                (e, rule)
+            });
         }
-        let mut axioms: Vec<u32> = walk.axioms.into_iter().collect();
-        axioms.sort_unstable();
-        axioms
+        let mut i = 0;
+        while let Some(&y) = reached.get(i) {
+            i += 1;
+            for &(_, x) in &self.creators[y as usize] {
+                next.entry(x).or_insert_with(|| {
+                    reached.push(x);
+                    (y, NONE)
+                });
+            }
+        }
+        next
     }
 }
 
@@ -90,39 +119,14 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    /// From each of the first `n` elements a shortest way to a clash.
-    fn clashes(&mut self, n: u32) {
-        let mut next: HashMap<u32, (u32, u32)> = HashMap::new();
-        let mut reached = Vec::new();
-        for &(rule, e) in &self.built.clashes {
-            next.entry(e).or_insert_with(|| {
-                reached.push(e);
-                (e, rule)
-            });
-        }
-        let mut i = 0;
-        while let Some(&y) = reached.get(i) {
-            i += 1;
-            for &(_, x) in &self.built.creators[y as usize] {
-                next.entry(x).or_insert_with(|| {
-                    reached.push(x);
-                    (y, NONE)
-                });
+    fn to_clash(&mut self, mut e: u32, next: &HashMap<u32, (u32, u32)>) {
+        while let Some(&(y, rule)) = next.get(&e) {
+            if y == e {
+                self.rule(rule, e);
+                return;
             }
-        }
-        let mut done = HashSet::new();
-        for mut e in 0..n {
-            while done.insert(e) {
-                let Some(&(y, rule)) = next.get(&e) else {
-                    break;
-                };
-                if y == e {
-                    self.rule(rule, e);
-                } else {
-                    self.edge(e, y);
-                    e = y;
-                }
-            }
+            self.edge(e, y);
+            e = y;
         }
     }
 

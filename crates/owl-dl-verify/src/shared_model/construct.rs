@@ -1455,7 +1455,7 @@ pub(super) struct Constructor<'a> {
     start: Build<'a>,
     individuals: Vec<(String, u32)>,
     clashing: Vec<u32>,
-    explained: Vec<u32>,
+    explained: Vec<Vec<u32>>,
 }
 
 impl<'a> Constructor<'a> {
@@ -1579,10 +1579,11 @@ impl<'a> Constructor<'a> {
         &self.clashing
     }
 
-    /// Axioms (positions in the converted ontology) that the construction used on the way to
-    /// a clash for each of [`Self::clashing`]; sorted. A lead as well: whether they make the
-    /// classes unsatisfiable is for a sound reasoner to say.
-    pub(super) fn explained(&self) -> &[u32] {
+    /// For each of [`Self::clashing`], in this order, the axioms (positions in the converted
+    /// ontology) that the construction used on the way to the clash; sorted. Empty: not known.
+    /// A lead as well: whether they make the class unsatisfiable is for a sound reasoner to
+    /// say.
+    pub(super) fn explained(&self) -> &[Vec<u32>] {
         &self.explained
     }
 }

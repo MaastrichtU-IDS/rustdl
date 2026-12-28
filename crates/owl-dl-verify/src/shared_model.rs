@@ -33,7 +33,7 @@ mod rules;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Instant;
 
@@ -214,9 +214,10 @@ pub struct Report {
     pub closure_unsatisfiable: Vec<u32>,
     /// Uncertified classes whose element clashed before any choice. Leads, not results.
     pub clashing: Vec<u32>,
-    /// Axioms used on the way to these clashes, as positions in the converted ontology. A
-    /// lead too: a class is unsatisfiable only if a sound reasoner derives that from them.
-    pub clash_axioms: Vec<u32>,
+    /// For each of them, the axioms used on the way to the clash, as positions in the
+    /// converted ontology. A lead too: a class is unsatisfiable only if a sound reasoner
+    /// derives that from them.
+    pub clash_axioms: BTreeMap<u32, Vec<u32>>,
     /// Certified facts that contradict the closure. Always empty unless there is a defect.
     pub contradictions: Vec<(u32, u32)>,
     pub attempts: Vec<Attempt>,
@@ -260,9 +261,8 @@ struct Run<'a> {
     limits: &'a Limits,
     certificate: Option<Certificate>,
     attempts: Vec<Attempt>,
-    /// By converted class id.
-    clashing: BTreeSet<u32>,
-    clash_axioms: BTreeSet<u32>,
+    /// By converted class id, the axioms used on the way to the clash.
+    clashing: BTreeMap<u32, Vec<u32>>,
     cost: Cost,
     /// Nothing more can be decided.
     over: bool,
@@ -291,8 +291,11 @@ impl Run<'_> {
             limits,
             &mut self.cost,
         )?;
-        self.clashing.extend(constructor.clashing());
-        self.clash_axioms.extend(constructor.explained());
+        let mut explained = constructor.explained().iter().cloned();
+        for &c in constructor.clashing() {
+            self.clashing
+                .insert(c, explained.next().unwrap_or_default());
+        }
         let mut cost = self.cost;
         let mut tried = false;
         for &reverse in orders {
@@ -397,8 +400,7 @@ pub fn run_on(
         limits,
         certificate: None,
         attempts: Vec::new(),
-        clashing: BTreeSet::new(),
-        clash_axioms: BTreeSet::new(),
+        clashing: BTreeMap::new(),
         cost: Cost::default(),
         over: false,
     };
@@ -439,13 +441,12 @@ pub fn run_on(
                 }
             }
         }
-        roots.retain(|&root| !run.decided(root) && !run.clashing.contains(&root.1));
+        roots.retain(|&root| !run.decided(root) && !run.clashing.contains_key(&root.1));
     }
     let Run {
         certificate,
         attempts,
         clashing,
-        clash_axioms,
         cost,
         ..
     } = run;
@@ -482,16 +483,18 @@ pub fn run_on(
         let rest = supers.iter().copied();
         open.insert(i, rest.filter(|d| row.binary_search(d).is_err()).collect());
     }
-    let mut clashing: Vec<u32> = clashing.into_iter().filter_map(position).collect();
-    clashing.retain(|&c| certificate.supers(c).is_none());
-    clashing.sort_unstable();
+    let clashing = clashing.into_iter();
+    let mut clash_axioms: BTreeMap<u32, Vec<u32>> = clashing
+        .filter_map(|(c, axioms)| Some((position(c)?, axioms)))
+        .collect();
+    clash_axioms.retain(|&c, _| certificate.supers(c).is_none());
     Ok(Report {
         classes: checker.classes().to_vec(),
         certificate,
         open,
         closure_unsatisfiable,
-        clashing,
-        clash_axioms: clash_axioms.into_iter().collect(),
+        clashing: clash_axioms.keys().copied().collect(),
+        clash_axioms,
         contradictions,
         attempts,
         cost,

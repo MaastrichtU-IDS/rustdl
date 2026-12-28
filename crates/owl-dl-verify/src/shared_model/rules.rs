@@ -133,6 +133,9 @@ pub(super) struct Rules {
     pub(super) individuals: BTreeMap<u32, u32>,
     /// `(subject, role, object, axiom)`.
     pub(super) assertions: Vec<(u32, Signed, u32, u32)>,
+    /// By prop: the at-most bounds `(n, letter, filler)` that it asserts. They do not derive
+    /// anything; choices look at them.
+    pub(super) bounds: HashMap<u32, Vec<(u32, u32, u32)>>,
     /// The axioms behind the automata and `functional`.
     pub(super) role_axioms: Vec<u32>,
     /// The axiom being read, or `NONE` while a prop is defined.
@@ -563,6 +566,14 @@ impl Rules {
                 // Only functionality steers the construction; other bounds are for the checker.
                 if *n == 1 && **x == Nnf::Top && body == [self.top] {
                     self.functional.push(self.automata.of(*r));
+                }
+                if x.readable() {
+                    let (letter, filler) = (self.automata.of(*r), self.known(x));
+                    let here = self.join(body);
+                    self.bounds
+                        .entry(here)
+                        .or_default()
+                        .push((*n, letter, filler));
                 }
             }
             Nnf::Or(v) => {

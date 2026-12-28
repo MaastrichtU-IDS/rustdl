@@ -935,6 +935,24 @@ impl Checker {
             if found.axioms.is_empty() {
                 break;
             }
+            if std::env::var_os("O1066_DEBUG").is_some() {
+                eprintln!("== round {} size {}", out.rounds, model.size);
+                let mut ax = found.axioms.clone();
+                ax.sort_by_key(|z| std::cmp::Reverse(z.1));
+                for &(check, n) in ax.iter().take(25) {
+                    eprintln!("  {n} x {:?}", self.checks[check as usize]);
+                }
+                for (e, _) in found.elements.iter().enumerate().filter(|z| *z.1).take(4) {
+                    let l: Vec<&str> = model.labels[e]
+                        .iter()
+                        .map(|&c| self.classes[c as usize].rsplit('/').next().unwrap_or(""))
+                        .collect();
+                    eprintln!("  at {e}: {l:?}");
+                    for &(x, r, y) in model.edges.iter().filter(|z| z.0 as usize == e || z.2 as usize == e).take(40) {
+                        eprintln!("     {x} -{}{}-> {y}", self.roles[(r / 2) as usize].rsplit('/').next().unwrap_or(""), if r % 2 == 1 { "^-" } else { "" });
+                    }
+                }
+            }
             if out.rounds == 1 {
                 let failing = (0u32..).zip(&found.elements).filter(|z| *z.1);
                 out.first_failing = failing.map(|z| z.0).collect();

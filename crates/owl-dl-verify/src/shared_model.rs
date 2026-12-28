@@ -73,6 +73,8 @@ pub struct Limits {
     /// Build for at most this many classes at a time; 0: for all, and in batches only if that
     /// reaches one of the bounds above.
     pub batch: usize,
+    /// Begin with the alternative this many places on, among those that are classes.
+    pub shift: usize,
     /// Stop, keeping what is certified so far.
     pub deadline: Option<Instant>,
 }
@@ -94,6 +96,7 @@ impl Default for Limits {
             max_check_rounds: 50,
             relevance: true,
             batch: 0,
+            shift: 0,
             deadline: None,
         }
     }
@@ -417,6 +420,10 @@ pub fn run_on(
             None => {}
         }
     }
+    let shifted = [1, 2].map(|shift| Limits {
+        shift,
+        ..limits.clone()
+    });
     let mut run = Run {
         checker: &checker,
         internal,
@@ -432,7 +439,26 @@ pub fn run_on(
     // Every batch gives models of the whole ontology, so what they certify can be united.
     if limits.batch == 0 {
         match run.batch(&roots, &[false, true]) {
-            Ok(()) => roots.clear(),
+            Ok(()) => {
+                // With two orders, a union's middle alternatives are never tried. Few classes
+                // are left, so a structure for them alone is small.
+                for limits in &shifted {
+                    let left = |r: &(u32, u32)| !run.clashing.contains_key(&r.1) && !run.decided(*r);
+                    let left: Vec<(u32, u32)> = roots.iter().copied().filter(left).collect();
+                    if std::env::var_os("O1066_DEBUG").is_some() {
+                        eprintln!("shift {}: {} classes left", limits.shift, left.len());
+                    }
+                    if left.is_empty() || run.over || left.len() * 4 > roots.len() {
+                        break;
+                    }
+                    run.limits = limits;
+                    if let Err(reason) = run.batch(&left, &[false]) {
+                        run.attempts.push(Attempt::GaveUp(reason));
+                    }
+                }
+                run.limits = limits;
+                roots.clear();
+            }
             Err(reason) => {
                 run.attempts.push(Attempt::GaveUp(reason));
                 // Every batch has all individuals. If these are too many, no batch is small

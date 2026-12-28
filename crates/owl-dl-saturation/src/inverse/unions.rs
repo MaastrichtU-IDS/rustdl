@@ -63,6 +63,10 @@ fn everywhere() -> usize {
 /// below `⊓`, `∃`, `≥` and `∀`), and these unions. Axioms are only added, and each says no more
 /// than what one of the input says and the definitions of the new names. `None` without unions.
 pub(crate) fn name(internal: &InternalOntology) -> Option<(InternalOntology, Unions)> {
+    name_within(internal, MAX_SIZE)
+}
+
+fn name_within(internal: &InternalOntology, max: usize) -> Option<(InternalOntology, Unions)> {
     let pool = &internal.concepts;
     let may = |c: ConceptId| {
         pool.any_subconcept(c, |e| matches!(e, ConceptExpr::Or(_) | ConceptExpr::Not(_)))
@@ -92,6 +96,7 @@ pub(crate) fn name(internal: &InternalOntology) -> Option<(InternalOntology, Uni
             ..Unions::default()
         },
         size: 0,
+        max,
     };
     for ax in &internal.axioms {
         match ax {
@@ -156,6 +161,7 @@ struct Namer {
     more: Vec<Axiom>,
     unions: Unions,
     size: usize,
+    max: usize,
 }
 
 impl Namer {
@@ -189,7 +195,7 @@ impl Namer {
     /// Whether `n` more members may be written.
     fn room(&mut self, n: usize) -> bool {
         self.size += n;
-        self.unions.cut |= self.size > MAX_SIZE;
+        self.unions.cut |= self.size > self.max;
         !self.unions.cut
     }
 
@@ -491,8 +497,8 @@ impl Round<'_> {
         empty(c) || self.class_of[base].is_some_and(empty)
     }
 
-    /// The members of a union of `c` that are not out, the first `most`. `None` if one is known
-    /// to hold.
+    /// The members of a union of `c` that are not out, but no more than `most` of them. `None`
+    /// if one is known to hold.
     fn members_left(&mut self, c: u32, u: u32, most: usize) -> Option<Vec<u32>> {
         let members = self.cases.all[u as usize].members.clone();
         if members.iter().any(|&d| self.holds(c, d)) {
@@ -500,10 +506,8 @@ impl Round<'_> {
         }
         let mut left = Vec::new();
         for &d in &members {
-            if left.len() == most || self.clock.tick() {
-                // What was not looked at is not out.
-                left.push(d);
-                continue;
+            if left.len() == most {
+                break;
             }
             if !self.case_is_empty(c, d) && !self.clashes(c, d) {
                 left.push(d);
@@ -777,6 +781,14 @@ mod tests {
         for c in both("SubClassOf(:A ObjectUnionOf(:B :C :D)) DisjointClasses(:A :D)") {
             assert!(!c.has("A", "B") && !c.has("A", "C") && !c.empty("A"));
         }
+        // What clashes with `B` is only partly there.
+        let clash = "SubClassOf(ObjectIntersectionOf(:A :B :K :F) owl:Nothing)";
+        for c in both(&format!(
+            "SubClassOf(:A ObjectUnionOf(:B :C)) SubClassOf(:V :A) SubClassOf(:V :K) {clash} \
+             SubClassOf(:U :V) SubClassOf(:U :F)"
+        )) {
+            assert!(c.has("U", "C") && !c.has("A", "C") && !c.has("V", "C"));
+        }
         // Two of three, one each way.
         let two = CASE.replace("(:B :C)", "(:B :C :D)");
         for c in both(&format!("{two}DisjointClasses(:A :D)")) {
@@ -1002,6 +1014,94 @@ mod tests {
             .intern_class(&format!("urn:rustdl:union {next}"));
         let (_, unions) = name(&taken).expect("a union");
         assert!(unions.list[0].members.iter().all(|&d| d != used.index()));
+    }
+
+    #[test]
+    fn a_union_that_does_not_fit_is_left_out_whole() {
+        let source = ontology(
+            "SubClassOf(:A ObjectUnionOf(:B :C ObjectSomeValuesFrom(:r :D))) \
+             SubClassOf(:E ObjectSomeValuesFrom(:r ObjectUnionOf(:B :C :D))) \
+             SubClassOf(:F ObjectUnionOf(:B ObjectIntersectionOf(:C ObjectUnionOf(:D :E))))",
+        );
+        let (_, whole) = name(&source).expect("unions");
+        assert!(whole.list.len() == 4 && !whole.cut);
+        let mut seen = HashSet::new();
+        for max in 0..30 {
+            let (_, some) = name_within(&source, max).expect("unions, or a cut");
+            assert_eq!(some.cut, some.list.len() < whole.list.len(), "{max}");
+            assert!(some.list.iter().all(|u| whole.list.contains(u)), "{max}");
+            seen.insert(some.list.len());
+        }
+        assert_eq!(seen.len(), 5);
+    }
+
+    /// What is on the left side of a union has to hold as a whole.
+    #[test]
+    fn a_union_needs_all_of_its_left_side() {
+        let out = "DisjointClasses(:A :B) DisjointClasses(:D :B) DisjointClasses(:T :B)\n";
+        for (left, has) in [
+            (
+                "ObjectIntersectionOf(:A :D)",
+                "SubClassOf(:V :A) SubClassOf(:V :D)",
+            ),
+            (
+                "ObjectIntersectionOf(:A ObjectSomeValuesFrom(:r :D))",
+                "SubClassOf(:V :A) SubClassOf(:V ObjectSomeValuesFrom(:r :D)) \
+                 SubClassOf(:T ObjectSomeValuesFrom(:r :D))",
+            ),
+            (
+                "ObjectSomeValuesFrom(:r ObjectIntersectionOf(:D :E))",
+                "SubClassOf(:V :T) SubClassOf(:V ObjectSomeValuesFrom(:r :K)) SubClassOf(:K :D) \
+                 SubClassOf(:K :E) SubClassOf(:T ObjectSomeValuesFrom(:r :D)) \
+                 SubClassOf(:T ObjectSomeValuesFrom(:r :E))",
+            ),
+        ] {
+            for c in both(&format!(
+                "{out}{has} SubClassOf({left} ObjectUnionOf(:B :C))"
+            )) {
+                assert!(c.has("V", "C"), "{left}");
+                assert!(
+                    !c.has("A", "C") && !c.has("D", "C") && !c.has("T", "C"),
+                    "{left}"
+                );
+            }
+        }
+        // `A ⊓ ¬B ⊑ C` says nothing of what is not in `A`, and nothing against `B`.
+        let not = "SubClassOf(ObjectIntersectionOf(:A ObjectComplementOf(:B)) :C)";
+        for c in both(&format!(
+            "{not} DisjointClasses(:B :E) SubClassOf(:V :A) SubClassOf(:V :E)"
+        )) {
+            assert!(c.has("V", "C") && !c.has("A", "C") && !c.has("E", "C"));
+            assert!(!c.has("B", "C") && !c.empty("A"));
+        }
+    }
+
+    /// A class takes part in a case of its own, and an heir has the cases of its class.
+    #[test]
+    fn a_case_of_a_class_counts_for_its_contexts() {
+        // `B` is out for all of `T`, by a case, and `C` for the successor of `A`, by a clash.
+        let body = "SubClassOf(:T ObjectUnionOf(:B :C :D)) SubClassOf(:B ObjectSomeValuesFrom(:q :E))\n\
+             SubClassOf(:T ObjectAllValuesFrom(:q :K)) DisjointClasses(:E :K)\n\
+             SubClassOf(:A ObjectSomeValuesFrom(:r :T)) SubClassOf(:A ObjectAllValuesFrom(:r :F))\n\
+             DisjointClasses(:F :C) SubClassOf(ObjectSomeValuesFrom(:r :D) :V)\n\
+             SubClassOf(:U ObjectSomeValuesFrom(:r :T))";
+        for c in both(body) {
+            assert!(c.has("A", "V") && !c.has("U", "V") && !c.has("T", "D"));
+        }
+        // `C` is out for the successor of `A` by a case. After that `T` looks at its unions again,
+        // as its successor `W` has a case of its own.
+        let body = "SubClassOf(:A ObjectSomeValuesFrom(:r :T)) SubClassOf(:A ObjectAllValuesFrom(:r :K))\n\
+             SubClassOf(:T ObjectUnionOf(:B :C :D)) SubClassOf(:B ObjectSomeValuesFrom(:q :E))\n\
+             SubClassOf(:T ObjectAllValuesFrom(:q :H)) DisjointClasses(:E :H)\n\
+             SubClassOf(:C ObjectSomeValuesFrom(:p :E)) SubClassOf(:K ObjectAllValuesFrom(:p :H))\n\
+             SubClassOf(ObjectSomeValuesFrom(:r :D) :V)\n\
+             SubClassOf(:T ObjectSomeValuesFrom(:s :W)) SubClassOf(:T ObjectAllValuesFrom(:s :L))\n\
+             SubClassOf(:W ObjectUnionOf(:M :N)) SubClassOf(:M ObjectSomeValuesFrom(:p :E))\n\
+             SubClassOf(:L ObjectAllValuesFrom(:p :H)) SubClassOf(ObjectSomeValuesFrom(:s :N) :G)\n\
+             SubClassOf(:G ObjectUnionOf(:X :Y)) DisjointClasses(:G :X)";
+        let c = of(body, true);
+        assert!(c.has("A", "V") && c.has("T", "G") && c.has("T", "Y"));
+        assert!(!c.has("T", "D") && !c.empty("T"));
     }
 
     const LARGE: &str = "InverseObjectProperties(:r :s)\n\

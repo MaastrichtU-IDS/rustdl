@@ -121,6 +121,38 @@ fn internal_names_do_not_show() {
     }
 }
 
+/// Unions over nominals, data ranges and the classes that rules are lowered to.
+#[test]
+fn internal_names_of_rules_and_data_do_not_show() {
+    let src = "Prefix(:=<http://ex/#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Ontology(<http://ex/o>
+Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:C)) Declaration(Class(:Z))
+Declaration(Class(:P)) Declaration(Class(:Q)) Declaration(DataProperty(:d))
+Declaration(ObjectProperty(:r)) Declaration(NamedIndividual(:i)) Declaration(NamedIndividual(:j))
+ClassAssertion(:A :i) ObjectPropertyAssertion(:r :i :j)
+SubClassOf(:C ObjectOneOf(:i :j)) SubClassOf(:Z ObjectUnionOf(ObjectOneOf(:i) :B))
+SubClassOf(:P DataSomeValuesFrom(:d DataUnionOf(DataOneOf(\"1\"^^xsd:integer) \
+DatatypeRestriction(xsd:integer xsd:minInclusive \"5\"^^xsd:integer))))
+SubClassOf(:Q ObjectUnionOf(DataHasValue(:d \"2\"^^xsd:integer) :B))
+DLSafeRule(Body(ClassAtom(:A Variable(:x)) ObjectPropertyAtom(:r Variable(:x) Variable(:y))) \
+Head(ClassAtom(:B Variable(:y))))
+)";
+    let f = Fixture::new("rule-names", src);
+    for env in [&[][..], &[INVERSE], &[ON]] {
+        for command in [
+            FAST,
+            &["classify", "--saturation-only"],
+            &["classify", "--json"],
+            &["realize", "--json"],
+        ] {
+            let (out, note) = f.run(env, command);
+            assert!(!out.is_empty(), "{command:?}: {note}");
+            assert!(!out.contains("urn:rustdl"), "{env:?} {command:?}: {out}");
+        }
+    }
+}
+
 #[test]
 fn a_large_input_is_split_for_classes_only_and_that_is_told() {
     let f = Fixture::new("classes", SRC);

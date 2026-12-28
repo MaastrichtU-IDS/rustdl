@@ -313,6 +313,8 @@ pub(crate) struct Inverse {
     auxiliary: Range<usize>,
     /// For `RUSTDL_SAT_UNION`.
     unions: Vec<Union>,
+    /// The ontology has unions, whether or not `unions` got them.
+    pub(crate) for_unions: bool,
     /// A bound cut the compilation short, or the deadline.
     cut: bool,
     late: bool,
@@ -610,6 +612,17 @@ pub(crate) fn compile(
     tseitin: &mut TseitinAllocator,
     unions: &Unions,
 ) -> Option<Inverse> {
+    let mut out = compile_rules(internal, rules, tseitin, unions)?;
+    out.for_unions = !unions.list.is_empty() || unions.cut;
+    Some(out)
+}
+
+fn compile_rules(
+    internal: &InternalOntology,
+    rules: &mut ElRules,
+    tseitin: &mut TseitinAllocator,
+    unions: &Unions,
+) -> Option<Inverse> {
     let through_chain = internal.axioms.iter().any(|ax| match ax {
         Axiom::SubObjectPropertyOf {
             sub: SubRolePath::Chain(parts),
@@ -861,6 +874,7 @@ pub(crate) fn compile(
             .names_from
             .unwrap_or_else(|| internal.vocabulary.num_classes())..made as usize,
         unions: unions.list.clone(),
+        for_unions: false,
         cut: compiler.cut || unions.cut,
         late: compiler.clock.late.get(),
     })

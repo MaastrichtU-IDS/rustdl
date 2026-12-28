@@ -1998,7 +1998,7 @@ impl WorklistEngine {
         };
         let limit = InverseDeadline::limit();
         let max = sat_inverse_max();
-        let unions = inverse.has_unions();
+        let unions = inverse.for_unions;
         let (mut cut, mut late, mut aborted) = (false, false, false);
         // Whether the contexts got as far as they would without unions, each time.
         let (mut base_done, mut unsplit) = (true, false);

@@ -40,8 +40,8 @@ use checker::{Certificate, CheckFailure, Checker, Refusal};
 use construct::Constructor;
 use rules::Rules;
 
-/// How conversion records a rule that it does not translate.
-const DROPPED_RULE: &str = "Rule: unsupported axiom (SWRL)";
+/// How the reasons start under which conversion records a rule that it does not apply.
+const DROPPED_RULE: &str = "Rule: ";
 
 /// Bounds of a run. All but the deadline are counted, so without one equal input gives
 /// equal output.
@@ -211,8 +211,12 @@ pub struct Report {
 pub fn run<A: ForIRI>(source: &SetOntology<A>, limits: &Limits) -> Result<Report, Nothing> {
     let checker = Checker::new(source).map_err(Nothing::Refused)?;
     let internal = convert_ontology(source).map_err(|e| Nothing::Conversion(e.to_string()))?;
-    let closure = saturate(&internal);
-    run_on(checker, &internal, &closure, limits)
+    // Not the axioms the rules are lowered to: the checker tests the rules themselves.
+    let internal = match &internal.rule_check {
+        Some(check) => &*check.ontology,
+        None => &internal,
+    };
+    run_on(checker, internal, &saturate(internal), limits)
 }
 
 /// The axioms that conversion dropped or approximated, by kind, less the rules that `checker`
@@ -221,9 +225,11 @@ pub fn run<A: ForIRI>(source: &SetOntology<A>, limits: &Limits) -> Result<Report
 /// every rule of the source, whether conversion drops all, some or none of them. Anything
 /// else that conversion dropped is unaccounted for.
 fn unaccounted(checker: &Checker, internal: &InternalOntology) -> Vec<(String, u64)> {
-    let tested = |kind: &str, n: u64| kind == DROPPED_RULE && n <= checker.rules() as u64;
-    let kinds = internal.dropped.by_kind().iter();
-    let left = kinds.filter(|&(kind, &n)| !tested(kind, n));
+    let kinds = || internal.dropped.by_kind().iter();
+    let is_rule = |kind: &str| kind.starts_with(DROPPED_RULE);
+    let rules: u64 = kinds().filter(|(k, _)| is_rule(k)).map(|(_, n)| n).sum();
+    let tested = rules <= checker.rules() as u64;
+    let left = kinds().filter(|(kind, _)| !(tested && is_rule(kind)));
     left.map(|(kind, &n)| (kind.clone(), n)).collect()
 }
 

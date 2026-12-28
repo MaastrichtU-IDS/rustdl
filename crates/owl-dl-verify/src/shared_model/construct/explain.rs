@@ -5,13 +5,15 @@
 //! reasoner has to find the classes unsatisfiable from these axioms, and "satisfiable" there
 //! says nothing about the ontology. So it may be too large or too small.
 
+use std::rc::Rc;
+
 use hashbrown::{HashMap, HashSet};
 use owl_dl_core::ontology::InternalOntology;
 
 use super::super::Cost;
 use super::super::automata::at;
 use super::super::rules::NONE;
-use super::{Build, element_of, fact, small};
+use super::{Build, element_of, fact, relevance, small};
 
 /// What asked for an edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,14 +41,20 @@ impl Build<'_> {
         if classes.is_empty() {
             return Vec::new();
         }
-        let mut b = Build::new(self.rules, self.limits, self.relevance.clone());
+        let mut cost = Cost::default();
+        let relevance = relevance(self.rules, classes, self.limits, &mut cost, true);
+        let Ok(relevance) = relevance else {
+            return Vec::new();
+        };
+        let mut b = Build::new(self.rules, self.limits, Some(Rc::new(relevance)));
         b.trace = Some(Box::new(Trace {
             by: NONE,
             made: HashMap::new(),
             asked: HashMap::new(),
         }));
         b.populate(ontology, classes, &[]);
-        if b.run(&mut Cost::default()).is_err() {
+        b.goal = small(classes.len());
+        if b.run(&mut cost).is_err() {
             return Vec::new();
         }
         let trace = b.trace.take().expect("set above");

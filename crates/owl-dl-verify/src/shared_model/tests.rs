@@ -594,7 +594,7 @@ fn candidates(onto: &SetOntology<RcStr>, limits: &Limits) -> Vec<Candidate> {
     };
     let mut out = Vec::new();
     for reverse in [false, true] {
-        let _ = constructor.build(reverse, &mut cost, |c| {
+        let _ = constructor.build(reverse, true, &mut cost, |c| {
             out.push(c);
             Some(Vec::new())
         });

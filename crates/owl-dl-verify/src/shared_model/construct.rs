@@ -194,9 +194,15 @@ fn within(limits: &Limits, elements: usize, facts: usize, bytes: usize) -> Resul
     }
 }
 
+/// Rounds of choices without an improvement before [`Constructor::build`] settles.
+const MAX_WORSE: usize = 2;
+
 /// The told facts worth telling, per (filler, letter).
 struct Relevance {
     facts: Table,
+    /// For a trace, everything the over-approximation has: it leaves out what a functional
+    /// role adds to a creator, and that is kept.
+    all: Option<Table>,
     contexts: HashMap<(u32, u32), u32>,
 }
 
@@ -333,8 +339,9 @@ impl Merged<'_> {
     }
 
     /// Backwards from the facts that take part in a clash, a successor, a choice, or a class
-    /// the filler does not have by itself.
-    fn relevant(mut self, limits: &Limits) -> Result<Relevance, GaveUp> {
+    /// the filler does not have by itself. With `for_clashes`: from clashes only, and from
+    /// there to the successors that matter for one.
+    fn relevant(mut self, limits: &Limits, for_clashes: bool) -> Result<Relevance, GaveUp> {
         let rules = self.rules;
         let mut steps = 0;
         let mut look = |n: usize| {
@@ -383,12 +390,21 @@ impl Merged<'_> {
             let body = &rules.list[i as usize].body;
             body.iter().all(|&b| b == p || self.facts.has(fact(e, b)))
         };
+        let can_merge = |r: Signed| {
+            let a = rules.automata.of(r);
+            rules.functional.iter().any(|&f| rules.role_below(a, f))
+        };
         for (e, props) in (0u32..).zip(&self.props) {
             let filler = self.fillers[e as usize];
             for &p in props {
                 look(1 + rules.with_body[p as usize].len())?;
                 let useful = |&&i: &&u32| match rules.list[i as usize].head {
-                    Head::Prop(h) => h < rules.top && !rules.below(filler, h) && fires(e, i, p),
+                    Head::Prop(h) => {
+                        !for_clashes && h < rules.top && !rules.below(filler, h) && fires(e, i, p)
+                    }
+                    // Successors that a functional role can merge matter together.
+                    Head::Edge(r, ..) if for_clashes && !can_merge(r) => false,
+                    Head::Choice(_) if for_clashes => false,
                     Head::Edge(..) | Head::Loop(_) | Head::Clash | Head::Choice(_) => {
                         fires(e, i, p)
                     }
@@ -399,6 +415,7 @@ impl Merged<'_> {
                 // Whether an alternative holds already is read off these.
                 for &i in &rules.with_body[p as usize] {
                     if let Head::Choice(options) = &rules.list[i as usize].head
+                        && !for_clashes
                         && fires(e, i, p)
                     {
                         for &(shown, _) in options {
@@ -410,7 +427,34 @@ impl Merged<'_> {
                 }
             }
         }
+        // The rules that ask for a successor, by what they ask for.
+        let mut asks: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
+        for (i, rule) in (0u32..).zip(&rules.list) {
+            if let Head::Edge(r, f, _) = rule.head {
+                asks.entry((f, rules.automata.of(r))).or_default().push(i);
+            }
+        }
+        let mut contexts = vec![NONE; self.props.len()];
+        for (&(_, letter), &e) in &self.contexts {
+            contexts[e as usize] = letter;
+        }
+        let mut matters = vec![!for_clashes; self.props.len()];
         while let Some((e, h)) = queue.pop() {
+            let letter = contexts[e as usize];
+            if !std::mem::replace(&mut matters[e as usize], true) && letter != NONE {
+                let back = rules.automata.inverse[letter as usize];
+                let asks = asks.get(&(self.fillers[e as usize], letter));
+                for &(_, x) in at(&self.steps[e as usize], back) {
+                    look(1)?;
+                    for &i in asks.into_iter().flatten() {
+                        if fires(x, i, NONE) {
+                            for &b in &rules.list[i as usize].body {
+                                mark(x, b, &mut queue);
+                            }
+                        }
+                    }
+                }
+            }
             let mut made_by = |i: u32, p: u32| {
                 if fires(e, i, p) {
                     for &b in &rules.list[i as usize].body {
@@ -454,6 +498,7 @@ impl Merged<'_> {
         within(limits, 0, 0, bytes)?;
         Ok(Relevance {
             facts: relevant,
+            all: for_clashes.then_some(self.facts),
             contexts: self.contexts,
         })
     }
@@ -532,6 +577,13 @@ struct Build<'a> {
     /// Per fact, where its causes start in `causes` (the first entry is their number).
     why: HashMap<u64, usize>,
     causes: Vec<u64>,
+    /// Where the current cause is in `causes`, once a fact has it.
+    cause_at: Option<usize>,
+    /// Stop once this many of the first roots lead to a clash; 0: never.
+    goal: u32,
+    looks: usize,
+    /// The number of looks at which the goal is tested next.
+    next_goal: usize,
     /// Why facts and edges are there, for [`Constructor::explain`].
     trace: Option<Box<Trace>>,
 }
@@ -577,6 +629,10 @@ impl<'a> Build<'a> {
             cause: Vec::new(),
             why: HashMap::new(),
             causes: Vec::new(),
+            cause_at: None,
+            goal: 0,
+            looks: 0,
+            next_goal: 0,
             trace: None,
         }
     }
@@ -638,11 +694,15 @@ impl<'a> Build<'a> {
     fn idle(&self, e: u32, p: u32) -> bool {
         let cover = self.covers[e as usize];
         cover != NONE
-            && self.rules.marker_of[p as usize].0 != NONE
+            // A trace is after clashes only, and its table too.
+            && (self.trace.is_some() || self.rules.marker_of[p as usize].0 != NONE)
             && self
                 .relevance
                 .as_ref()
-                .is_some_and(|r| !r.facts.has(fact(cover, p)))
+                .is_some_and(|r| {
+                    let known = r.all.as_ref().is_none_or(|all| all.has(fact(cover, p)));
+                    known && !r.facts.has(fact(cover, p))
+                })
     }
 
     fn add(&mut self, e: u32, p: u32) {
@@ -651,9 +711,15 @@ impl<'a> Build<'a> {
         }
         if !self.idle(e, p) && self.facts.add(fact(e, p)) {
             if self.choosing {
-                self.why.insert(fact(e, p), self.causes.len());
-                self.causes.push(self.cause.len() as u64);
-                self.causes.extend(&self.cause);
+                // One entry for all facts with this cause: what a child is told has the same
+                // long list of causes for every fact.
+                let at = *self.cause_at.get_or_insert_with(|| {
+                    let at = self.causes.len();
+                    self.causes.push(self.cause.len() as u64);
+                    self.causes.extend(&self.cause);
+                    at
+                });
+                self.why.insert(fact(e, p), at);
             }
             if let Some(trace) = &mut self.trace {
                 let made = (trace.by, self.cause.clone());
@@ -667,6 +733,7 @@ impl<'a> Build<'a> {
     /// The facts added next follow by rule `by` (or `NONE`) from these.
     fn because(&mut self, by: u32, facts: impl Iterator<Item = u64>) {
         self.cause.clear();
+        self.cause_at = None;
         if self.choosing || self.trace.is_some() {
             self.cause.extend(facts);
         }
@@ -743,10 +810,7 @@ impl<'a> Build<'a> {
         let mut letters = key.iter().filter(|&k| k & LETTER != 0);
         let letter = letters.next().map_or(NONE, |k| k ^ LETTER);
         let cover = match &self.relevance {
-            // The trace needs the way to every fact.
-            Some(r) if self.trace.is_none() && letters.next().is_none() => {
-                r.contexts.get(&(filler, letter)).copied()
-            }
+            Some(r) if letters.next().is_none() => r.contexts.get(&(filler, letter)).copied(),
             _ => None,
         };
         self.covers.push(cover.unwrap_or(NONE));
@@ -826,6 +890,9 @@ impl<'a> Build<'a> {
                 self.steps = 0;
                 cost.peak_bytes = cost.peak_bytes.max(self.bytes());
                 self.within_limits()?;
+                if self.reached() {
+                    return Ok(());
+                }
             }
             if let Some((e, p)) = self.queue.pop() {
                 self.consequences(e, p);
@@ -955,6 +1022,7 @@ impl<'a> Build<'a> {
                 .or_else(|| wanted.iter().find(allowed))
                 .unwrap_or(&wanted[0]);
             self.cause.clear();
+            self.cause_at = None;
             self.picked.insert(fact(e, picked), choice(picked));
             self.add(e, picked);
             chosen = true;
@@ -1066,6 +1134,7 @@ impl<'a> Build<'a> {
             }
             for &i in merged.iter().filter(|&&i| served[i]) {
                 self.cause.clear();
+                self.cause_at = None;
                 if self.trace.is_some() {
                     let body = &rules.list[requests[i].rule as usize].body;
                     self.because(requests[i].rule, body.iter().map(|&b| fact(x, b)));
@@ -1275,6 +1344,18 @@ impl<'a> Build<'a> {
         Ok(children)
     }
 
+    /// Whether the goal is reached. Tested at growing distances: a test costs as much as what
+    /// is there.
+    fn reached(&mut self) -> bool {
+        self.looks += 1;
+        if self.goal == 0 || self.looks < self.next_goal {
+            return false;
+        }
+        self.next_goal = self.looks + self.looks / 4;
+        let doomed = self.doomed();
+        (0..self.goal).all(|e| doomed.contains(&e))
+    }
+
     /// The elements that clash or need one that does.
     fn doomed(&self) -> HashSet<u32> {
         let mut out = HashSet::new();
@@ -1291,6 +1372,14 @@ impl<'a> Build<'a> {
             }
         }
         out
+    }
+
+    /// The number of roots that the choices of this round have led to a clash.
+    fn spoilt(&self) -> usize {
+        let doomed = self.doomed();
+        (0..self.roots)
+            .filter(|e| doomed.contains(e) && !self.dead.contains(e))
+            .count()
     }
 
     /// The part that live roots use, as an interpretation, and which element became which.
@@ -1378,7 +1467,7 @@ impl<'a> Constructor<'a> {
         cost: &mut Cost,
     ) -> Result<Self, GaveUp> {
         let relevance = if limits.relevance {
-            Some(Rc::new(relevance(rules, classes, limits, cost)?))
+            Some(Rc::new(relevance(rules, classes, limits, cost, false)?))
         } else {
             None
         };
@@ -1419,14 +1508,22 @@ impl<'a> Constructor<'a> {
     /// avoiding a choice that failed at one element can cost another element its witness, so
     /// a later round is not always better. `take` returns the elements of the candidate that
     /// failed its check, whose own choices are then avoided too, or `None` to stop.
+    ///
+    /// Without `every`, a structure is handed over only once no root leads to a clash, or once
+    /// further rounds do not help: the one with the fewest such roots. A check of a large
+    /// structure takes longer than a round of choices.
     pub(super) fn build(
         &self,
         reverse: bool,
+        every: bool,
         cost: &mut Cost,
         mut take: impl FnMut(Candidate) -> Option<Vec<u32>>,
     ) -> Result<(), GaveUp> {
         let mut avoid: HashSet<Choice> = HashSet::new();
-        for _ in 0..self.start.limits.max_choice_rounds {
+        let mut best: Option<(usize, _)> = None;
+        let mut worse = 0;
+        let rounds = self.start.limits.max_choice_rounds;
+        for round in 0..rounds {
             let mut b = self.start.clone();
             b.reverse = reverse;
             b.avoid = Rc::new(avoid);
@@ -1444,9 +1541,21 @@ impl<'a> Constructor<'a> {
             avoid = b.blame(seeds);
             avoid.extend(b.avoid.iter().copied());
             let before = b.avoid.len();
-            let (candidate, elements) = b.candidate(self.ontology, &self.individuals);
-            let picked = std::mem::take(&mut b.picked);
+            let spoilt = if every { 0 } else { b.spoilt() };
+            let better = every || best.as_ref().is_none_or(|(n, _)| spoilt < *n);
+            if better {
+                worse = 0;
+                let (candidate, elements) = b.candidate(self.ontology, &self.individuals);
+                best = Some((spoilt, (candidate, elements, std::mem::take(&mut b.picked))));
+            } else {
+                worse += 1;
+            }
             drop(b);
+            let last = round + 1 == rounds || avoid.len() == before || worse == MAX_WORSE;
+            if spoilt > 0 && !last {
+                continue;
+            }
+            let (_, (candidate, elements, picked)) = best.take().expect("set above or before");
             let Some(failing) = take(candidate) else {
                 break;
             };
@@ -1455,7 +1564,7 @@ impl<'a> Constructor<'a> {
                 .iter()
                 .filter(|p| failing.contains(&element_of(*p.0)));
             avoid.extend(picked.map(|p| *p.1));
-            if avoid.len() == before {
+            if avoid.len() == before || (last && !every) {
                 break;
             }
         }
@@ -1480,6 +1589,7 @@ fn relevance(
     classes: &[u32],
     limits: &Limits,
     cost: &mut Cost,
+    for_clashes: bool,
 ) -> Result<Relevance, GaveUp> {
     let mut m = Merged {
         rules,
@@ -1506,5 +1616,5 @@ fn relevance(
         m.edge(rules.automata.of(role), of[&x], of[&y]);
     }
     m.run(limits, cost)?;
-    m.relevant(limits)
+    m.relevant(limits, for_clashes)
 }

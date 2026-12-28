@@ -107,6 +107,13 @@ pub enum GaveUp {
     IndividualClash,
 }
 
+impl GaveUp {
+    /// Whether fewer classes at a time can help.
+    fn by_size(self) -> bool {
+        matches!(self, Self::Contexts | Self::Facts | Self::Bytes)
+    }
+}
+
 impl fmt::Display for GaveUp {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -261,9 +268,10 @@ impl Run<'_> {
         supers.is_some_and(|s| s.len() == self.rules.rows[id as usize].len())
     }
 
-    /// Build and check models with an element for each of `roots`. An error: no candidate was
+    /// Build and check models with an element for each of `roots`, with the alternatives taken
+    /// in each of these orders (`true`: reversed). An error: no candidate was
     /// checked, for this reason.
-    fn batch(&mut self, roots: &[(u32, u32)]) -> Result<(), GaveUp> {
+    fn batch(&mut self, roots: &[(u32, u32)], orders: &[bool]) -> Result<(), GaveUp> {
         let limits = self.limits;
         let classes: Vec<u32> = roots.iter().map(|r| r.1).collect();
         let names = self.checker.individuals();
@@ -279,12 +287,12 @@ impl Run<'_> {
         self.clash_axioms.extend(constructor.explained());
         let mut cost = self.cost;
         let mut tried = false;
-        for reverse in [false, true] {
+        for &reverse in orders {
             if self.over || roots.iter().all(|&root| self.decided(root)) {
                 break;
             }
             let mut first = true;
-            let built = constructor.build(reverse, &mut cost, |candidate| {
+            let built = constructor.build(reverse, orders.len() > 1, &mut cost, |candidate| {
                 tried = true;
                 self.check(&candidate, roots, std::mem::take(&mut first))
             });
@@ -387,31 +395,43 @@ pub fn run_on(
         over: false,
     };
     // Every batch gives models of the whole ontology, so what they certify can be united.
-    let mut batches = match limits.batch {
-        0 => vec![roots],
-        n => roots.chunks(n).rev().map(<[_]>::to_vec).collect(),
-    };
-    while let Some(mut batch) = batches.pop() {
-        batch.retain(|&root| !run.decided(root));
-        if batch.is_empty() || run.over {
-            continue;
-        }
-        if let Err(reason) = run.batch(&batch) {
-            run.attempts.push(Attempt::GaveUp(reason));
-            let size = if batch.len() > LARGE_BATCH {
-                LARGE_BATCH
-            } else {
-                batch.len().div_ceil(2)
-            };
-            match reason {
-                GaveUp::Contexts | GaveUp::Facts | GaveUp::Bytes if batch.len() > SMALL_BATCH => {
-                    batches.extend(batch.chunks(size).rev().map(<[_]>::to_vec));
+    if limits.batch == 0 {
+        match run.batch(&roots, &[false, true]) {
+            Ok(()) => roots.clear(),
+            Err(reason) => {
+                run.attempts.push(Attempt::GaveUp(reason));
+                if !reason.by_size() {
+                    roots.clear();
                 }
-                GaveUp::Contexts | GaveUp::Facts | GaveUp::Bytes => {}
-                // The same would stop every other batch.
-                _ => break,
             }
         }
+    }
+    // In batches, the second order of choices is for the classes that the first leaves open:
+    // most need one only.
+    let size = if limits.batch == 0 {
+        LARGE_BATCH
+    } else {
+        limits.batch
+    };
+    for reverse in [true, false] {
+        let mut batches: Vec<Vec<(u32, u32)>> =
+            roots.chunks(size).rev().map(<[_]>::to_vec).collect();
+        while let Some(mut batch) = batches.pop() {
+            batch.retain(|&root| !run.decided(root));
+            if batch.is_empty() || run.over {
+                continue;
+            }
+            if let Err(reason) = run.batch(&batch, &[reverse]) {
+                run.attempts.push(Attempt::GaveUp(reason));
+                if !reason.by_size() {
+                    run.over = true;
+                } else if batch.len() > SMALL_BATCH {
+                    let half = batch.len().div_ceil(2);
+                    batches.extend(batch.chunks(half).rev().map(<[_]>::to_vec));
+                }
+            }
+        }
+        roots.retain(|&root| !run.decided(root) && !run.clashing.contains(&root.1));
     }
     let Run {
         certificate,

@@ -29,6 +29,9 @@ pub(crate) struct Args {
     /// too many.
     #[arg(long, default_value_t = 0)]
     batch: usize,
+    /// Stop after this time, with what is certified by then.
+    #[arg(long)]
+    max_seconds: Option<u64>,
     /// Rounds of revising choices, per order of alternatives.
     #[arg(long)]
     choice_rounds: Option<usize>,
@@ -76,6 +79,9 @@ pub(crate) fn execute(args: &Args, ontology: &SetOntology<RcStr>) -> Result<bool
         limits.max_choice_rounds = n;
     }
     limits.batch = args.batch;
+    limits.deadline = args
+        .max_seconds
+        .map(|s| std::time::Instant::now() + std::time::Duration::from_secs(s));
     let mut out = std::io::stdout().lock();
     match run(ontology, &limits) {
         Ok(report) => {

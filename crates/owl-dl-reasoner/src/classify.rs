@@ -5575,13 +5575,9 @@ fn classify_top_down_internal_impl(
         if c.stats.inconsistent {
             return Ok(c);
         }
-        let position = |id: owl_dl_core::ClassId| {
-            let at = reported
-                .pos_of_id
-                .get(id.index() as usize)
-                .copied()
-                .flatten();
-            at.and_then(|at| c.index.get(&reported.iris[at as usize]))
+        let position = |id| {
+            let at = reported.report_pos(id)?;
+            c.index.get(&reported.iris[at])
         };
         let known = |sub, sup| match (position(sub), position(sup)) {
             (Some(&sub), Some(&sup)) => c.entails(sub, sup),

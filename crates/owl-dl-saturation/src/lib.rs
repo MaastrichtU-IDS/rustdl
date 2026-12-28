@@ -69,6 +69,7 @@ pub mod unlowered;
 pub use unlowered::Unlowered;
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::AtomicU64;
 
 use fixedbitset::FixedBitSet;
 use owl_dl_core::{
@@ -405,6 +406,88 @@ fn sat_inverse_max() -> usize {
         .unwrap_or(4_000_000)
 }
 
+thread_local! {
+    /// The deadline, and whether a saturation may take all the time up to it.
+    static INVERSE_DEADLINE: std::cell::Cell<Option<(std::time::Instant, bool)>> =
+        const { std::cell::Cell::new(None) };
+    /// Whether a saturation has run into it.
+    static INVERSE_SPENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+static INVERSE_BOUND_CUTS: AtomicU64 = AtomicU64::new(0);
+static INVERSE_DEADLINE_CUTS: AtomicU64 = AtomicU64::new(0);
+
+/// While it lives, `RUSTDL_SAT_INVERSE` keeps to a deadline in the saturations of this thread.
+/// Unlike with [`saturate_with_deadline`], the rest of a saturation is not bounded. Once a
+/// saturation was cut, the later ones do not try again: they would pay for the preparation too.
+#[must_use]
+pub struct InverseDeadline {
+    before: Option<(std::time::Instant, bool)>,
+    // Belongs to its thread.
+    _local: std::marker::PhantomData<*const ()>,
+}
+
+impl InverseDeadline {
+    /// Every saturation may take half of the time that is left, so that some remains for what
+    /// follows. An earlier deadline that holds already stays.
+    pub fn enter(deadline: Option<std::time::Instant>) -> Self {
+        Self::set(deadline.map(|d| (d, false)))
+    }
+
+    /// For a caller that answers from one closure alone.
+    pub fn whole(deadline: Option<std::time::Instant>) -> Self {
+        Self::set(deadline.map(|d| (d, true)))
+    }
+
+    /// Until when the saturation of this moment may reason with inverse roles.
+    fn limit() -> Option<std::time::Instant> {
+        let (deadline, whole) = INVERSE_DEADLINE.get()?;
+        let now = std::time::Instant::now();
+        let left = deadline.saturating_duration_since(now);
+        // The engine still has to draw its own conclusions from the results.
+        Some(now + if whole { left / 10 * 9 } else { left / 2 })
+    }
+
+    /// Until when it may do that.
+    fn limit_after() -> Option<std::time::Instant> {
+        let (deadline, whole) = INVERSE_DEADLINE.get()?;
+        if whole { Some(deadline) } else { Self::limit() }
+    }
+
+    /// Whether there is no point in starting.
+    fn spent() -> bool {
+        INVERSE_DEADLINE
+            .get()
+            .is_some_and(|(d, _)| INVERSE_SPENT.get() || std::time::Instant::now() >= d)
+    }
+
+    fn set(deadline: Option<(std::time::Instant, bool)>) -> Self {
+        let before = INVERSE_DEADLINE.get();
+        if before.is_none() {
+            INVERSE_SPENT.set(false);
+        }
+        INVERSE_DEADLINE.set(before.into_iter().chain(deadline).min());
+        Self {
+            before,
+            _local: std::marker::PhantomData,
+        }
+    }
+}
+
+impl Drop for InverseDeadline {
+    fn drop(&mut self) {
+        INVERSE_DEADLINE.set(self.before);
+    }
+}
+
+/// How many saturations of this process `RUSTDL_SAT_INVERSE` left at one of its bounds
+/// (contexts, stored facts, compiled classes), and how many at a deadline. What they derived
+/// holds, but more may follow from the inverse roles.
+#[must_use]
+pub fn inverse_cuts() -> (u64, u64) {
+    let read = |n: &AtomicU64| n.load(std::sync::atomic::Ordering::Relaxed);
+    (read(&INVERSE_BOUND_CUTS), read(&INVERSE_DEADLINE_CUTS))
+}
+
 /// Configuration for [`saturate_with_config`].
 #[derive(Debug, Clone)]
 pub struct SaturateConfig {
@@ -462,6 +545,10 @@ const DEADLINE_CHECK_STRIDE: u32 = 4096;
 ///
 /// `deadline == None` is exactly [`saturate`] (same code path, no clock reads),
 /// so passing `None` cannot perturb the default classify wall.
+///
+/// `RUSTDL_SAT_INVERSE` takes at most three quarters of the time that the rest leaves, so that
+/// the caller keeps some. If it needed more, that alone is no abort: see
+/// [`Subsumers::inverse_late`].
 #[must_use]
 pub fn saturate_with_deadline(
     internal: &InternalOntology,
@@ -473,6 +560,7 @@ pub fn saturate_with_deadline(
     let rewritten = inverse_input(internal, false);
     let internal = rewritten.as_ref().unwrap_or(internal);
     let n = internal.vocabulary.num_classes();
+    let _inverse = InverseDeadline::enter(Some(deadline));
     let role_super_map = build_role_super(internal);
     let (rules, tseitin, num_total_classes, maybe_trace) =
         collect_el_rules_with_provenance(internal, &role_super_map, false);
@@ -487,7 +575,10 @@ pub fn saturate_with_deadline(
         maybe_trace,
     );
     engine.seed(internal);
-    let aborted = engine.run_until(deadline) || engine.run_inverse(Some(deadline));
+    let aborted = engine.run_until(deadline);
+    if !aborted {
+        engine.run_inverse();
+    }
     (engine.subsumers, aborted)
 }
 
@@ -528,7 +619,7 @@ pub fn saturate_with_exists_facts(
     );
     engine.seed(internal);
     engine.run();
-    engine.run_inverse(None);
+    engine.run_inverse();
     let mut facts: Vec<(ClassId, RoleId, ClassId)> = engine
         .facts
         .iter()
@@ -595,7 +686,7 @@ pub fn saturate_for_realize(
     );
     engine.seed(internal);
     engine.run();
-    engine.run_inverse(None);
+    engine.run_inverse();
     (engine.subsumers, nominal_by_ind)
 }
 
@@ -788,7 +879,7 @@ pub fn saturate_with_config(
     );
     engine.seed(internal);
     engine.run();
-    engine.run_inverse(None);
+    engine.run_inverse();
     let trace = engine.proof_trace;
     (engine.subsumers, trace)
 }
@@ -837,7 +928,7 @@ pub(crate) fn build_run_engine_with_reserved(
     );
     engine.seed(internal);
     engine.run();
-    engine.run_inverse(None);
+    engine.run_inverse();
     (engine, reserved_x)
 }
 
@@ -981,6 +1072,8 @@ struct WorklistEngine {
     /// originating fact's `sub`. Diagnostic only; not gated by a feature.
     /// See `docs/phase2d-design.md`.
     phase2d_facts_inherited: u64,
+    /// A rule that the contexts of `RUSTDL_SAT_INVERSE` do not have gave something new.
+    beyond_contexts: bool,
     /// Phase 2c-redux: number of sub-role propagations emitted by the
     /// Phase 2c inner loop in `process_fact` (one bump per successful
     /// `push_fact` of a `(X, R_k, synthetic)` emission where `R_k ⊑ R_f`
@@ -1295,6 +1388,7 @@ impl WorklistEngine {
             merged_atom_sets: HashMap::new(),
             atomic_content_of,
             phase2d_facts_inherited: 0,
+            beyond_contexts: false,
             phase2c_sub_role_propagations: 0,
             b2_disjunctions: Vec::new(),
             b2_synth_to_disj: HashMap::new(),
@@ -1759,48 +1853,70 @@ impl WorklistEngine {
     }
 
     /// `RUSTDL_SAT_INVERSE`: with a finished closure, add what contexts for successors find,
-    /// and close again, until nothing is new. Returns whether `deadline` cut it short.
-    fn run_inverse(&mut self, deadline: Option<std::time::Instant>) -> bool {
+    /// and close again, until nothing is new. This stops at the [`InverseDeadline`] of the
+    /// thread. All that follows without it is there already then.
+    fn run_inverse(&mut self) {
         let Some(inverse) = self.rules.inverse.clone() else {
-            return false;
+            return;
         };
+        let limit = InverseDeadline::limit();
         let max = sat_inverse_max();
+        let (mut cut, mut late, mut aborted) = (false, false, false);
         for n in 1.. {
             let start = std::time::Instant::now();
-            let found = inverse::round(self, &inverse, max, deadline);
-            self.subsumers.inverse_cut |= found.cut || found.late;
+            let found = inverse::round(self, &inverse, max, limit);
+            cut |= found.cut;
+            late |= found.late;
             tracing::debug!(
                 round = n,
                 contexts = found.contexts,
+                bytes = found.bytes,
                 subsumers = found.subsumers.len(),
                 empty = found.empty.len(),
                 cut = found.cut,
+                late = found.late,
                 ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
                 "inverse roles"
             );
             if found.subsumers.is_empty() && found.empty.is_empty() {
-                return found.late;
+                break;
             }
-            let before = self.subsumers.clone();
+            self.beyond_contexts = false;
             for &(x, h) in &found.subsumers {
                 self.enqueue_subsumer(ClassId::new(x), ClassId::new(h));
             }
             for &x in &found.empty {
                 self.enqueue_unsat(ClassId::new(x));
             }
-            let late = deadline.is_some_and(|d| self.run_until(d));
-            if deadline.is_none() {
+            if let Some(limit) = InverseDeadline::limit_after() {
+                aborted = self.run_until(limit);
+            } else {
                 self.run();
             }
-            if late || found.late {
-                self.subsumers.inverse_cut = true;
-                return true;
-            }
-            if found.settled(&before, &self.subsumers) {
+            // The contexts have the other rules of the engine, and a context with a class has
+            // all that the class has. So what these rules drew from the results was known
+            // there, and only a further rule can lead to more.
+            if aborted || late || !self.beyond_contexts {
+                #[cfg(test)]
+                if !aborted && !late && !cut {
+                    let more = inverse::round(self, &inverse, max, None);
+                    let named = u32::try_from(self.num_user_classes).expect("fits");
+                    assert!(more.subsumers.iter().all(|&(_, h)| h >= named));
+                    assert!(more.empty.is_empty());
+                }
                 break;
             }
         }
-        false
+        self.subsumers.inverse_cut |= cut;
+        self.subsumers.inverse_late |= late || aborted;
+        if late || aborted {
+            INVERSE_SPENT.set(true);
+        }
+        let count = |n: &AtomicU64, yes: bool| {
+            n.fetch_add(u64::from(yes), std::sync::atomic::Ordering::Relaxed);
+        };
+        count(&INVERSE_BOUND_CUTS, cut);
+        count(&INVERSE_DEADLINE_CUTS, late || aborted);
     }
 
     /// Post-fixpoint bookkeeping shared by [`Self::run`] and [`Self::run_until`].
@@ -1945,6 +2061,13 @@ impl WorklistEngine {
         self.push_subsumer(c, d);
     }
 
+    /// [`Self::enqueue_subsumer`] for a rule that the contexts of `RUSTDL_SAT_INVERSE` do not
+    /// have. Every rule must use this, or set `beyond_contexts` itself, unless they have it.
+    fn enqueue_beyond(&mut self, c: ClassId, d: ClassId) {
+        self.beyond_contexts |= !self.subsumers.contains(c, d);
+        self.enqueue_subsumer(c, d);
+    }
+
     /// Cluster-B path (b) core: seed `sub ⊑ ForallKey(role, S)` for every
     /// `∀role.OneOf(S)` target with `ind ∈ S`. The caller has established the
     /// gate (`role` functional, or `sub ⊑ ≤1 role`) under which `∃role.{ind}`
@@ -1952,7 +2075,7 @@ impl WorklistEngine {
     fn enqueue_forall_targets(&mut self, sub: ClassId, role: RoleId, ind: IndividualId) {
         if let Some(keys) = self.rules.forall_key_targets.get(&(role, ind)) {
             for key in keys.clone() {
-                self.enqueue_subsumer(sub, key);
+                self.enqueue_beyond(sub, key);
             }
         }
     }
@@ -2100,7 +2223,7 @@ impl WorklistEngine {
                 .filter(|&(kc, kd)| kc != kd)
                 .collect();
             for (kc, kd) in ups {
-                self.enqueue_subsumer(kc, kd);
+                self.enqueue_beyond(kc, kd);
             }
         }
         // #297: a filler `c` newly under a `MinKey` body or a class with known-distinct
@@ -2137,7 +2260,7 @@ impl WorklistEngine {
                 }
             }
             for (kc, kd) in ups {
-                self.enqueue_subsumer(kc, kd);
+                self.enqueue_beyond(kc, kd);
             }
         }
         // Transitivity (forward): anything D ⊑ is also a subsumer
@@ -2363,10 +2486,11 @@ impl WorklistEngine {
                 }
             }
             if force_unsat {
+                self.beyond_contexts |= !self.subsumers.is_unsatisfiable(c);
                 self.enqueue_unsat(c);
             }
             for s in force_subs {
-                self.enqueue_subsumer(c, s);
+                self.enqueue_beyond(c, s);
             }
         }
         // Existential trigger firing — target side: for facts whose
@@ -2724,7 +2848,7 @@ impl WorklistEngine {
                     t.record(DerivedFact::Sub(up.sub, down.target), inf);
                 }
             }
-            self.enqueue_subsumer(up.sub, down.target);
+            self.enqueue_beyond(up.sub, down.target);
         }
     }
 
@@ -2768,7 +2892,7 @@ impl WorklistEngine {
             }
         }
         for key in found {
-            self.enqueue_subsumer(x, key);
+            self.enqueue_beyond(x, key);
         }
     }
 
@@ -2803,7 +2927,7 @@ impl WorklistEngine {
             }
         }
         for key in found {
-            self.enqueue_subsumer(fact.target, key);
+            self.enqueue_beyond(fact.target, key);
         }
     }
 
@@ -2843,7 +2967,7 @@ impl WorklistEngine {
                         t.record(DerivedFact::Exist(fact.sub, fact.role, b_key), inf);
                     }
                 }
-                self.push_fact(ExistentialFact {
+                self.beyond_contexts |= self.push_fact(ExistentialFact {
                     sub: fact.sub,
                     role: fact.role,
                     target: b_key,
@@ -3235,6 +3359,7 @@ impl WorklistEngine {
                         role: fact.role,
                         target: synthetic,
                     }) {
+                        self.beyond_contexts = true;
                         self.phase2c_sub_role_propagations += 1;
                     }
                     continue;
@@ -3262,6 +3387,7 @@ impl WorklistEngine {
                 let merged = self.facts.pair_id(rf, synthetic);
                 // Inserted without the Phase 2d fan-out.
                 if self.facts.insert(fact.sub, merged) {
+                    self.beyond_contexts = true;
                     // R21 proof: all contributing facts + functional role axiom.
                     if self.record_proofs {
                         let premises: Vec<DerivedFact> = self
@@ -3356,6 +3482,7 @@ impl WorklistEngine {
                         target: synthetic,
                     };
                     if self.push_fact(prop_fact) {
+                        self.beyond_contexts = true;
                         self.phase2c_sub_role_propagations += 1;
                     }
                 }
@@ -3596,6 +3723,7 @@ fn row_minus_all(base: &IdMatrix, a: usize, minus: &[(&IdMatrix, usize)]) -> Vec
 
 #[derive(Debug, Clone)]
 #[allow(clippy::struct_field_names)] // `subsumers: IdMatrix` inside `Subsumers` is the clearest name
+#[allow(clippy::struct_excessive_bools)] // independent facts about one closure
 pub struct Subsumers {
     /// `subsumers[i] ∋ j` iff `class_i ⊑ class_j`. See [`IdMatrix`] for the storage.
     subsumers: IdMatrix,
@@ -3623,6 +3751,8 @@ pub struct Subsumers {
     top_is_unsat: bool,
     /// See [`Subsumers::inverse_cut`].
     inverse_cut: bool,
+    /// See [`Subsumers::inverse_late`].
+    inverse_late: bool,
 }
 
 impl Default for Subsumers {
@@ -3639,14 +3769,22 @@ impl Subsumers {
             globally_inconsistent: false,
             top_is_unsat: false,
             inverse_cut: false,
+            inverse_late: false,
         }
     }
 
-    /// `RUSTDL_SAT_INVERSE` stopped at a bound (contexts, compiled classes or the deadline).
-    /// All that was derived holds; more may follow from the inverse roles.
+    /// `RUSTDL_SAT_INVERSE` stopped at one of its bounds (contexts, stored facts, compiled
+    /// classes). All that was derived holds; more may follow from the inverse roles.
     #[must_use]
     pub fn inverse_cut(&self) -> bool {
         self.inverse_cut
+    }
+
+    /// `RUSTDL_SAT_INVERSE` stopped at a deadline. All that was derived holds, and unless the
+    /// saturation was aborted too, all other rules are closed.
+    #[must_use]
+    pub fn inverse_late(&self) -> bool {
+        self.inverse_late
     }
 
     fn class_index(c: ClassId) -> usize {

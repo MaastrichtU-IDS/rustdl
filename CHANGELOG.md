@@ -10,8 +10,10 @@ All notable changes to rustdl are documented here. Format is based on
 - Experimental, off by default: `RUSTDL_SAT_INVERSE=1` makes the saturation engine follow inverse
   roles, by separate contexts for what a class says about its successors. On full Uberon,
   `classify --saturation-only` then finds 48 of the 169 subsumptions and 352 of the 495 empty
-  classes it misses, for 12 to 15 minutes of CPU instead of one, and 7.5 GB. `RUSTDL_SAT_INVERSE_MAX` bounds the
-  contexts, and a note says when a bound was hit. It does not change `completeness_guaranteed`.
+  classes it misses, for about 8 minutes of CPU instead of one, and 2.8 GB. It respects
+  `--global-timeout-ms` and has bounds for its contexts and memory (`RUSTDL_SAT_INVERSE_MAX`). If it
+  stops early, a note and the new `saturation_inverse_cuts` of the JSON outputs say so, and what it
+  found stays. It does not change `completeness_guaranteed`.
 - [`rustdl finite-model`](docs/finite-model.md) searches bounded domains and independently
   checks witnesses for consistency, class satisfiability and failed subsumption.
 - `rustdl finite-model --write-certificate` saves a checked model as a versioned JSON

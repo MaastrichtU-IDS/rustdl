@@ -33,11 +33,11 @@ use owl_dl_core::owx::read_owx;
 use owl_dl_core::rdf::read_rdf_xml;
 use owl_dl_reasoner::justify::{Entailment, JustifyOutcome, Verdict};
 use owl_dl_reasoner::{
-    Classification, Realization, classify_n2, classify_n2_with_timeout, classify_saturation_only,
-    classify_with_budget, inferred_data_property_values, inferred_object_property_values,
-    instances_of_reporting, instances_of_saturation_only, is_class_satisfiable_with_stats,
-    is_instance_of_reporting, is_instance_of_saturation_only, is_subclass_of_saturation_only,
-    is_subclass_of_with_stats, realize, realize_saturation_only,
+    Classification, Realization, classify_n2, classify_n2_with_timeout,
+    classify_saturation_only_with_budget, classify_with_budget, inferred_data_property_values,
+    inferred_object_property_values, instances_of_reporting, instances_of_saturation_only,
+    is_class_satisfiable_with_stats, is_instance_of_reporting, is_instance_of_saturation_only,
+    is_subclass_of_saturation_only, is_subclass_of_with_stats, realize, realize_saturation_only,
 };
 use owl_dl_reasoner::{
     ConsistencySignals, ProveEntailmentResult, prove_entailment_rcstr_reporting,
@@ -916,7 +916,8 @@ fn run_classify(args: &ClassifyArgs, after_parse: impl FnOnce() -> bool) -> Resu
     let global_budget = global_budget_after_parse(global_timeout_ms, t_parse.elapsed());
     let t_classify = std::time::Instant::now();
     let h = if *saturation_only {
-        classify_saturation_only(&onto).context("classify_saturation_only")?
+        classify_saturation_only_with_budget(&onto, global_budget)
+            .context("classify_saturation_only")?
     } else if *n2_classify {
         // Legacy n² path honors only the per-pair budget.
         match timeout {
@@ -957,7 +958,6 @@ fn run_classify(args: &ClassifyArgs, after_parse: impl FnOnce() -> bool) -> Resu
         warn_if_string_check_incomplete(h.stats().string_check_incomplete, "classify");
         note_trusted_wedge_consistency("classify", h.stats().relies_on_trusted_consistency);
         note_saturation_only("classify", *saturation_only && !h.completeness_guaranteed());
-        note_inverse_cut(h.stats().saturation_inverse_cut);
         note_universal_role(classify_universal_role(&h));
         note_data_case_split(classify_data_case_split(&h));
         note_nonsimple_out_of_profile(h.stats().nonsimple_out_of_profile);
@@ -968,7 +968,6 @@ fn run_classify(args: &ClassifyArgs, after_parse: impl FnOnce() -> bool) -> Resu
     note_trusted_wedge_consistency("classify", h.stats().relies_on_trusted_consistency);
     // On the pure-EL fragment the closure is the full answer (`completeness_guaranteed`).
     note_saturation_only("classify", *saturation_only && !h.completeness_guaranteed());
-    note_inverse_cut(h.stats().saturation_inverse_cut);
     warn_classify_incomplete(&h.stats(), pair_timeout_ms, global_timeout_ms);
     warn_if_hierarchy_blind(&h.stats());
     warn_if_abox_blind(h.stats().wedge_abox_blind);
@@ -1274,6 +1273,9 @@ fn warn_classify_incomplete(
     if stats.wedge_refire_cut {
         eprintln!("INCOMPLETE: a wedge probe returned Sat after a parent check or replay was cut.");
     }
+    if stats.saturation_inverse_late {
+        eprintln!("INCOMPLETE: RUSTDL_SAT_INVERSE was cut by the time limit.");
+    }
     let prep_cut = usize::from(stats.prep_timed_out);
     if stats.conversion_timed_out {
         eprintln!(
@@ -1472,16 +1474,6 @@ fn note_saturation_only(command: &str, show: bool) {
              type, member or subsumption left out, may be wrong, and an inconsistency the \
              closure does not derive goes undetected (an inconsistent ontology entails \
              everything). Run without --saturation-only for the full answer."
-        );
-    }
-}
-
-fn note_inverse_cut(cut: bool) {
-    if cut {
-        eprintln!(
-            "note: RUSTDL_SAT_INVERSE stopped at a bound (RUSTDL_SAT_INVERSE_MAX contexts, or \
-             the size of the role chains): what it found is entailed, but it may have missed \
-             some."
         );
     }
 }
@@ -2489,6 +2481,7 @@ fn write_materialized_properties(
 fn main() -> Result<()> {
     let r = run_on_sized_stack();
     note_unencoded_chain_block_sats();
+    note_inverse_cuts();
     if std::env::var_os("RUSTDL_DPRIME_STATS").is_some() {
         let c: Vec<u64> = owl_dl_reasoner::DPRIME_COUNTERS
             .iter()
@@ -2503,6 +2496,24 @@ fn main() -> Result<()> {
     match r {
         Err(e) if is_no_verdict(&e) => exit_unknown_no_verdict(),
         r => r,
+    }
+}
+
+/// `RUSTDL_SAT_INVERSE` stopped early, in any saturation of this run. Printed as the note below.
+fn note_inverse_cuts() {
+    let (bound, deadline) = owl_dl_reasoner::saturation_inverse_cuts();
+    if bound > 0 {
+        eprintln!(
+            "note: RUSTDL_SAT_INVERSE stopped at a bound (RUSTDL_SAT_INVERSE_MAX contexts, what \
+             they store, or the size of the role chains): what it found is entailed, but it may \
+             have missed some."
+        );
+    }
+    if deadline > 0 {
+        eprintln!(
+            "note: RUSTDL_SAT_INVERSE ran out of time: what it found is entailed, but it may \
+             have missed some. A larger time limit gives it more."
+        );
     }
 }
 

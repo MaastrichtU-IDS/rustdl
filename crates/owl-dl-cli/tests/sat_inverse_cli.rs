@@ -3,6 +3,7 @@
 //! about completeness.
 #![allow(clippy::unwrap_used)]
 
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -80,7 +81,10 @@ fn the_closure_follows_an_inverse_only_with_the_flag() {
     assert_eq!(field(&on, "unsatisfiable"), empty);
     assert_eq!(field(&off, "unsatisfiable"), serde_json::json!([]));
     assert_eq!(field(&on, "completeness_guaranteed"), false);
-    assert!(!note.contains("RUSTDL_SAT_INVERSE stopped"), "{note}");
+    assert!(!note.contains("RUSTDL_SAT_INVERSE"), "{note}");
+    let none = serde_json::json!({"bound": 0, "deadline": 0});
+    assert_eq!(field(&on, "saturation_inverse_cuts"), none);
+    assert!(!off.contains("saturation_inverse_cuts"));
 }
 
 #[test]
@@ -89,6 +93,60 @@ fn a_bound_is_told() {
     let (cut, note) = f.run(&[ON, ("RUSTDL_SAT_INVERSE_MAX", "1")], FAST, &[]);
     assert!(note.contains("RUSTDL_SAT_INVERSE stopped"), "{note}");
     assert!(!holds(&cut, "B", "F") && !holds(&cut, "T", "D"), "{cut}");
+    // More time would not help.
+    assert_eq!(field(&cut, "incomplete"), false);
+    let one = serde_json::json!({"bound": 1, "deadline": 0});
+    assert_eq!(field(&cut, "saturation_inverse_cuts"), one);
+    // The commands that use the tableau too, some of which saturate more than once.
+    let commands = [
+        "classify",
+        "consistent",
+        "realize",
+        "property-hierarchy",
+        "disjoint",
+        "individuals",
+    ];
+    for command in commands {
+        let env = [ON, ("RUSTDL_SAT_INVERSE_MAX", "1")];
+        let (json, note) = f.run(&env, &[command, "--json"], &[]);
+        let cuts = field(&json, "saturation_inverse_cuts");
+        assert!(cuts["bound"].as_u64().unwrap() > 0, "{command}: {json}");
+        assert!(
+            note.contains("RUSTDL_SAT_INVERSE stopped"),
+            "{command}: {note}"
+        );
+    }
+}
+
+#[test]
+fn a_deadline_is_told_and_keeps_the_rest() {
+    // Large enough to take more than a millisecond before the contexts start.
+    let mut src = String::from(SRC.trim_end().strip_suffix(')').unwrap());
+    for i in 0..3000 {
+        writeln!(src, "SubClassOf(:C{i} :C{})", i / 2 + 10_000).unwrap();
+        writeln!(src, "SubClassOf(:C{} :A)", i / 2 + 10_000).unwrap();
+    }
+    let f = Fixture::of("deadline", &(src + ")"));
+    let fast = &[
+        "classify",
+        "--saturation-only",
+        "--json",
+        "--global-timeout-ms",
+    ][..];
+    let (off, _) = f.run(&[], &[fast, &["1"]].concat(), &[]);
+    let (on, note) = f.run(&[ON], &[fast, &["1"]].concat(), &[]);
+    assert_eq!(field(&on, "incomplete"), true, "{note}");
+    assert_eq!(field(&off, "incomplete"), false);
+    assert!(!holds(&on, "A", "F"), "no time for it");
+    // The limit is for the contexts, and the closure without them is there.
+    assert_eq!(field(&on, "saturation_inverse_cuts")["deadline"], 1);
+    assert_eq!(
+        field(&on, "direct_subsumptions"),
+        field(&off, "direct_subsumptions")
+    );
+    let (on, note) = f.run(&[ON], &[fast, &["600000"]].concat(), &[]);
+    assert_eq!(field(&on, "incomplete"), false, "{note}");
+    assert!(holds(&on, "A", "F"));
 }
 
 #[test]

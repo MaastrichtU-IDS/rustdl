@@ -6,8 +6,6 @@
 //! computed backwards from those uses over the told edges, taking every rule to fire whose
 //! other premises are not excluded, so what is left out could not have added anything.
 
-use std::time::Instant;
-
 use fixedbitset::FixedBitSet;
 use hashbrown::HashSet;
 use owl_dl_core::ClassId;
@@ -109,11 +107,10 @@ struct LocalRule<'a> {
 
 impl Round<'_> {
     /// Fill `self.wanted`. `None` if the deadline passed.
-    pub(super) fn find_wanted(&mut self, deadline: Option<Instant>) -> Option<()> {
+    pub(super) fn find_wanted(&mut self) -> Option<()> {
         let n = self.engine.num_total_classes;
         let classes = 0..u32::try_from(n).expect("fits");
-        let late = || deadline.is_some_and(|d| Instant::now() >= d);
-        let (can, extra, told) = self.reachable();
+        let (can, extra, told) = self.reachable()?;
         let set = || FixedBitSet::with_capacity(n);
         let wanted = || Wanted {
             all: set(),
@@ -141,11 +138,14 @@ impl Round<'_> {
             for e in self.edges(x).iter() {
                 a.into[e.target as usize].push((e.role, x));
             }
-            if x % 1024 == 0 && late() {
+            if self.clock.tick() {
                 return None;
             }
         }
         for g in can_have.iter().copied() {
+            if self.clock.tick() {
+                return None;
+            }
             for &(s, h) in &self.by_guard[g as usize] {
                 for d in self.row(h) {
                     a.triggers[d as usize].push((s, g));
@@ -180,20 +180,21 @@ impl Round<'_> {
             }
         }
         loop {
+            if self.clock.late() {
+                return None;
+            }
             self.close_all(&mut a);
             let rules = self.local_rules(&a);
             for x in classes.clone() {
                 self.local_uses(&mut a, x, &rules);
-                if x % 256 == 0 && late() {
+                if self.clock.tick() {
                     return None;
                 }
             }
-            self.results(&mut a);
-            let mut ticks = 0u32;
+            self.results(&mut a)?;
             while let Some((base, d, class)) = a.todo.pop() {
                 self.hand_back(&mut a, base, d, class);
-                ticks += 1;
-                if ticks.is_multiple_of(1024) && late() {
+                if self.clock.tick() {
                     return None;
                 }
             }
@@ -201,18 +202,6 @@ impl Round<'_> {
                 break;
             }
         }
-        let n = u32::try_from(n).expect("fits");
-        self.found.matters = (0..n)
-            .filter(|&g| {
-                if a.can.contains(g as usize) {
-                    a.pushed.anywhere(g) || a.class.anywhere(g)
-                } else {
-                    self.read(g) || !self.told[g as usize].is_empty()
-                }
-            })
-            .map(|g| g as usize)
-            .collect();
-        self.found.can = std::mem::take(&mut a.can);
         // What is wanted everywhere is wanted by the classes.
         a.class.all.union_with(&a.pushed.all);
         self.wanted = a.pushed;
@@ -222,7 +211,8 @@ impl Round<'_> {
 
     /// The classes a context can have beyond the row of its base, and `(target, role)` of the
     /// edges that can come with them.
-    fn reachable(&self) -> (FixedBitSet, Vec<(u32, Signed)>, Vec<u32>) {
+    #[allow(clippy::type_complexity)]
+    fn reachable(&self) -> Option<(FixedBitSet, Vec<(u32, Signed)>, Vec<u32>)> {
         let engine = self.engine;
         let mut can = FixedBitSet::with_capacity(engine.num_total_classes);
         let mut edges: HashSet<(u32, Signed)> = HashSet::new();
@@ -239,6 +229,9 @@ impl Round<'_> {
         heads.dedup();
         let mut todo: Vec<u32> = Vec::new();
         for h in heads {
+            if self.clock.tick() {
+                return None;
+            }
             for g in self.row(h) {
                 // As in `add`: an edge is the reason for `h`.
                 for &(r, target) in &self.told[g as usize] {
@@ -253,6 +246,9 @@ impl Round<'_> {
             }
         }
         while let Some(g) = todo.pop() {
+            if self.clock.tick() {
+                return None;
+            }
             for &t in &engine.conjunctive_by_body.by_body[g as usize] {
                 if fired.put(t) {
                     continue;
@@ -279,7 +275,7 @@ impl Round<'_> {
         }
         let mut edges: Vec<(u32, Signed)> = edges.into_iter().collect();
         edges.sort_unstable();
-        (can, edges, told.into_iter().collect())
+        Some((can, edges, told.into_iter().collect()))
     }
 
     fn all_can(&self, a: &Analysis, t: usize) -> bool {
@@ -384,7 +380,7 @@ impl Round<'_> {
     }
 
     /// What a successor says about a class, if that is something every class wants.
-    fn results(&self, a: &mut Analysis) {
+    fn results(&self, a: &mut Analysis) -> Option<()> {
         let roles = self.inverse.supers.len();
         let mut by_role: Vec<Vec<(u32, u32)>> = vec![Vec::new(); roles];
         for (g, list) in (0u32..).zip(&self.by_guard) {
@@ -406,6 +402,9 @@ impl Round<'_> {
             }
         }
         for t in 0..a.into.len() {
+            if self.clock.tick() {
+                return None;
+            }
             let target = u32::try_from(t).expect("fits");
             let mut into = std::mem::take(&mut a.into[t]);
             into.sort_unstable();
@@ -419,12 +418,16 @@ impl Round<'_> {
             a.into[t] = into;
         }
         for (target, r) in a.extra.clone() {
+            if self.clock.tick() {
+                return None;
+            }
             for &(g, _) in &by_role[r as usize] {
                 if !self.below(target, g) {
                     a.want(target, g, false);
                 }
             }
         }
+        Some(())
     }
 
     /// `d` is wanted at `base`: so are the premises of the rules that give it.

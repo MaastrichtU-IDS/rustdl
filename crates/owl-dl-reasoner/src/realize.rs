@@ -2393,6 +2393,7 @@ fn realize_tableau_internal_until(
     internal: &InternalOntology,
     deadline: Option<std::time::Instant>,
 ) -> Result<Realization, ReasonError> {
+    let _inverse = owl_dl_saturation::InverseDeadline::enter(deadline);
     let expired = || deadline.is_some_and(|d| std::time::Instant::now() >= d);
     let pair_deadline_ms: Option<u64> = realize_pair_timeout_ms_from_env();
 

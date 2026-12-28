@@ -13,6 +13,7 @@
 
 mod wanted;
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::ops::Range;
 use std::rc::Rc;
@@ -27,9 +28,9 @@ use owl_dl_core::{ClassId, RoleId};
 use wanted::Wanted;
 
 use crate::{
-    AtomicSubsumption, ConjunctiveTrigger, ElRules, ExistentialTrigger, Subsumers,
+    AtomicSubsumption, ConjunctiveTrigger, ElRules, ExistentialTrigger, InverseDeadline,
     TseitinAllocator, WorklistEngine, build_signed_role_hierarchy, has_polarity_axioms,
-    row_minus_all, self_or_conjuncts, self_restriction_roles_on_right,
+    self_or_conjuncts, self_restriction_roles_on_right,
 };
 
 /// `2·i` for the named role `i`, `2·i + 1` for its inverse.
@@ -282,7 +283,7 @@ impl Names {
 }
 
 /// The rules of [`round`] that are not already in [`ElRules`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct Inverse {
     /// `supers[r]`: every signed `s` with `r ⊑ s`.
     supers: Vec<FixedBitSet>,
@@ -300,14 +301,16 @@ pub(crate) struct Inverse {
     internal: Range<u32>,
     /// The classes that the lowering made up.
     auxiliary: Range<usize>,
-    /// A bound cut the compilation short.
+    /// A bound cut the compilation short, or the deadline.
     cut: bool,
+    late: bool,
 }
 
-/// Classes the compilation may add.
-const MAX_STATES: usize = 1_000_000;
-/// How deep chains may nest through each other. A regular role box stays far below.
-const MAX_NESTING: usize = 12;
+/// Classes the compilation may add. Full Uberon needs 141,440.
+const MAX_STATES: usize = 500_000;
+/// How often a role may come up again while its own chains are compiled. In a regular role box
+/// it never does; in others this could go on without end.
+const MAX_REPEATS: usize = 1;
 
 struct Compiler<'a> {
     rules: &'a mut ElRules,
@@ -325,6 +328,9 @@ struct Compiler<'a> {
     by_path: Vec<(u32, u32)>,
     /// `(σ, C) ↦ E`, the class `∃σ.C`.
     states: HashMap<(Signed, Option<u32>), u32>,
+    /// The roles that `exists` is at work on.
+    within: Vec<Signed>,
+    clock: Clock,
     cut: bool,
 }
 
@@ -401,12 +407,16 @@ impl Compiler<'_> {
 
     /// The class `E = ∃σ.C`, with triggers that put into it every element with a path to `C`
     /// that the role axioms make a `σ`-edge. `None` when a bound is hit.
-    fn exists(&mut self, s: Signed, body: Option<u32>, depth: usize) -> Option<u32> {
+    fn exists(&mut self, s: Signed, body: Option<u32>) -> Option<u32> {
         let s = self.canon[s as usize];
         if let Some(&e) = self.states.get(&(s, body)) {
             return Some(e);
         }
-        if depth > MAX_NESTING || self.states.len() >= MAX_STATES {
+        if self.clock.tick() {
+            return None;
+        }
+        let repeats = self.within.iter().filter(|&&t| t == s).count();
+        if repeats > MAX_REPEATS || self.states.len() >= MAX_STATES {
             self.cut = true;
             return None;
         }
@@ -420,6 +430,7 @@ impl Compiler<'_> {
             Some(m) => m.index(),
             None => self.fresh(),
         };
+        self.within.push(s);
         self.states.insert((s, body), e);
         if known.is_some() {
             self.triggers.push(Trigger {
@@ -433,7 +444,7 @@ impl Compiler<'_> {
         for t in self.tops.clone() {
             if t != s
                 && self.is_sub(t, s)
-                && let Some(below) = self.exists(t, body, depth + 1)
+                && let Some(below) = self.exists(t, body)
             {
                 self.sub(below, e);
                 self.by_path.push((below, e));
@@ -442,20 +453,25 @@ impl Compiler<'_> {
         let chains = self.chains.get(&s).cloned().unwrap_or_default();
         let transitive = |c: &[Signed]| c.len() == 2 && c[0] == s && c[1] == s;
         // `L = ∀σ⁻.E`: where a σ-edge can be followed by what the chains `σ∘… ⊑ σ` allow.
-        // Without such chains `C` (and `E`, if transitive) do.
+        // Without such chains `C` and, if transitive, `E` do; then a chain that does not end
+        // in σ still needs one class for both.
         let left: Vec<&Vec<Signed>> = chains
             .iter()
             .filter(|c| c[0] == s && !transitive(c))
             .collect();
+        let both = chains.iter().any(|c| transitive(c))
+            && chains
+                .iter()
+                .any(|c| c[0] != s && c.last().is_some_and(|&last| last != s));
         let mut from = body;
         if let Some(b) = body
-            && !left.is_empty()
+            && (both || !left.is_empty())
         {
             let l = self.fresh();
             self.sub(b, l);
             self.trigger(s, Some(l), e);
             for c in left {
-                if let Some(x) = self.path(&c[1..], Some(l), depth) {
+                if let Some(x) = self.path(&c[1..], Some(l)) {
                     self.sub(x, l);
                 }
             }
@@ -473,20 +489,21 @@ impl Compiler<'_> {
                     Some((&last, init)) if last == s => (init, Some(e)),
                     _ => (&c[..], from),
                 };
-                if let Some(x) = self.path(steps, to, depth) {
+                if let Some(x) = self.path(steps, to) {
                     self.sub(x, e);
                     self.by_path.push((x, e));
                 }
             }
         }
+        self.within.pop();
         Some(e)
     }
 
     /// The class `∃σ₁…∃σₙ.C`.
-    fn path(&mut self, steps: &[Signed], to: Option<u32>, depth: usize) -> Option<u32> {
+    fn path(&mut self, steps: &[Signed], to: Option<u32>) -> Option<u32> {
         let mut at = to;
         for &s in steps.iter().rev() {
-            at = Some(self.exists(s, at, depth + 1)?);
+            at = Some(self.exists(s, at)?);
         }
         at
     }
@@ -511,6 +528,12 @@ pub(crate) fn compile(
         && tseitin.forall_atomic_key_by_role.is_empty()
     {
         return None;
+    }
+    if InverseDeadline::spent() {
+        return Some(Inverse {
+            late: true,
+            ..Inverse::default()
+        });
     }
     let hierarchy = build_signed_role_hierarchy(internal);
     let n = 2 * internal.vocabulary.num_roles();
@@ -632,6 +655,8 @@ pub(crate) fn compile(
         added: Vec::new(),
         by_path: Vec::new(),
         states: HashMap::new(),
+        within: Vec::new(),
+        clock: Clock::until(InverseDeadline::limit()),
         cut: false,
     };
     let mut asserted: HashSet<u32> = HashSet::new();
@@ -647,7 +672,7 @@ pub(crate) fn compile(
             compiler.engine_trigger(t.role, t.guard, t.head);
         }
         if compiler.has_chains(t.role)
-            && let Some(e) = compiler.exists(t.role, t.guard, 0)
+            && let Some(e) = compiler.exists(t.role, t.guard)
         {
             compiler.sub(e, t.head);
         }
@@ -711,7 +736,8 @@ pub(crate) fn compile(
     let states = compiler.states.iter();
     let stands_for: HashMap<u32, (Signed, u32)> = states
         .filter_map(|(&(s, c), &e)| Some((e, (s, c?))))
-        .chain(stands.into_iter().filter(|(m, _)| !asserted.contains(m)))
+        .chain(stands)
+        .filter(|(m, _)| !asserted.contains(m))
         .collect();
     let mut ups: HashMap<u32, Vec<u32>> = HashMap::new();
     for &(e, up) in &compiler.by_path {
@@ -742,6 +768,7 @@ pub(crate) fn compile(
         internal: first..made,
         auxiliary: internal.vocabulary.num_classes()..made as usize,
         cut: compiler.cut,
+        late: compiler.clock.late.get(),
     })
 }
 
@@ -753,28 +780,84 @@ struct Edge {
     source: u32,
 }
 
+/// Lists stored once, with a number each: most contexts share theirs with others.
+struct Lists {
+    ids: HashMap<Rc<[u32]>, u32>,
+    all: Vec<Rc<[u32]>>,
+    bytes: usize,
+}
+
+const EMPTY: u32 = 0;
+
+impl Lists {
+    fn new() -> Self {
+        let empty: Rc<[u32]> = Rc::new([]);
+        Self {
+            ids: HashMap::from([(empty.clone(), EMPTY)]),
+            all: vec![empty],
+            bytes: 0,
+        }
+    }
+
+    fn id(&mut self, list: &[u32]) -> u32 {
+        if let Some(&id) = self.ids.get(list) {
+            return id;
+        }
+        let list: Rc<[u32]> = list.into();
+        let id = size(self.all.len());
+        self.bytes += 80 + size_of_val(&*list);
+        self.all.push(list.clone());
+        self.ids.insert(list, id);
+        id
+    }
+
+    fn get(&self, id: u32) -> &Rc<[u32]> {
+        &self.all[id as usize]
+    }
+}
+
+/// `a` and `b`, sorted and without repetitions.
+fn union(a: &[u32], b: &[u32]) -> Vec<u32> {
+    let mut all = [a, b].concat();
+    all.sort_unstable();
+    all.dedup();
+    all
+}
+
 /// The contexts with a `role`-edge to a context.
 struct Parents {
     role: Signed,
     ids: Vec<u32>,
-    /// What the context says about them, in the order found.
-    gives: Vec<u32>,
-    given: HashSet<u32>,
+    /// What the context says about them, a sorted one of [`Lists`].
+    gives: u32,
 }
 
 const INHERITED: u32 = 1 << 31;
+
+fn size(n: usize) -> u32 {
+    u32::try_from(n).expect("fits in u32")
+}
+
+/// How far `Round::edges` follows edges.
+const MAX_WAITING: usize = 200;
 
 /// What a context says about its `role`-successors beyond what its class says.
 #[derive(Default)]
 struct Pushes {
     role: Signed,
-    /// Sorted.
-    heads: Vec<u32>,
-    /// How much of the log is in `heads`.
-    seen: usize,
-    /// The sizes of what the successors were last found with: `heads`, those of the class, and
-    /// the number of edges.
-    done: Option<(usize, usize, usize)>,
+    /// A sorted one of [`Lists`]. It is there for `delta` without the log from `seen` on.
+    heads: u32,
+    seen: u32,
+    /// What the successors were last found with: `heads`, those of the class, and the number of
+    /// edges.
+    done: Option<[u32; 3]>,
+}
+
+/// Of the classes above one, those with told edges, and those that a rule reads and some context
+/// wants.
+struct Parts {
+    sources: Vec<u32>,
+    members: Box<[u32]>,
 }
 
 /// The context `(base, P)`, or the class `base` itself, for which `P` is empty.
@@ -786,8 +869,8 @@ struct Context {
     /// Wanted subsumers beyond the row of `base` and, for `(base, P)`, beyond the context of
     /// the class `base`; sorted.
     delta: Vec<u32>,
-    /// The members of `delta` as they came, and later ones of the context of the class `base`,
-    /// marked [`INHERITED`]. The rules of the first `fired` have fired.
+    /// What came since the last `settle`: members of `delta`, and ones of the context of the
+    /// class `base`, marked [`INHERITED`]. The rules of the first `fired` have fired.
     log: Vec<u32>,
     fired: usize,
     pushes: Vec<Pushes>,
@@ -813,57 +896,54 @@ pub(crate) struct Found {
     pub(crate) subsumers: Vec<(u32, u32)>,
     pub(crate) empty: Vec<u32>,
     pub(crate) contexts: usize,
-    /// The context bound was hit.
+    /// About how much memory the contexts take.
+    pub(crate) bytes: usize,
+    /// A bound was hit.
     pub(crate) cut: bool,
     /// The deadline passed.
     pub(crate) late: bool,
-    /// What a context can have beyond the row of its base, and what a rule or an edge needs.
-    can: FixedBitSet,
-    matters: FixedBitSet,
 }
 
-impl Found {
-    /// Whether another round can find nothing, given the closure before and after the engine
-    /// took this one: every class has only gained what its context had.
-    pub(crate) fn settled(&self, before: &Subsumers, after: &Subsumers) -> bool {
-        let n = after.unsatisfiable.len();
-        let gain = |x: u32| {
-            row_minus_all(
-                &after.subsumers,
-                x as usize,
-                &[(&before.subsumers, x as usize)],
-            )
-        };
-        let gains: Vec<Vec<u32>> = (0u32..).take(n).map(gain).collect();
-        let empties = (0..n)
-            .filter(|&x| after.unsatisfiable.contains(x) && !before.unsatisfiable.contains(x));
-        let known: HashSet<usize> = self.empty.iter().map(|&x| x as usize).collect();
-        for x in empties {
-            if !known.contains(&x) || self.can.contains(x) {
-                return false;
-            }
+/// How much memory the contexts of a round may take for each one allowed, by the estimate in
+/// [`Found::bytes`]: 4 GB by default. The closure they are built over comes on top.
+const BYTES_PER_CONTEXT: usize = 1_000;
+
+/// Looks at the time only now and then.
+struct Clock {
+    deadline: Option<Instant>,
+    ticks: Cell<u32>,
+    late: Cell<bool>,
+}
+
+impl Clock {
+    fn until(deadline: Option<Instant>) -> Self {
+        Self {
+            deadline,
+            ticks: Cell::new(0),
+            late: Cell::new(false),
         }
-        for (x, gained) in (0u32..).zip(&gains) {
-            let at = self.subsumers.partition_point(|p| p.0 < x);
-            let found = self.subsumers[at..].iter().take_while(|p| p.0 == x);
-            let new = |d: &&u32| self.matters.contains(**d as usize);
-            for d in gained.iter().filter(new) {
-                // Contexts that have `x` would have to learn of `d`.
-                if self.can.contains(x as usize)
-                    || !found.clone().any(|&(_, h)| {
-                        after.subsumers.contains(h as usize, *d)
-                            && gains[h as usize].binary_search(d).is_err()
-                    })
-                {
-                    return false;
-                }
-            }
+    }
+
+    /// Whether the deadline has passed. For small steps.
+    fn tick(&self) -> bool {
+        self.ticks.set(self.ticks.get().wrapping_add(1));
+        if self.ticks.get().is_multiple_of(64) {
+            return self.late();
         }
-        true
+        self.late.get()
+    }
+
+    /// For big ones.
+    fn late(&self) -> bool {
+        if self.deadline.is_some_and(|d| Instant::now() >= d) {
+            self.late.set(true);
+        }
+        self.late.get()
     }
 }
 
 struct Round<'a> {
+    clock: Clock,
     engine: &'a WorklistEngine,
     inverse: &'a Inverse,
     /// Triggers by guard, `(σ, H)`; and those with guard `⊤`.
@@ -871,6 +951,10 @@ struct Round<'a> {
     unguarded: Vec<(Signed, u32)>,
     /// Told edges by class.
     told: Vec<Vec<(Signed, u32)>>,
+    /// Where the triggers with a guard begin in `inverse.added`.
+    added_at: Vec<u32>,
+    /// See `parts`.
+    parts_of: HashMap<u32, Rc<Parts>>,
     /// Roles `σ` for which some edge role `R` has `R⁻ ⊑ σ`, and `R ⊑ σ`.
     pushes: FixedBitSet,
     returns: FixedBitSet,
@@ -880,6 +964,8 @@ struct Round<'a> {
     useful: HashMap<u32, HashMap<u32, bool>>,
     useful_somewhere: HashMap<u32, bool>,
     edges_of: HashMap<u32, Rc<[Edge]>>,
+    /// Classes whose `edges` are being worked out.
+    edges_todo: Vec<u32>,
     heads_of: HashMap<(u32, Signed), Rc<[u32]>>,
     returned_of: HashMap<(u32, Signed), Rc<[u32]>>,
     markers_of: HashMap<(Signed, u32), Rc<[u32]>>,
@@ -888,21 +974,36 @@ struct Round<'a> {
     contexts: Vec<Context>,
     /// The contexts of classes.
     class_of: Vec<Option<u32>>,
-    by_key: HashMap<(u32, Box<[u32]>), u32>,
+    lists: Lists,
+    /// By base and one of `lists`.
+    by_key: HashMap<(u32, u32), u32>,
     todo: Vec<u32>,
     /// Whether contexts push. Before, the classes get what the added triggers say of them.
     pushing: bool,
     reported: HashSet<(u32, u32)>,
     found: Found,
     max_contexts: usize,
+    max_bytes: usize,
 }
 
 impl<'a> Round<'a> {
-    fn new(engine: &'a WorklistEngine, inverse: &'a Inverse, max_contexts: usize) -> Self {
+    fn new(
+        engine: &'a WorklistEngine,
+        inverse: &'a Inverse,
+        max_contexts: usize,
+        clock: Clock,
+    ) -> Self {
         let n = engine.num_total_classes;
         let mut told: Vec<Vec<(Signed, u32)>> = vec![Vec::new(); n];
         for f in &engine.rules.existential_facts {
             told[f.sub.index() as usize].push((2 * f.role.index(), f.target.index()));
+        }
+        let mut added_at = vec![0; n + 1];
+        for &(g, _, _) in &inverse.added {
+            added_at[g as usize + 1] += 1;
+        }
+        for i in 0..n {
+            added_at[i + 1] += added_at[i];
         }
         let roles = inverse.supers.len();
         let mut pushes = FixedBitSet::with_capacity(roles);
@@ -935,11 +1036,14 @@ impl<'a> Round<'a> {
             }
         }
         Self {
+            clock,
             engine,
             inverse,
             by_guard,
             unguarded,
             told,
+            added_at,
+            parts_of: HashMap::new(),
             pushes,
             returns,
             wanted: Wanted::default(),
@@ -947,18 +1051,21 @@ impl<'a> Round<'a> {
             useful: HashMap::new(),
             useful_somewhere: HashMap::new(),
             edges_of: HashMap::new(),
+            edges_todo: Vec::new(),
             heads_of: HashMap::new(),
             returned_of: HashMap::new(),
             markers_of: HashMap::new(),
             pushers: HashMap::new(),
             contexts: Vec::new(),
             class_of: vec![None; n],
+            lists: Lists::new(),
             by_key: HashMap::new(),
             todo: Vec::new(),
             pushing: false,
             reported: HashSet::new(),
             found: Found::default(),
             max_contexts,
+            max_bytes: max_contexts.saturating_mul(BYTES_PER_CONTEXT).max(1 << 20),
         }
     }
 
@@ -1020,6 +1127,26 @@ impl<'a> Round<'a> {
         u
     }
 
+    /// The classes above `h` that can matter to a context.
+    fn parts(&mut self, h: u32) -> Rc<Parts> {
+        if let Some(p) = self.parts_of.get(&h) {
+            return p.clone();
+        }
+        let mut row = self.row(h);
+        let sources = row.iter().copied();
+        let sources = sources.filter(|&g| !self.told[g as usize].is_empty());
+        let sources = sources.collect();
+        row.retain(|&g| {
+            self.read(g) && (self.wanted.anywhere(g) || self.wanted_by_class.anywhere(g))
+        });
+        let parts = Rc::new(Parts {
+            sources,
+            members: row.into(),
+        });
+        self.parts_of.insert(h, parts.clone());
+        parts
+    }
+
     fn finish_heads(&mut self, mut out: Vec<u32>) -> Rc<[u32]> {
         out.sort_unstable();
         out.dedup();
@@ -1054,9 +1181,9 @@ impl<'a> Round<'a> {
         }
         let mut out: Vec<u32> = Vec::new();
         for g in self.row(x) {
-            let of_g = &self.inverse.added;
-            let at = of_g.partition_point(|t| t.0 < g);
-            for &(_, s, h) in of_g[at..].iter().take_while(|t| t.0 == g) {
+            let at = |i: usize| self.added_at[i] as usize;
+            let of_g = at(g as usize)..at(g as usize + 1);
+            for &(_, s, h) in &self.inverse.added[of_g] {
                 if self.is_sub(r, s) {
                     out.push(h);
                 }
@@ -1098,6 +1225,7 @@ impl<'a> Round<'a> {
         if let Some(e) = self.edges_of.get(&x) {
             return e.clone();
         }
+        self.edges_todo.push(x);
         let mut all: Vec<Edge> = Vec::new();
         for source in self.row(x) {
             for &(role, target) in &self.told[source as usize] {
@@ -1113,12 +1241,7 @@ impl<'a> Round<'a> {
         let markers = &inverse.markers;
         all.sort_by_key(|e| (e.source != x, markers.contains(&e.source)));
         let mut kept: Vec<Edge> = Vec::new();
-        let mut marked: HashSet<u32> = HashSet::new();
         for e in all {
-            // The class is below the marker because of another edge.
-            if marked.contains(&e.source) && markers.contains(&e.source) {
-                continue;
-            }
             // Another edge reaches a subclass over a sub-role.
             if kept
                 .iter()
@@ -1127,14 +1250,43 @@ impl<'a> Round<'a> {
                 continue;
             }
             kept.retain(|f| !(self.is_sub(e.role, f.role) && self.below(e.target, f.target)));
-            marked.extend(self.markers_of(e.role, e.target).iter());
             kept.push(e);
+        }
+        // `x r t r u` puts `x` under the marker of `u`, whose own edge it does not need if `t`
+        // has that one or another instead. This is known once `t` is done: if `t` waits for
+        // `x`, each could rely on the other.
+        let own = |e: &Edge| e.source == x || !markers.contains(&e.source);
+        if !kept.iter().all(own) {
+            let mut marked: HashSet<u32> = HashSet::new();
+            for i in 0..kept.len() {
+                let e = kept[i];
+                let of_e = self.markers_of(e.role, e.target);
+                if (own(&e) || !marked.contains(&e.source))
+                    && of_e
+                        .iter()
+                        .any(|m| kept.iter().any(|f| !own(f) && f.source == *m))
+                    && self.has_edges_worked_out(e.target)
+                {
+                    marked.extend(of_e.iter().filter(|&&m| m != e.source));
+                }
+            }
+            kept.retain(|e| own(e) || !marked.contains(&e.source));
         }
         kept.sort_unstable_by_key(|e| (e.role, e.target));
         kept.dedup_by_key(|e| (e.role, e.target));
         let kept: Rc<[Edge]> = kept.into();
         self.edges_of.insert(x, kept.clone());
+        self.edges_todo.pop();
         kept
+    }
+
+    fn has_edges_worked_out(&mut self, x: u32) -> bool {
+        let known = self.edges_of.contains_key(&x);
+        if !known && self.edges_todo.len() < MAX_WAITING && !self.edges_todo.contains(&x) {
+            self.edges(x);
+            return true;
+        }
+        known
     }
 
     /// The markers an `r`-edge into `t` puts its source under.
@@ -1205,6 +1357,7 @@ impl<'a> Round<'a> {
             return None;
         }
         let id = u32::try_from(self.contexts.len()).ok()?;
+        self.found.bytes += size_of::<Context>();
         self.contexts.push(Context {
             base,
             class,
@@ -1214,18 +1367,19 @@ impl<'a> Round<'a> {
     }
 
     /// The context `(base, pushed)`, or `None` at the bound.
-    fn context(&mut self, base: u32, pushed: Vec<u32>) -> Option<u32> {
-        let raw = (base, pushed.into_boxed_slice());
+    fn context(&mut self, base: u32, pushed: &[u32]) -> Option<u32> {
+        let raw = (base, self.lists.id(pushed));
         if let Some(&c) = self.by_key.get(&raw) {
             return Some(c);
         }
-        let key = (base, self.reduced(&raw.1));
+        let pushed = self.reduced(pushed);
+        let key = (base, self.lists.id(&pushed));
         if let Some(&c) = self.by_key.get(&key) {
             self.by_key.insert(raw, c);
             return Some(c);
         }
         let c = self.new_context(base, false)?;
-        let pushed = key.1.clone();
+        self.found.bytes += 64;
         self.by_key.insert(raw, c);
         self.by_key.insert(key, c);
         if let Some(class) = self.class_of[base as usize] {
@@ -1254,49 +1408,71 @@ impl<'a> Round<'a> {
         if class {
             self.report(base, h);
         }
-        for g in self.row(h) {
-            if self.below(base, g) {
+        let parts = self.parts(h);
+        // The edges first: that `c` is below a marker now is no sign of an edge from before.
+        for &g in &parts.sources {
+            if self.below(base, g)
+                || self.contexts[c as usize].sources.contains(&g)
+                || self.heir_of(c).is_some_and(|k| k.sources.contains(&g))
+            {
                 continue;
             }
-            if !(self.told[g as usize].is_empty()
-                || self.contexts[c as usize].sources.contains(&g)
-                || self.heir_of(c).is_some_and(|k| k.sources.contains(&g)))
-            {
-                self.contexts[c as usize].sources.push(g);
-                for i in 0..self.told[g as usize].len() {
-                    let (role, target) = self.told[g as usize][i];
-                    // `c` is below `∃R.C` already.
-                    let marker = self.inverse.marker_of.get(&(role, target));
-                    if by_edge && self.is_successor(h, role, target)
-                        || marker.is_some_and(|&m| self.holds(c, m))
-                    {
-                        continue;
-                    }
-                    let ctx = &mut self.contexts[c as usize];
-                    ctx.expand = true;
-                    ctx.edges.push(Edge {
-                        role,
-                        target,
-                        source: g,
-                    });
-                    self.queue(c);
+            self.contexts[c as usize].sources.push(g);
+            for i in 0..self.told[g as usize].len() {
+                let (role, target) = self.told[g as usize][i];
+                // `c` is below `∃R.C` already.
+                let marker = self.inverse.marker_of.get(&(role, target));
+                if by_edge && self.is_successor(h, role, target)
+                    || marker.is_some_and(|&m| self.holds(c, m))
+                {
+                    continue;
                 }
+                let ctx = &mut self.contexts[c as usize];
+                ctx.expand = true;
+                ctx.edges.push(Edge {
+                    role,
+                    target,
+                    source: g,
+                });
+                self.found.bytes += 32;
+                self.queue(c);
             }
+        }
+        let mut new: Vec<u32> = Vec::new();
+        for &g in &*parts.members {
             let wanted = if class {
                 &self.wanted_by_class
             } else {
                 &self.wanted
             };
-            if !self.read(g) || !wanted.at(base, g) || self.holds(c, g) {
-                continue;
-            }
-            let ctx = &mut self.contexts[c as usize];
-            if let Err(at) = ctx.delta.binary_search(&g) {
-                ctx.delta.insert(at, g);
-                ctx.log.push(g);
-                self.queue(c);
+            if wanted.at(base, g) && !self.holds(c, g) {
+                new.push(g);
             }
         }
+        if new.is_empty() {
+            return;
+        }
+        // Both are sorted.
+        let ctx = &mut self.contexts[c as usize];
+        ctx.log.extend(&new);
+        self.found.bytes += 4 * new.len();
+        if ctx.delta.is_empty() {
+            ctx.delta = new;
+        } else {
+            let (mut i, mut j) = (ctx.delta.len(), new.len());
+            ctx.delta.resize(i + j, 0);
+            while j > 0 {
+                let at = i + j - 1;
+                if i > 0 && ctx.delta[i - 1] > new[j - 1] {
+                    ctx.delta[at] = ctx.delta[i - 1];
+                    i -= 1;
+                } else {
+                    ctx.delta[at] = new[j - 1];
+                    j -= 1;
+                }
+            }
+        }
+        self.queue(c);
     }
 
     /// Note `x ⊑ h` for the engine, which does without the classes of [`Compiler::exists`].
@@ -1326,8 +1502,12 @@ impl<'a> Round<'a> {
                 continue;
             }
             ctx.empty = true;
-            ctx.fired = ctx.log.len();
             ctx.expand = false;
+            // Nothing more is asked of it.
+            ctx.delta = Vec::new();
+            ctx.log = Vec::new();
+            ctx.fired = 0;
+            ctx.pushes = Vec::new();
             stack.extend(ctx.parents.iter().flat_map(|p| &p.ids));
             stack.extend(&ctx.heirs);
             if ctx.class {
@@ -1336,21 +1516,29 @@ impl<'a> Round<'a> {
         }
     }
 
-    /// Give the parents of `c` what its new member `g` says about them.
-    fn give_back(&mut self, c: u32, g: u32) {
+    /// Give the parents of `c` what its new members `new` say about them.
+    fn give_back(&mut self, c: u32, new: &[u32]) {
         let mut heads: Vec<u32> = Vec::new();
         // The list can grow only by links made in `expand`.
         for i in 0..self.contexts[c as usize].parents.len() {
             heads.clear();
-            self.returned_by(g, self.contexts[c as usize].parents[i].role, &mut heads);
-            for &h in &heads {
-                let to = &mut self.contexts[c as usize].parents[i];
-                if to.given.insert(h) {
-                    to.gives.push(h);
-                    for k in 0..to.ids.len() {
-                        let parent = self.contexts[c as usize].parents[i].ids[k];
-                        self.add(parent, h, true);
-                    }
+            let role = self.contexts[c as usize].parents[i].role;
+            for &g in new {
+                self.returned_by(g, role, &mut heads);
+            }
+            heads.sort_unstable();
+            heads.dedup();
+            let given = self.contexts[c as usize].parents[i].gives;
+            heads.retain(|h| self.lists.get(given).binary_search(h).is_err());
+            if heads.is_empty() {
+                continue;
+            }
+            let given = union(self.lists.get(given), &heads);
+            self.contexts[c as usize].parents[i].gives = self.lists.id(&given);
+            for k in 0..self.contexts[c as usize].parents[i].ids.len() {
+                let parent = self.contexts[c as usize].parents[i].ids[k];
+                for &h in &heads {
+                    self.add(parent, h, true);
                 }
             }
         }
@@ -1360,6 +1548,7 @@ impl<'a> Round<'a> {
     fn step(&mut self, c: u32) {
         self.contexts[c as usize].queued = false;
         let engine = self.engine;
+        let mut to_parents: Vec<u32> = Vec::new();
         while let Some(&entry) = self.contexts[c as usize]
             .log
             .get(self.contexts[c as usize].fired)
@@ -1393,7 +1582,7 @@ impl<'a> Round<'a> {
             }
             // The parents get it from the class itself too.
             if up && !inherited {
-                self.give_back(c, g);
+                to_parents.push(g);
             }
             if down && self.pushing {
                 self.contexts[c as usize].expand = true;
@@ -1401,8 +1590,12 @@ impl<'a> Round<'a> {
             for k in 0..self.contexts[c as usize].heirs.len() {
                 let heir = self.contexts[c as usize].heirs[k];
                 self.contexts[heir as usize].log.push(g | INHERITED);
+                self.found.bytes += 8;
                 self.queue(heir);
             }
+        }
+        if !to_parents.is_empty() {
+            self.give_back(c, &to_parents);
         }
         if std::mem::take(&mut self.contexts[c as usize].expand) {
             for k in 0..self.contexts[c as usize].heirs.len() {
@@ -1411,6 +1604,28 @@ impl<'a> Round<'a> {
                 self.queue(heir);
             }
             self.expand(c);
+        }
+        self.settle(c);
+    }
+
+    /// Note what the log says about successors, and drop it.
+    fn settle(&mut self, c: u32) {
+        let ctx = &self.contexts[c as usize];
+        if ctx.empty || ctx.log.is_empty() || ctx.fired < ctx.log.len() {
+            return;
+        }
+        for at in 0..ctx.pushes.len() {
+            let role = self.contexts[c as usize].pushes[at].role;
+            self.find_pushes(c, role);
+        }
+        let ctx = &mut self.contexts[c as usize];
+        for p in &mut ctx.pushes {
+            p.seen = 0;
+        }
+        ctx.log = Vec::new();
+        ctx.fired = 0;
+        if ctx.delta.capacity() > ctx.delta.len() + ctx.delta.len() / 8 {
+            ctx.delta.shrink_to_fit();
         }
     }
 
@@ -1458,27 +1673,21 @@ impl<'a> Round<'a> {
             let role = same[0].role;
             let at = self.find_pushes(c, role);
             let of_class = heir_of.map(|k| (k, self.find_pushes(k, role)));
-            let list = |(c, at): (u32, usize)| &self.contexts[c as usize].pushes[at].heads;
-            let (ours, theirs) = (list((c, at)), of_class.map(list));
-            let sizes = (ours.len(), theirs.map_or(0, Vec::len), same.len());
-            if self.contexts[c as usize].pushes[at].done == Some(sizes) {
+            let list = |(c, at): (u32, usize)| self.contexts[c as usize].pushes[at].heads;
+            let (ours, theirs) = (list((c, at)), of_class.map_or(EMPTY, list));
+            let with = [ours, theirs, size(same.len())];
+            if self.contexts[c as usize].pushes[at].done == Some(with) {
                 continue;
             }
-            let mut more: Vec<u32> = ours
-                .iter()
-                .chain(theirs.into_iter().flatten())
-                .copied()
-                .collect();
-            self.contexts[c as usize].pushes[at].done = Some(sizes);
-            more.extend(self.heads(base, role).iter());
-            more.sort_unstable();
-            more.dedup();
+            self.contexts[c as usize].pushes[at].done = Some(with);
+            let more = union(self.lists.get(ours), self.lists.get(theirs));
+            let more = union(&more, &self.heads(base, role));
             for e in same {
                 let pushed = self.useful_at(e.target, &more);
                 if pushed.is_empty() {
                     continue;
                 }
-                if let Some(child) = self.context(e.target, pushed) {
+                if let Some(child) = self.context(e.target, &pushed) {
                     self.link(c, role, child);
                 }
                 if self.contexts[c as usize].empty {
@@ -1490,41 +1699,51 @@ impl<'a> Round<'a> {
 
     /// Bring the entry of `c` for `role` up to date. Returns its place.
     fn find_pushes(&mut self, c: u32, role: Signed) -> usize {
-        let ctx = &mut self.contexts[c as usize];
-        let at = if let Some(at) = ctx.pushes.iter().position(|p| p.role == role) {
-            at
+        let ctx = &self.contexts[c as usize];
+        let old = ctx.pushes.iter().position(|p| p.role == role);
+        let from = old.map_or(0, |at| ctx.pushes[at].seen as usize);
+        let end = ctx.log.len();
+        if let Some(at) = old
+            && from == end
+        {
+            return at;
+        }
+        let pushers = self.pushers(role);
+        let ctx = &self.contexts[c as usize];
+        let mut more = Vec::new();
+        if old.is_none() {
+            for &g in ctx.delta.iter().filter(|&&g| pushers.contains(g as usize)) {
+                self.pushed_by(g, role, &mut more);
+            }
         } else {
-            ctx.pushes.push(Pushes {
+            // What is inherited is in the list of the class.
+            for &g in &ctx.log[from..] {
+                if g & INHERITED == 0 && pushers.contains(g as usize) {
+                    self.pushed_by(g, role, &mut more);
+                }
+            }
+        }
+        let at = old.unwrap_or_else(|| {
+            self.found.bytes += size_of::<Pushes>() + 16;
+            let pushes = &mut self.contexts[c as usize].pushes;
+            pushes.push(Pushes {
                 role,
                 ..Pushes::default()
             });
-            ctx.pushes.len() - 1
-        };
-        let from = ctx.pushes[at].seen;
-        if from == ctx.log.len() {
-            return at;
-        }
-        ctx.pushes[at].seen = ctx.log.len();
-        let pushers = self.pushers(role);
-        let mut more = Vec::new();
-        // What is inherited is in the list of the class.
-        for &g in &self.contexts[c as usize].log[from..] {
-            if g & INHERITED == 0 && pushers.contains(g as usize) {
-                self.pushed_by(g, role, &mut more);
-            }
-        }
+            pushes.len() - 1
+        });
+        self.contexts[c as usize].pushes[at].seen = size(end);
         if !more.is_empty() {
             let more = self.finish_heads(more);
-            let heads = &mut self.contexts[c as usize].pushes[at].heads;
-            heads.extend(more.iter());
-            heads.sort_unstable();
-            heads.dedup();
+            let old = self.contexts[c as usize].pushes[at].heads;
+            let all = union(self.lists.get(old), &more);
+            self.contexts[c as usize].pushes[at].heads = self.lists.id(&all);
         }
         at
     }
 
     /// Without the classes that others in the list are below. Only makes keys agree more often.
-    fn reduced(&self, pushed: &[u32]) -> Box<[u32]> {
+    fn reduced(&self, pushed: &[u32]) -> Vec<u32> {
         if pushed.len() > 64 {
             return pushed.into();
         }
@@ -1541,6 +1760,7 @@ impl<'a> Round<'a> {
             return;
         }
         self.contexts[c as usize].children.push((r, child));
+        self.found.bytes += 32;
         if self.contexts[child as usize].empty {
             self.set_empty(c);
             return;
@@ -1553,38 +1773,41 @@ impl<'a> Round<'a> {
             for &g in &ctx.delta {
                 self.returned_by(g, r, &mut gives);
             }
-            gives.sort_unstable();
-            gives.dedup();
+            let gives = self.lists.id(&union(&gives, &[]));
+            self.found.bytes += size_of::<Parents>() + 32;
             let ctx = &mut self.contexts[child as usize];
             ctx.parents.push(Parents {
                 role: r,
                 ids: Vec::new(),
-                given: gives.iter().copied().collect(),
                 gives,
             });
             ctx.parents.len() - 1
         };
         self.contexts[child as usize].parents[at].ids.push(c);
-        for k in 0..self.contexts[child as usize].parents[at].gives.len() {
-            let h = self.contexts[child as usize].parents[at].gives[k];
+        let gives = self
+            .lists
+            .get(self.contexts[child as usize].parents[at].gives);
+        for &h in gives.clone().iter() {
             self.add(c, h, true);
         }
     }
 
-    /// Work off the queue. False if the deadline passed.
-    fn drain(&mut self, deadline: Option<Instant>) -> bool {
-        let mut ticks = 0u32;
+    /// Work off the queue. False if a limit was reached.
+    fn drain(&mut self) -> bool {
         while let Some(c) = self.todo.pop() {
             self.step(c);
-            ticks += 1;
-            if ticks.is_multiple_of(256) && deadline.is_some_and(|d| Instant::now() >= d) {
+            if self.clock.tick() {
+                return false;
+            }
+            if self.found.bytes + self.lists.bytes > self.max_bytes {
+                self.found.cut = true;
                 return false;
             }
         }
         true
     }
 
-    fn run(&mut self, deadline: Option<Instant>) -> bool {
+    fn run(&mut self) -> bool {
         for x in 0..u32::try_from(self.engine.num_total_classes).expect("fits") {
             if !self.is_empty(x)
                 && !self.edges(x).is_empty()
@@ -1595,7 +1818,7 @@ impl<'a> Round<'a> {
                 self.queue(c);
             }
         }
-        if !self.drain(deadline) {
+        if !self.drain() {
             return false;
         }
         self.pushing = true;
@@ -1603,7 +1826,7 @@ impl<'a> Round<'a> {
             if !self.contexts[c as usize].empty {
                 self.contexts[c as usize].expand = true;
                 self.queue(c);
-                if !self.drain(deadline) || deadline.is_some_and(|d| Instant::now() >= d) {
+                if !self.drain() {
                     return false;
                 }
             }
@@ -1619,9 +1842,19 @@ pub(crate) fn round(
     max_contexts: usize,
     deadline: Option<Instant>,
 ) -> Found {
-    let mut r = Round::new(engine, inverse, max_contexts);
-    r.found.late = r.find_wanted(deadline).is_none() || !r.run(deadline);
+    let clock = Clock::until(deadline);
+    if clock.late() || inverse.late {
+        return Found {
+            late: true,
+            cut: inverse.cut,
+            ..Found::default()
+        };
+    }
+    let mut r = Round::new(engine, inverse, max_contexts, clock);
+    let _ = r.find_wanted().is_some() && r.run();
+    r.found.late = r.clock.late.get();
     r.found.contexts = r.contexts.len();
+    r.found.bytes += r.lists.bytes;
     r.found.cut |= inverse.cut;
     r.found.subsumers.sort_unstable();
     r.found
@@ -1670,7 +1903,7 @@ mod tests {
             let input = rewrite(&source).unwrap_or(source);
             let mut e = engine(&input);
             e.run();
-            assert!(!e.run_inverse(None));
+            e.run_inverse();
             assert!(!e.subsumers.inverse_cut());
             Self(input.vocabulary, e.subsumers)
         }
@@ -2183,6 +2416,146 @@ mod tests {
         assert_eq!(found.empty, [id("Z")]);
     }
 
+    #[test]
+    fn one_context_shared_over_two_roles() {
+        // (T, D) is the r-successor of A and the q-successor of X.
+        let c = Closure::of(
+            "InverseObjectProperties(:r :s) InverseObjectProperties(:q :p)\n\
+             SubClassOf(:A ObjectSomeValuesFrom(:r :T)) SubClassOf(:X ObjectSomeValuesFrom(:q :T))\n\
+             SubClassOf(ObjectSomeValuesFrom(:s :A) :D) SubClassOf(ObjectSomeValuesFrom(:p :X) :D)\n\
+             SubClassOf(ObjectIntersectionOf(:T :D) :E)\n\
+             SubClassOf(ObjectSomeValuesFrom(:r :E) :F) SubClassOf(ObjectSomeValuesFrom(:q :E) :K)",
+        );
+        assert!(c.has("A", "F") && c.has("X", "K"));
+        assert!(!c.has("A", "K") && !c.has("X", "F") && !c.has("T", "E"));
+    }
+
+    #[test]
+    fn a_marker_is_for_its_own_direction() {
+        // `∃r.C` has a name. `∃s.C ⊑ D` is about the inverse.
+        let c = Closure::of(&format!(
+            "{INV}TransitiveObjectProperty(:r) SubClassOf(:A ObjectSomeValuesFrom(:r :C))\n\
+             SubClassOf(ObjectIntersectionOf(:G ObjectSomeValuesFrom(:r :C)) :H)\n\
+             SubClassOf(ObjectSomeValuesFrom(:s :C) :D)\n\
+             SubClassOf(:Y ObjectSomeValuesFrom(:r :Z)) SubClassOf(ObjectSomeValuesFrom(:s :Y) :C)\n\
+             SubClassOf(:V ObjectSomeValuesFrom(:s :C))"
+        ));
+        assert!(!c.has("A", "D") && !c.has("Y", "D"));
+        assert!(c.has("V", "D"));
+    }
+
+    #[test]
+    fn a_universal_over_an_inverse_is_not_about_the_role() {
+        // A's r-successors need not be in D, only those it is an r-successor of.
+        let body = |all: &str| {
+            format!(
+                "SubClassOf(:A ObjectAllValuesFrom({all} :D))\n\
+                 SubClassOf(:A ObjectSomeValuesFrom(:r :T))\n\
+                 SubClassOf(ObjectIntersectionOf(:T :D) :E)\n\
+                 SubClassOf(ObjectSomeValuesFrom(:r :E) :F)"
+            )
+        };
+        assert!(!Closure::of(&body("ObjectInverseOf(:r)")).has("A", "F"));
+        assert!(Closure::of(&body(":r")).has("A", "F"));
+    }
+
+    #[test]
+    fn an_empty_context_says_nothing_about_its_class() {
+        // T has a context of its own because of its edge.
+        let c = Closure::of(&format!(
+            "{INV}SubClassOf(:A ObjectSomeValuesFrom(:r :T))\n\
+             SubClassOf(ObjectSomeValuesFrom(:s :A) :D) DisjointClasses(:T :D)\n\
+             SubClassOf(:T ObjectSomeValuesFrom(:q :U))"
+        ));
+        assert!(c.empty("A") && !c.empty("T") && !c.empty("U"));
+    }
+
+    #[test]
+    fn a_chain_ends_in_all_that_a_transitive_role_leads_to() {
+        // An r-edge followed by a q-edge (`p` is reflexive) and one more q-edge back.
+        let body = "ReflexiveObjectProperty(:p)\n\
+             TransitiveObjectProperty(:q) SymmetricObjectProperty(:q)\n\
+             SubObjectPropertyOf(ObjectPropertyChain(:r :p) :q)\n\
+             SubClassOf(:A ObjectSomeValuesFrom(:r :T)) SubClassOf(:A :B)\n\
+             SubClassOf(ObjectSomeValuesFrom(:q ObjectSomeValuesFrom(:r :D)) :F)\n\
+             ObjectPropertyRange(:q :D)";
+        assert!(in_one_round(body, "A", "F"));
+        assert!(!Closure::of(body).has("T", "F"));
+    }
+
+    #[test]
+    fn a_marker_can_be_given_without_its_edge() {
+        // A r-⁻ y ∈ T: y is in D by the transitive r, so A is in `∃r.U` by the universal. Only
+        // this gives A an r-successor.
+        let body = format!(
+            "{INV}TransitiveObjectProperty(:r) SubClassOf(:A ObjectSomeValuesFrom(:s :T))\n\
+             SubClassOf(ObjectSomeValuesFrom(:r ObjectSomeValuesFrom(:s :T)) :D)\n\
+             SubClassOf(:D ObjectAllValuesFrom(:r ObjectSomeValuesFrom(:r :U)))"
+        );
+        assert!(Closure::of(&body).has("A", "D"));
+    }
+
+    #[test]
+    fn an_edge_is_not_left_out_for_one_that_leads_back() {
+        // A r A and A r (B ⊓ T): the first one alone would make A r⁺ T only if the second is
+        // there. T is in D because of its parent.
+        let body = format!(
+            "{INV}TransitiveObjectProperty(:r) SubClassOf(:A ObjectSomeValuesFrom(:r :A))\n\
+             SubClassOf(:A :B) SubClassOf(:B ObjectSomeValuesFrom(:r :T))\n\
+             EquivalentClasses(:M ObjectSomeValuesFrom(:r :T)) SubClassOf(:A :M)\n\
+             SubClassOf(ObjectSomeValuesFrom(:s :A) :D) SubClassOf(ObjectIntersectionOf(:T :D) :E)\n\
+             SubClassOf(ObjectSomeValuesFrom(:r :E) :F)"
+        );
+        assert!(in_one_round(&body, "A", "F"));
+    }
+
+    /// Whether one round finds `sub ⊑ sup`.
+    fn in_one_round(body: &str, sub: &str, sup: &str) -> bool {
+        let input = ontology(body);
+        let mut e = engine(&input);
+        e.run();
+        let inverse = e.rules.inverse.clone().expect("has an inverse");
+        let id = |c: &str| {
+            let c = format!("http://rustdl.test/{c}");
+            input.vocabulary.class_id(&c).expect("declared").index()
+        };
+        let found = round(&e, &inverse, 100, None);
+        found.subsumers.contains(&(id(sub), id(sup)))
+    }
+
+    #[test]
+    fn a_context_pushes_again_what_its_class_learns_later() {
+        // T gains B late, from below its w-edge. Only then does (T, D), the r-successor of A,
+        // tell its own u-successor C2 as well as C1.
+        let c = Closure::of(
+            "InverseObjectProperties(:r :s) InverseObjectProperties(:q :p)\n\
+             InverseObjectProperties(:u :v)\n\
+             SubClassOf(:A ObjectSomeValuesFrom(:r :T)) SubClassOf(ObjectSomeValuesFrom(:s :A) :D)\n\
+             SubClassOf(:T ObjectSomeValuesFrom(:w :U)) SubClassOf(:U ObjectSomeValuesFrom(:q :W))\n\
+             SubClassOf(ObjectSomeValuesFrom(:p :U) :K1)\n\
+             SubClassOf(ObjectIntersectionOf(:W :K1) :K3)\n\
+             SubClassOf(ObjectSomeValuesFrom(:q :K3) :K2)\n\
+             SubClassOf(ObjectSomeValuesFrom(:w :K2) :B)\n\
+             SubClassOf(:T ObjectSomeValuesFrom(:u :V)) SubClassOf(ObjectSomeValuesFrom(:v :D) :C1)\n\
+             SubClassOf(ObjectSomeValuesFrom(:v :B) :C2)\n\
+             SubClassOf(ObjectIntersectionOf(:V :C1 :C2) :E)\n\
+             SubClassOf(ObjectSomeValuesFrom(:u :E) :G)\n\
+             SubClassOf(ObjectSomeValuesFrom(:r :G) :F)",
+        );
+        assert!(c.has("A", "F") && !c.has("T", "G"));
+    }
+
+    #[test]
+    fn a_conjunction_only_a_class_wants() {
+        // The successor has to be in D for the unnamed `∃r.D`, and only A is in N.
+        let body = format!(
+            "{INV}SubClassOf(:A ObjectSomeValuesFrom(:r :T)) SubClassOf(:A :N)\n\
+             SubClassOf(ObjectSomeValuesFrom(:s :A) :D)\n\
+             SubClassOf(ObjectIntersectionOf(:N ObjectSomeValuesFrom(:r :D)) :H)"
+        );
+        assert!(in_one_round(&body, "A", "H"));
+    }
+
     /// As above, with either of the two learned late, over a longer way.
     #[test]
     fn a_context_and_its_class_in_either_order() {
@@ -2242,6 +2615,60 @@ mod tests {
             assert!(found.subsumers.contains(&(id("A"), id("L"))), "{g} {d}");
             assert!(!found.subsumers.contains(&(id("T"), id("E"))), "{g} {d}");
         }
+    }
+
+    #[test]
+    fn a_count_that_grows_starts_another_round() {
+        // C ⊑ F is found by contexts, U ⊑ G from it by the engine only.
+        let c = Closure::of(&format!(
+            "{INV}SubClassOf(:C ObjectSomeValuesFrom(:r :T))\n\
+             SubClassOf(ObjectSomeValuesFrom(:s :C) :D)\n\
+             SubClassOf(ObjectIntersectionOf(:T :D) :E)\n\
+             SubClassOf(ObjectSomeValuesFrom(:r :E) :F)\n\
+             SubClassOf(:U ObjectMinCardinality(2 :q :C))\n\
+             SubClassOf(ObjectMinCardinality(2 :q :F) :G)\n\
+             SubClassOf(:A ObjectSomeValuesFrom(:r :U))\n\
+             SubClassOf(ObjectSomeValuesFrom(:s :A) :B)\n\
+             SubClassOf(ObjectIntersectionOf(:B :G) :V)\n\
+             SubClassOf(ObjectSomeValuesFrom(:r :V) :K)"
+        ));
+        assert!(c.has("C", "F") && c.has("U", "G") && c.has("A", "K"));
+        assert!(!c.has("U", "V"));
+    }
+
+    #[test]
+    fn two_edges_into_each_other_are_both_kept() {
+        // Each edge would do for the other's marker, but not both can be left out.
+        let c = Closure::of(
+            "InverseObjectProperties(:r :s) SymmetricObjectProperty(:r)\n\
+             SubClassOf(:A ObjectAllValuesFrom(:r ObjectSomeValuesFrom(:r :C)))\n\
+             SubClassOf(:C :D) SubClassOf(:B :E) SubClassOf(ObjectSomeValuesFrom(:s :E) :C)\n\
+             EquivalentClasses(:A ObjectIntersectionOf(:F ObjectSomeValuesFrom(:r :A)))\n\
+             EquivalentClasses(:B ObjectIntersectionOf(:D ObjectSomeValuesFrom(:r :D)))",
+        );
+        assert!(c.has("A", "C") && c.has("A", "B") && !c.has("D", "C"));
+    }
+
+    #[test]
+    fn a_class_answers_for_an_edge_only_its_contexts_have() {
+        // As in `a_context_pushes_again_what_its_class_learns_later`, but T has no u-edge itself: (T, D) has. What T pushes over it must still
+        // include the B that T gains late.
+        let c = Closure::of(&format!(
+            "InverseObjectProperties(:q :p) InverseObjectProperties(:u :v)\n\
+             {INV}SubClassOf(:A ObjectSomeValuesFrom(:r :T))\n\
+             SubClassOf(ObjectSomeValuesFrom(:s :A) :D)\n\
+             SubClassOf(:T ObjectSomeValuesFrom(:w :U)) SubClassOf(:U ObjectSomeValuesFrom(:q :W))\n\
+             SubClassOf(ObjectSomeValuesFrom(:p :U) :K1)\n\
+             SubClassOf(ObjectIntersectionOf(:W :K1) :K3)\n\
+             SubClassOf(ObjectSomeValuesFrom(:q :K3) :K2)\n\
+             SubClassOf(ObjectSomeValuesFrom(:w :K2) :B)\n\
+             SubClassOf(:D ObjectSomeValuesFrom(:u :V)) SubClassOf(ObjectSomeValuesFrom(:v :D) :C1)\n\
+             SubClassOf(ObjectSomeValuesFrom(:v :B) :C2)\n\
+             SubClassOf(ObjectIntersectionOf(:V :C1 :C2) :E)\n\
+             SubClassOf(ObjectSomeValuesFrom(:u :E) :G)\n\
+             SubClassOf(ObjectSomeValuesFrom(:r :G) :F)"
+        ));
+        assert!(c.has("A", "F") && !c.has("T", "G"));
     }
 
     #[test]
@@ -2319,16 +2746,69 @@ mod tests {
             sizes.push(some.subsumers.len());
         }
         assert!(sizes.iter().any(|&n| 0 < n && n < all.subsumers.len()));
-        assert!(e.run_inverse(Some(Instant::now())), "the deadline is over");
-        assert!(e.subsumers.inverse_cut());
+        let over = InverseDeadline::enter(Some(Instant::now()));
+        e.run_inverse();
+        drop(over);
+        assert!(e.subsumers.inverse_late(), "the deadline is over");
+        assert!(!e.subsumers.inverse_cut());
+        // After such a cut, the next ones in the same time do not even prepare for it.
+        let prepared = || {
+            !engine(&input)
+                .rules
+                .inverse
+                .expect("has one")
+                .triggers
+                .is_empty()
+        };
+        let hour = std::time::Duration::from_secs(3600);
+        let outer = InverseDeadline::enter(Some(Instant::now() + hour));
+        assert!(prepared());
+        let over = InverseDeadline::enter(Some(Instant::now()));
+        assert!(!prepared());
+        let mut e = engine(&input);
+        e.run();
+        e.run_inverse();
+        assert!(e.subsumers.inverse_late());
+        drop(over);
+        assert!(!prepared());
+        drop(outer);
+        assert!(prepared());
         // Irregular chains nest without end.
         let input = ontology(&format!(
             "{INV}SubObjectPropertyOf(ObjectPropertyChain(:q :r :q) :r)\n{ROUND_TRIP}"
         ));
         let mut e = engine(&input);
         e.run();
-        e.run_inverse(None);
+        e.run_inverse();
         assert!(e.subsumers.inverse_cut());
+    }
+
+    /// `r∘q∘r ⊑ r` is irregular, but a chain with `r` at both ends is not transitivity.
+    /// (The conversion splits it into two chains of two.)
+    #[test]
+    fn a_chain_of_three_is_not_transitivity() {
+        let body = |chain: &str| {
+            format!(
+                "{INV}{chain}\n\
+                 SubClassOf(:A ObjectSomeValuesFrom(:r :T))\n\
+                 SubClassOf(ObjectSomeValuesFrom(:s :A) :D)\n\
+                 SubClassOf(ObjectIntersectionOf(:T :D) ObjectSomeValuesFrom(:r :U))\n\
+                 SubClassOf(:B ObjectSomeValuesFrom(:r ObjectSomeValuesFrom(:q :T)))\n\
+                 SubClassOf(:T ObjectSomeValuesFrom(:r :V))\n\
+                 SubClassOf(:V :K) SubClassOf(:U :K)\n\
+                 SubClassOf(ObjectSomeValuesFrom(:r :K) :F)"
+            )
+        };
+        let c = Closure::of(&body("TransitiveObjectProperty(:r)"));
+        assert!(c.has("A", "F") && c.has("T", "F"));
+        let input = ontology(&body(
+            "SubObjectPropertyOf(ObjectPropertyChain(:r :q :r) :r)",
+        ));
+        let mut e = engine(&input);
+        e.run();
+        e.run_inverse();
+        let c = Closure(input.vocabulary, e.subsumers);
+        assert!(c.has("B", "F") && !c.has("A", "F"));
     }
 
     #[test]

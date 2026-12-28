@@ -39,6 +39,22 @@ check's own probe stalls: the #344 data-counting verify, or the bounded main-tab
 
 A decision-depth cut in that check is plain `consistency_undetermined`.
 
+## `saturation_inverse_cuts`
+
+With `RUSTDL_SAT_INVERSE=1`, and only then, the output of every command below has this field:
+
+```
+"saturation_inverse_cuts": { "bound": u64, "deadline": u64 }
+```
+
+It counts the saturations of the run in which the reasoning with inverse roles stopped early: at
+one of its bounds (`RUSTDL_SAT_INVERSE_MAX` contexts, what they store, the size or nesting of the
+classes made from role chains) or at a deadline. All that was derived is entailed. An entailment
+that needs an inverse role may be missing, unless another engine found it. `bound` is not part of
+`incomplete`, because more time changes nothing. A deadline cut of the saturation that `classify`
+answers from sets `incomplete`. The same counts are written to stderr as a note, and Python has
+them as `saturation_inverse_cuts()`. Added without a `schema_version` bump.
+
 ## `classify --json`
 
 ```json

@@ -50,6 +50,7 @@ only need the told edges. For a trigger `∃ρ.C ⊑ D` with chains below `ρ`:
 - `∃ρ.C ⊑ E ⊑ D`, `C ⊑ L`, `∃ρ.L ⊑ E`;
 - `ρ∘ρ ⊑ ρ`: `E ⊑ L`; `ρ∘σ₂…σₙ ⊑ ρ`: `∃σ₂…∃σₙ.L ⊑ L`;
 - `σ₁…σₙ₋₁∘ρ ⊑ ρ`: `∃σ₁…∃σₙ₋₁.E ⊑ E`; any other `σ₁…σₙ ⊑ ρ`: `∃σ₁…∃σₙ.L ⊑ E`;
+- the `L` of a transitive `ρ` is needed for such a `σ₁…σₙ` too: more `ρ` can follow its end;
 - for `τ ⊑ ρ` with own chains, the same for `τ`, and `E(τ,C) ⊑ E(ρ,C)`.
 
 The inner `∃σᵢ` are compiled the same way. A reflexive `r ⊑ σ` adds `G ⊑ H`. The engine does not
@@ -67,9 +68,20 @@ subsumers. `(B, P)` also reads what `(B, ∅)` has gained in the same round (it 
    `S(T)`. If `P` is not empty, `c` gets the edge `R` to context `(T, P)`, created on demand.
 3. *Return.* If `(T, P)` has `G` in `Δ`, or is empty: `H` for `∃σ.G ⊑ H`, `R ⊑ σ`, or ⊥, goes to
    `c`, for each `c` with that edge and no other.
-4. *Feed back.* What `(X, ∅)` gained is given to the engine as `X ⊑ H` or `X ⊑ ⊥`; the engine runs
-   on; the contexts are built again from the new rows, until nothing is new, or until each class
-   only gained what its context had already (`settled`).
+4. *Feed back.* What `(X, ∅)` gained is given to the engine as `X ⊑ H` or `X ⊑ ⊥`, and the engine
+   runs on. The contexts are built again from the new rows only if one of its rules that the
+   contexts lack gave something new (`beyond_contexts`).
+
+**Why one round is enough without such a rule.** Let `L(c)` be all that rules 1 to 3 give a
+context. If `X ∈ L(c)`, then `c` has the edges of `X` and pushes all that `X` pushes, so
+`L(X) ⊆ L(c)`: each context below a child of `X` has one below a child of `c` with at least the
+same `P`. So with rows that have grown by parts of `L`, the same rules give the same `L`. Every rule
+of the engine that is not marked is one of these three, or a chain that is compiled into them. So
+all it draws from the results was in `L` already, also for the classes the round does not report
+because nothing wants them. The unit tests run one more round each time and check that it finds
+nothing about a class of the input; so did a run over 11,000 random ontologies. This check found
+three gaps that further rounds used to hide, all closed: the `L` above, a marker given by an
+axiom that was taken for the sign of an edge, and two edges left out in favour of each other.
 
 If a parent learns more it moves to a context with a larger `P`. The old one stays true.
 
@@ -77,7 +89,8 @@ Left out as they cannot change a result: heads that cannot lead to a clash, a ne
 result (`inverse/wanted.rs`, a backward search before each round, separately for what is pushed
 and for what a class gains; it only ever errs towards keeping more); an edge to
 `T` when another reaches a subclass of `T` over a sub-role; the edge of a marker `M = ∃R.C` that the
-class has only because of another edge. Without the backward search Uberon's human view took 342
+class has because of another edge, if the target of that one is known to have the edge of `M` or
+again one instead of it. Without the backward search Uberon's human view took 342
 CPU-s; with it 40.
 
 ## Soundness
@@ -97,9 +110,31 @@ The compiled rules hold for these `E` and `L`: e.g. `x ρ y σ₂ z`, `z ∈ L` 
 ## Termination and bounds
 
 `P` is a subset of the finitely many heads, so there are finitely many contexts, in the worst case
-exponentially many. Bounds: `RUSTDL_SAT_INVERSE_MAX` contexts per round (default 4,000,000), a cap
-on compiled classes, a nesting limit for irregular chains, and the caller's deadline. At a bound,
-what is derived stays, and `Subsumers::inverse_cut()` is true; `--saturation-only` prints a note.
+exponentially many. What is derived before a stop stays, and it is always told:
+
+| bound | default | signal |
+|---|---|---|
+| contexts of a round, `RUSTDL_SAT_INVERSE_MAX` | 4,000,000 | `bound` |
+| memory of a round, by an estimate, 1 kB for each context allowed | 4 GB | `bound` |
+| classes made from chains (full Uberon: 141,440) | 500,000 | `bound` |
+| a role that comes up again inside its own chains (irregular role boxes only) | once | `bound` |
+| the time limit of the caller | none | `deadline` |
+
+`deadline` and `bound` are counted per process (`saturation_inverse_cuts` in every JSON output, a
+note on stderr, a function in Python). For `classify`, a deadline cut also sets `incomplete`.
+
+The time limit is an `InverseDeadline`, a value of the thread, since most saturations are deep
+inside calls that have no limit for them. The contexts of a saturation take at most half of the
+time left, and what the engine then draws from their results half of the rest, so that the tableau
+keeps some. With `--saturation-only` these are nine tenths, and all. After a cut the later saturations of the
+same scope do not try again, since the compiled classes alone make the engine's own run on Uberon
+twice as long. A cut here does not count as a cut
+preparation: the closure under all other rules is complete, and the command goes on with it.
+Not covered: a saturation on another thread, and the time that the engine itself needs with
+`--saturation-only`, which has no limit without the flag either.
+
+A command can saturate more than once (`classify` does so again for the wedge's seeds and in the
+consistency check), and each time the contexts are built again. To share them is left for later.
 
 ## Where it applies
 
@@ -117,8 +152,45 @@ negation or a nested universal.
 
 ## Step 2
 
-A union `c ⊑ D₁ ⊔ …` belongs to a context like any other fact. `Dᵢ` is refuted if the context
-`(B, P ∪ {Dᵢ})` is empty, which is an ordinary context here. The last member left goes into `Δ`.
+Not started. Of the 121 subsumptions that full Uberon still misses, 117 are below
+`UBERON_0010000` (multicellular anatomical structure). It comes from the domain and the range of
+`RO_0002207` (directly develops from), both `CL_0000000 ⊔ UBERON_0010000`: a class with such an edge
+is one of the two, and what the edge or a neighbour says rules out the cell.
+
+*Rule.* A union `c ⊑ D₁ ⊔ … ⊔ Dₙ` belongs to a context like any other fact, from a subsumer, a
+domain, or a push over an edge (a range). `Dᵢ` is out if
+
+1. `Dᵢ` clashes with a member of the context: the engine's forced disjunct (`process_subsumer`),
+   which the contexts do not have yet; or
+2. the context `(B, P ∪ {Dᵢ})` is empty. This is an ordinary context here, with the edges, pushes
+   and returns of any other, so it needs no new kind of object: `B ⊓ ⨅P ⊓ Dᵢ` is what it stands for.
+
+The last one left goes into `Δ`; none left empties the context. Without a single one left, what all
+`(B, P ∪ {Dᵢ})` still open have in common is entailed too (the consequence form, `⨅` of the
+cases), which Uberon probably does not need. Both are sound by the argument above, as a case
+context is a context: `x ∈ c` is in one of the `Dᵢ`, and not in one whose context is empty.
+
+*What must change.*
+
+- The rules must take unions: from the domain, the range and the right side, with named or
+  auxiliary members. Those with a trigger as guard become pushes with a union as their head.
+- `find_wanted` must go through a union: each `Dᵢ` is wanted where one of the others is, or a clash.
+  This is what keeps the case contexts few, and the part most likely to go wrong. Too little is an
+  incompleteness, never a wrong answer.
+- A case context that gets empty must wake the contexts that wait for it, as `parents` do now.
+- A case that depends on its own context (`c` waits for `(B, P ∪ {Dᵢ})`, whose child pushes back)
+  needs no care: emptiness is only ever concluded from finished derivations.
+- The one-round argument must be made again. `L` stays monotone, but the engine's own unions
+  (`beyond_contexts` today) could then be dropped from the list.
+
+*Cost.* The cases are up to `n` more contexts for each context with an open union, and nested unions
+multiply: a case whose own members bring a further union gets cases again. Bounds: only wanted
+unions, rule 1 before rule 2, at most one level of nesting at first, and no cases for a union with a
+member that the context has. How many contexts Uberon would need is not measured. Only 9 of its
+axioms have an `∃` over `RO_0002207`, so few may be enough. A first experiment that only counts the
+contexts with an open, wanted union would tell, before any rule is written. The bounds and signals of step 1 cover the rest.
+
+The 143 empty classes still missing have not been traced to unions one by one.
 
 ## Evidence
 
@@ -132,3 +204,14 @@ consequence in two, H16 in `docs/assurance/oracle-defects.md`), and Uberon again
 | full Uberon: missing of KM's 495 empty classes | 495 | 143 |
 | anything KM does not have | 0 | 0 |
 | random Horn ontologies with the full answer | 2,703 of 5,384 | 4,864 of 5,384 |
+
+| cost of `--saturation-only` with the flag on | before | now |
+|---|---|---|
+| full Uberon | 882 CPU-s, 7.5 GB | 499 CPU-s, 2.8 GB |
+| rounds | 2 | 1 |
+
+The closure on Uberon is the same as before, and one more round, run as a check, finds nothing.
+Uberon has 730,434 contexts and an estimate of 2.2 GB for the round. An input made to blow up (22
+independent choices) stops at the bound with 3.5 GB.
+
+`r∘q∘r ⊑ r` cannot be mistaken for transitivity: the conversion splits longer chains into two.

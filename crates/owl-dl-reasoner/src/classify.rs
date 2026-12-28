@@ -779,6 +779,8 @@ pub struct ClassificationStats {
     /// `RUSTDL_SAT_INVERSE`: a bound stopped the saturation's search through inverse roles.
     /// What it derived is entailed; more might have been. Always false with the flag off.
     pub saturation_inverse_cut: bool,
+    /// The same, for a deadline. Part of `incomplete`.
+    pub saturation_inverse_late: bool,
     /// Whether the gated classify consistency probe was ADMITTED (its layers
     /// actually ran) on this call. Diagnostic, and load-bearing for testing:
     /// admission is what `RUSTDL_CLASSIFY_PROBE_ON_INCOMPLETE` changes, and on a
@@ -1479,6 +1481,7 @@ impl ClassificationStats {
         matches!(self.fragment, FragmentClassification::PureEl)
             && self.timed_out_pairs == 0
             && !self.wedge_refire_cut
+            && !self.saturation_inverse_late
             && !self.wedge_hierarchy_blind
             && self.string_check_incomplete == 0
             && !self.wedge_abox_blind
@@ -2279,8 +2282,31 @@ pub fn classify_saturation_only<A: ForIRI>(
     classify_saturation_only_internal(&internal)
 }
 
+/// [`classify_saturation_only`] with a limit on the time, counted from here. It is for
+/// `RUSTDL_SAT_INVERSE` only, which can take many times as long as the rest; the rest has no
+/// limit, as without a budget.
+///
+/// # Errors
+///
+/// See [`ReasonError`].
+pub fn classify_saturation_only_with_budget<A: ForIRI>(
+    ontology: &SetOntology<A>,
+    budget: Option<std::time::Duration>,
+) -> Result<Classification, ReasonError> {
+    let deadline = budget.map(|b| Instant::now() + b);
+    let internal = convert_ontology(ontology)?;
+    classify_saturation_only_until(&internal, deadline)
+}
+
 pub(crate) fn classify_saturation_only_internal(
     internal: &InternalOntology,
+) -> Result<Classification, ReasonError> {
+    classify_saturation_only_until(internal, None)
+}
+
+fn classify_saturation_only_until(
+    internal: &InternalOntology,
+    inverse_deadline: Option<Instant>,
 ) -> Result<Classification, ReasonError> {
     let reported = ReportedClasses::collect(internal);
     let index: HashMap<String, usize> = reported
@@ -2289,7 +2315,10 @@ pub(crate) fn classify_saturation_only_internal(
         .enumerate()
         .map(|(i, iri)| (iri.clone(), i))
         .collect();
-    let closure = saturate(internal);
+    let closure = {
+        let _inverse = owl_dl_saturation::InverseDeadline::whole(inverse_deadline);
+        saturate(internal)
+    };
     let fragment = analyze_fragment(internal);
     let pure_el = matches!(fragment, FragmentClassification::PureEl);
     let mut h = classify_pure_el(internal, &reported, &index, &closure, fragment);
@@ -2580,6 +2609,7 @@ fn classify_internal_with_timeout_impl(
     // they run in parallel via rayon.
     let mut stats = ClassificationStats {
         saturation_inverse_cut: closure.inverse_cut(),
+        saturation_inverse_late: closure.inverse_late(),
         fragment: analyze_fragment(internal),
         per_class_safe_count: prepared.per_class_safe_count(),
         per_class_unsafe_count: prepared.per_class_unsafe_count(),
@@ -2902,6 +2932,7 @@ fn classify_pure_el(
     let mut stats = ClassificationStats {
         pure_el_mode: true,
         saturation_inverse_cut: closure.inverse_cut(),
+        saturation_inverse_late: closure.inverse_late(),
         fragment,
         ..ClassificationStats::default()
     };
@@ -5088,6 +5119,8 @@ fn classify_top_down_tiers(
     per_pair_timeout: Option<std::time::Duration>,
     global_deadline: Option<Instant>,
 ) -> Result<Classification, ReasonError> {
+    // One for both runs: what the first has no time for, the second does not try.
+    let _inverse = owl_dl_saturation::InverseDeadline::enter(global_deadline);
     let Some((weak, full)) = crate::complex_disjoint::tiers(internal) else {
         return classify_top_down_internal_capturing(
             internal,
@@ -5139,6 +5172,7 @@ fn classify_top_down_tiers(
 /// preparation, or an undetermined consistency check).
 fn classification_cut(stats: &ClassificationStats) -> bool {
     stats.wedge_refire_cut
+        || stats.saturation_inverse_late
         || stats.timed_out_pairs > 0
         || stats.prep_timed_out
         || stats.consistency_undetermined
@@ -5429,6 +5463,8 @@ fn classify_top_down_internal_impl(
         },
         (_, gd) => gd,
     };
+    // For the saturations below that have no deadline of their own.
+    let _inverse = owl_dl_saturation::InverseDeadline::enter(global_deadline);
 
     // Deadline-bounded PREP (`RUSTDL_PREP_DEADLINE`, default OFF). Without the
     // flag this is verbatim `saturate(internal)`; with it, and only when a
@@ -5651,6 +5687,8 @@ fn classify_top_down_internal_impl(
     // Per-class unsat probes — identical to the naive path. Reuse
     // the same parallel pattern.
     let mut stats = ClassificationStats {
+        saturation_inverse_cut: closure.inverse_cut(),
+        saturation_inverse_late: closure.inverse_late(),
         fragment: analyze_fragment(internal),
         saturate_wall_ms: saturate_ms,
         precheck_wall_ms: precheck_ms,

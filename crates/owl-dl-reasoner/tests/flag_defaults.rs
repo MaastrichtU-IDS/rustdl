@@ -254,6 +254,11 @@ fn expected() -> Vec<FlagRow> {
             false,
         ),
         (
+            "RUSTDL_SAT_UNION",
+            owl_dl_saturation::sat_union_enabled,
+            false,
+        ),
+        (
             "RUSTDL_SAT_INVERSE_FORALL_NOMINAL",
             owl_dl_saturation::sat_inverse_forall_nominal_enabled,
             true,

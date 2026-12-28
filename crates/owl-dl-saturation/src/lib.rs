@@ -398,7 +398,22 @@ pub fn sat_inverse_enabled() -> bool {
     std::env::var_os("RUSTDL_SAT_INVERSE").is_some_and(|v| v == "1")
 }
 
+/// `RUSTDL_SAT_UNION`: rule out the members of a union by cases, in the same contexts
+/// (`inverse/unions.rs`). Default OFF; `=1` turns it on, and with it all that
+/// [`sat_inverse_enabled`] does: the cases need it. Not while proofs are recorded.
+#[must_use]
+pub fn sat_union_enabled() -> bool {
+    std::env::var_os("RUSTDL_SAT_UNION").is_some_and(|v| v == "1")
+}
+
+/// Whether a saturation builds contexts.
+#[must_use]
+pub fn sat_contexts_enabled() -> bool {
+    sat_inverse_enabled() || sat_union_enabled()
+}
+
 /// `RUSTDL_SAT_INVERSE_MAX`: how many contexts one round of `RUSTDL_SAT_INVERSE` may make.
+/// Holds for `RUSTDL_SAT_UNION` too.
 fn sat_inverse_max() -> usize {
     std::env::var("RUSTDL_SAT_INVERSE_MAX")
         .ok()
@@ -421,6 +436,13 @@ thread_local! {
 }
 static INVERSE_BOUND_CUTS: AtomicU64 = AtomicU64::new(0);
 static INVERSE_DEADLINE_CUTS: AtomicU64 = AtomicU64::new(0);
+static UNION_BOUND_CUTS: AtomicU64 = AtomicU64::new(0);
+static UNION_DEADLINE_CUTS: AtomicU64 = AtomicU64::new(0);
+static UNION_CLASSES_ONLY: AtomicU64 = AtomicU64::new(0);
+
+fn count(n: &AtomicU64, yes: bool) {
+    n.fetch_add(u64::from(yes), std::sync::atomic::Ordering::Relaxed);
+}
 
 /// While it lives, `RUSTDL_SAT_INVERSE` keeps to a deadline in the saturations of this thread.
 /// Unlike with [`saturate_with_deadline`], the rest of a saturation is not bounded. Once a
@@ -528,6 +550,29 @@ pub fn inverse_cuts() -> (u64, u64) {
     (read(&INVERSE_BOUND_CUTS), read(&INVERSE_DEADLINE_CUTS))
 }
 
+/// How many saturations of this process did less with unions than `RUSTDL_SAT_UNION` can.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UnionCuts {
+    /// Stopped at a bound. The answer is the one that `RUSTDL_SAT_INVERSE` alone gives, or
+    /// more.
+    pub bound: u64,
+    /// Stopped at a deadline.
+    pub deadline: u64,
+    /// Too large for cases in the contexts of successors: only those of classes were split.
+    pub classes_only: u64,
+}
+
+/// See [`UnionCuts`].
+#[must_use]
+pub fn union_cuts() -> UnionCuts {
+    let read = |n: &AtomicU64| n.load(std::sync::atomic::Ordering::Relaxed);
+    UnionCuts {
+        bound: read(&UNION_BOUND_CUTS),
+        deadline: read(&UNION_DEADLINE_CUTS),
+        classes_only: read(&UNION_CLASSES_ONLY),
+    }
+}
+
 /// Configuration for [`saturate_with_config`].
 #[derive(Debug, Clone)]
 pub struct SaturateConfig {
@@ -545,13 +590,46 @@ impl Default for SaturateConfig {
     }
 }
 
-/// The input as `RUSTDL_SAT_INVERSE` rewrites it (`inverse::rewrite`), or `None` to use it as
-/// it is.
-fn inverse_input(internal: &InternalOntology, record_proofs: bool) -> Option<InternalOntology> {
-    if record_proofs || !sat_inverse_enabled() {
-        return None;
+/// What a saturation works on.
+struct Input<'a> {
+    /// The input as `RUSTDL_SAT_INVERSE` and `RUSTDL_SAT_UNION` rewrite it (`inverse::rewrite`,
+    /// `inverse::unions::name`), which may have more classes and roles at the end.
+    internal: std::borrow::Cow<'a, InternalOntology>,
+    unions: inverse::unions::Unions,
+}
+
+/// `run` a saturation on `internal`. If a bound stopped it before all was there that follows
+/// without splitting unions, the names for these may be why: then once more without them.
+fn with_input<T>(
+    internal: &InternalOntology,
+    record_proofs: bool,
+    run: impl Fn(&Input<'_>) -> T,
+    closure: impl Fn(&mut T) -> &mut Subsumers,
+) -> T {
+    use std::borrow::Cow;
+    let rewritten = |input: &InternalOntology| {
+        let contexts = !record_proofs && sat_contexts_enabled();
+        contexts.then(|| inverse::rewrite(input)).flatten()
+    };
+    if !record_proofs
+        && sat_union_enabled()
+        && let Some((named, unions)) = inverse::unions::name(internal)
+    {
+        let internal = Cow::Owned(rewritten(&named).unwrap_or(named));
+        let mut out = run(&Input { internal, unions });
+        if !closure(&mut out).unions_in_the_way {
+            return out;
+        }
+    } else {
+        let internal = rewritten(internal).map_or(Cow::Borrowed(internal), Cow::Owned);
+        let unions = inverse::unions::Unions::default();
+        return run(&Input { internal, unions });
     }
-    inverse::rewrite(internal)
+    let internal = rewritten(internal).map_or(Cow::Borrowed(internal), Cow::Owned);
+    let unions = inverse::unions::Unions::default();
+    let mut out = run(&Input { internal, unions });
+    closure(&mut out).inverse_cut = true;
+    out
 }
 
 /// Compute the subsumer closure over the EL-fragment subset of
@@ -597,29 +675,31 @@ pub fn saturate_with_deadline(
     let Some(deadline) = deadline else {
         return (saturate(internal), false);
     };
-    let rewritten = inverse_input(internal, false);
-    let internal = rewritten.as_ref().unwrap_or(internal);
-    let n = internal.vocabulary.num_classes();
-    let _inverse = InverseDeadline::enter(Some(deadline));
-    let role_super_map = build_role_super(internal);
-    let (rules, tseitin, num_total_classes, maybe_trace) =
-        collect_el_rules_with_provenance(internal, &role_super_map, false);
-    let role_super = freeze_role_super(&role_super_map);
-    let mut engine = WorklistEngine::new(
-        n,
-        num_total_classes,
-        rules,
-        tseitin,
-        role_super,
-        false,
-        maybe_trace,
-    );
-    engine.seed(internal);
-    let aborted = engine.run_until(deadline);
-    if !aborted {
-        engine.run_inverse();
-    }
-    (engine.subsumers, aborted)
+    let run = |input: &Input<'_>| {
+        let internal = &*input.internal;
+        let n = internal.vocabulary.num_classes();
+        let _inverse = InverseDeadline::enter(Some(deadline));
+        let role_super_map = build_role_super(internal);
+        let (rules, tseitin, num_total_classes, maybe_trace) =
+            collect_el_rules_with_provenance(internal, &role_super_map, false, &input.unions);
+        let role_super = freeze_role_super(&role_super_map);
+        let mut engine = WorklistEngine::new(
+            n,
+            num_total_classes,
+            rules,
+            tseitin,
+            role_super,
+            false,
+            maybe_trace,
+        );
+        engine.seed(internal);
+        let aborted = engine.run_until(deadline);
+        if !aborted {
+            engine.run_inverse();
+        }
+        (engine.subsumers, aborted)
+    };
+    with_input(internal, false, run, |out| &mut out.0)
 }
 
 /// Like [`saturate`] but also returns every derived existential fact
@@ -641,34 +721,36 @@ pub fn saturate_with_exists_facts(
 ) {
     // `RUSTDL_SAT_INVERSE` may add roles, which the caller does not know.
     let num_roles = internal.vocabulary.num_roles();
-    let rewritten = inverse_input(internal, false);
-    let internal = rewritten.as_ref().unwrap_or(internal);
-    let n = internal.vocabulary.num_classes();
-    let role_super_map = build_role_super(internal);
-    let (rules, tseitin, num_total_classes, maybe_trace) =
-        collect_el_rules_with_provenance(internal, &role_super_map, false);
-    let role_super = freeze_role_super(&role_super_map);
-    let mut engine = WorklistEngine::new(
-        n,
-        num_total_classes,
-        rules,
-        tseitin,
-        role_super,
-        false,
-        maybe_trace,
-    );
-    engine.seed(internal);
-    engine.run();
-    engine.run_inverse();
-    let mut facts: Vec<(ClassId, RoleId, ClassId)> = engine
-        .facts
-        .iter()
-        .filter(|f| (f.role.index() as usize) < num_roles)
-        .map(|f| (f.sub, f.role, f.target))
-        .collect();
-    facts.sort_unstable_by_key(|&(s, r, t)| (s.index(), r.index(), t.index()));
-    let nom = engine.rules.nominal_to_ind.clone();
-    (engine.subsumers, facts, nom)
+    let run = |input: &Input<'_>| {
+        let internal = &*input.internal;
+        let n = internal.vocabulary.num_classes();
+        let role_super_map = build_role_super(internal);
+        let (rules, tseitin, num_total_classes, maybe_trace) =
+            collect_el_rules_with_provenance(internal, &role_super_map, false, &input.unions);
+        let role_super = freeze_role_super(&role_super_map);
+        let mut engine = WorklistEngine::new(
+            n,
+            num_total_classes,
+            rules,
+            tseitin,
+            role_super,
+            false,
+            maybe_trace,
+        );
+        engine.seed(internal);
+        engine.run();
+        engine.run_inverse();
+        let mut facts: Vec<(ClassId, RoleId, ClassId)> = engine
+            .facts
+            .iter()
+            .filter(|f| (f.role.index() as usize) < num_roles)
+            .map(|f| (f.sub, f.role, f.target))
+            .collect();
+        facts.sort_unstable_by_key(|&(s, r, t)| (s.index(), r.index(), t.index()));
+        let nom = engine.rules.nominal_to_ind.clone();
+        (engine.subsumers, facts, nom)
+    };
+    with_input(internal, false, run, |out| &mut out.0)
 }
 
 /// Realization-oriented saturation.
@@ -704,30 +786,32 @@ pub fn saturate_with_exists_facts(
 pub fn saturate_for_realize(
     internal: &InternalOntology,
 ) -> (Subsumers, HashMap<IndividualId, ClassId>) {
-    let rewritten = inverse_input(internal, false);
-    let internal = rewritten.as_ref().unwrap_or(internal);
-    let n = internal.vocabulary.num_classes();
-    let role_super_map = build_role_super(internal);
-    let (mut rules, mut tseitin, _old_total, _trace) =
-        collect_el_rules_with_provenance(internal, &role_super_map, false);
-    seed_realize_abox(internal, &role_super_map, &mut rules, &mut tseitin);
+    let run = |input: &Input<'_>| {
+        let internal = &*input.internal;
+        let n = internal.vocabulary.num_classes();
+        let role_super_map = build_role_super(internal);
+        let (mut rules, mut tseitin, _old_total, _trace) =
+            collect_el_rules_with_provenance(internal, &role_super_map, false, &input.unions);
+        seed_realize_abox(internal, &role_super_map, &mut rules, &mut tseitin);
 
-    let nominal_by_ind = tseitin.nominal_by_ind.clone();
-    let num_total_classes = tseitin.next_id as usize;
-    let role_super = freeze_role_super(&role_super_map);
-    let mut engine = WorklistEngine::new(
-        n,
-        num_total_classes,
-        rules,
-        tseitin,
-        role_super,
-        false,
-        None,
-    );
-    engine.seed(internal);
-    engine.run();
-    engine.run_inverse();
-    (engine.subsumers, nominal_by_ind)
+        let nominal_by_ind = tseitin.nominal_by_ind.clone();
+        let num_total_classes = tseitin.next_id as usize;
+        let role_super = freeze_role_super(&role_super_map);
+        let mut engine = WorklistEngine::new(
+            n,
+            num_total_classes,
+            rules,
+            tseitin,
+            role_super,
+            false,
+            None,
+        );
+        engine.seed(internal);
+        engine.run();
+        engine.run_inverse();
+        (engine.subsumers, nominal_by_ind)
+    };
+    with_input(internal, false, run, |out| &mut out.0)
 }
 
 /// Run the EL lowering with an [`unlowered`] recorder installed, and return every
@@ -901,27 +985,33 @@ pub fn saturate_with_config(
     internal: &InternalOntology,
     cfg: &SaturateConfig,
 ) -> (Subsumers, Option<ProofTrace>) {
-    let rewritten = inverse_input(internal, cfg.record_proofs);
-    let internal = rewritten.as_ref().unwrap_or(internal);
-    let n = internal.vocabulary.num_classes();
-    let role_super_map = build_role_super(internal);
-    let (rules, tseitin, num_total_classes, maybe_trace) =
-        collect_el_rules_with_provenance(internal, &role_super_map, cfg.record_proofs);
-    let role_super = freeze_role_super(&role_super_map);
-    let mut engine = WorklistEngine::new(
-        n,
-        num_total_classes,
-        rules,
-        tseitin,
-        role_super,
-        cfg.record_proofs,
-        maybe_trace,
-    );
-    engine.seed(internal);
-    engine.run();
-    engine.run_inverse();
-    let trace = engine.proof_trace;
-    (engine.subsumers, trace)
+    let run = |input: &Input<'_>| {
+        let internal = &*input.internal;
+        let n = internal.vocabulary.num_classes();
+        let role_super_map = build_role_super(internal);
+        let (rules, tseitin, num_total_classes, maybe_trace) = collect_el_rules_with_provenance(
+            internal,
+            &role_super_map,
+            cfg.record_proofs,
+            &input.unions,
+        );
+        let role_super = freeze_role_super(&role_super_map);
+        let mut engine = WorklistEngine::new(
+            n,
+            num_total_classes,
+            rules,
+            tseitin,
+            role_super,
+            cfg.record_proofs,
+            maybe_trace,
+        );
+        engine.seed(internal);
+        engine.run();
+        engine.run_inverse();
+        let trace = engine.proof_trace;
+        (engine.subsumers, trace)
+    };
+    with_input(internal, cfg.record_proofs, run, |out| &mut out.0)
 }
 
 /// Build and fully run the base saturation engine, reserving one extra synthetic
@@ -943,33 +1033,35 @@ pub fn saturate_with_config(
 pub(crate) fn build_run_engine_with_reserved(
     internal: &InternalOntology,
 ) -> (WorklistEngine, ClassId) {
-    let rewritten = inverse_input(internal, false);
-    let internal = rewritten.as_ref().unwrap_or(internal);
-    let n = internal.vocabulary.num_classes();
-    let role_super_map = build_role_super(internal);
-    let (rules, mut tseitin, num_total_classes, maybe_trace) =
-        collect_el_rules_with_provenance(internal, &role_super_map, false);
-    let role_super = freeze_role_super(&role_super_map);
-    // Reserve one id above the static Tseitin universe for the seed query class X.
-    // Bumping next_id ensures runtime synthetics start above X (no aliasing).
-    let reserved_x = ClassId::new(u32::try_from(num_total_classes).expect("fits u32"));
-    tseitin.next_id = u32::try_from(num_total_classes)
-        .expect("fits u32")
-        .checked_add(1)
-        .expect("synthetic id overflow");
-    let mut engine = WorklistEngine::new(
-        n,
-        num_total_classes + 1, // size all per-class Vecs/bitsets to include X
-        rules,
-        tseitin,
-        role_super,
-        false,
-        maybe_trace,
-    );
-    engine.seed(internal);
-    engine.run();
-    engine.run_inverse();
-    (engine, reserved_x)
+    let run = |input: &Input<'_>| {
+        let internal = &*input.internal;
+        let n = internal.vocabulary.num_classes();
+        let role_super_map = build_role_super(internal);
+        let (rules, mut tseitin, num_total_classes, maybe_trace) =
+            collect_el_rules_with_provenance(internal, &role_super_map, false, &input.unions);
+        let role_super = freeze_role_super(&role_super_map);
+        // Reserve one id above the static Tseitin universe for the seed query class X.
+        // Bumping next_id ensures runtime synthetics start above X (no aliasing).
+        let reserved_x = ClassId::new(u32::try_from(num_total_classes).expect("fits u32"));
+        tseitin.next_id = u32::try_from(num_total_classes)
+            .expect("fits u32")
+            .checked_add(1)
+            .expect("synthetic id overflow");
+        let mut engine = WorklistEngine::new(
+            n,
+            num_total_classes + 1, // size all per-class Vecs/bitsets to include X
+            rules,
+            tseitin,
+            role_super,
+            false,
+            maybe_trace,
+        );
+        engine.seed(internal);
+        engine.run();
+        engine.run_inverse();
+        (engine, reserved_x)
+    };
+    with_input(internal, false, run, |out| &mut out.0.subsumers)
 }
 
 /// Worklist-driven saturation engine. Maintains the running closure
@@ -1114,6 +1206,8 @@ struct WorklistEngine {
     phase2d_facts_inherited: u64,
     /// A rule that the contexts of `RUSTDL_SAT_INVERSE` do not have gave something new.
     beyond_contexts: bool,
+    /// The contexts have the rules for unions too (`RUSTDL_SAT_UNION`).
+    contexts_have_unions: bool,
     /// Phase 2c-redux: number of sub-role propagations emitted by the
     /// Phase 2c inner loop in `process_fact` (one bump per successful
     /// `push_fact` of a `(X, R_k, synthetic)` emission where `R_k ⊑ R_f`
@@ -1357,6 +1451,8 @@ impl WorklistEngine {
                 distinct_of.entry(b).or_default().push(a);
             }
         }
+        let contexts = rules.inverse.as_ref();
+        let contexts_have_unions = contexts.is_some_and(|i| i.has_unions());
         let subsumed_by = IdMatrix::with_capacity(num_total_classes);
         // Populate atomic_content_of for all static Tseitin synthetics.
         // The bodies in tseitin.by_body are sorted Vec<ClassId>; we treat
@@ -1429,6 +1525,7 @@ impl WorklistEngine {
             atomic_content_of,
             phase2d_facts_inherited: 0,
             beyond_contexts: false,
+            contexts_have_unions,
             phase2c_sub_role_propagations: 0,
             b2_disjunctions: Vec::new(),
             b2_synth_to_disj: HashMap::new(),
@@ -1901,16 +1998,23 @@ impl WorklistEngine {
         };
         let limit = InverseDeadline::limit();
         let max = sat_inverse_max();
+        let unions = inverse.has_unions();
         let (mut cut, mut late, mut aborted) = (false, false, false);
+        // Whether the contexts got as far as they would without unions, each time.
+        let (mut base_done, mut unsplit) = (true, false);
         for n in 1.. {
             let start = std::time::Instant::now();
             let found = inverse::round(self, &inverse, max, limit);
             cut |= found.cut;
             late |= found.late;
+            base_done &= found.base_done;
+            unsplit |= found.unsplit;
             tracing::debug!(
                 round = n,
                 contexts = found.contexts,
                 bytes = found.bytes,
+                cases = found.cases,
+                decided = found.decided,
                 subsumers = found.subsumers.len(),
                 empty = found.empty.len(),
                 cut = found.cut,
@@ -1938,7 +2042,8 @@ impl WorklistEngine {
             // there, and only a further rule can lead to more.
             if aborted || late || !self.beyond_contexts {
                 #[cfg(test)]
-                if !aborted && !late && !cut {
+                // Not with unions: a case knows of another class only what its row has.
+                if !aborted && !late && !cut && !unions {
                     let more = inverse::round(self, &inverse, max, None);
                     let named = u32::try_from(self.num_user_classes).expect("fits");
                     assert!(more.subsumers.iter().all(|&(_, h)| h >= named));
@@ -1947,16 +2052,25 @@ impl WorklistEngine {
                 break;
             }
         }
+        let late = late || aborted;
         self.subsumers.inverse_cut |= cut;
-        self.subsumers.inverse_late |= late || aborted;
-        if late || aborted {
+        self.subsumers.inverse_late |= late;
+        if late {
             INVERSE_SPENT.set(true);
         }
-        let count = |n: &AtomicU64, yes: bool| {
-            n.fetch_add(u64::from(yes), std::sync::atomic::Ordering::Relaxed);
-        };
-        count(&INVERSE_BOUND_CUTS, cut);
-        count(&INVERSE_DEADLINE_CUTS, late || aborted);
+        if unions {
+            count(&UNION_BOUND_CUTS, cut);
+            count(&UNION_DEADLINE_CUTS, late);
+            count(&UNION_CLASSES_ONLY, unsplit && !cut && !late);
+            // `with_input` starts again, and that run counts for the inverse roles.
+            self.subsumers.unions_in_the_way = cut && !late && !base_done;
+        } else {
+            count(&INVERSE_BOUND_CUTS, cut);
+        }
+        count(
+            &INVERSE_DEADLINE_CUTS,
+            late && !(unions && base_done && !aborted),
+        );
     }
 
     /// Post-fixpoint bookkeeping shared by [`Self::run`] and [`Self::run_until`].
@@ -2526,11 +2640,16 @@ impl WorklistEngine {
                 }
             }
             if force_unsat {
-                self.beyond_contexts |= !self.subsumers.is_unsatisfiable(c);
+                self.beyond_contexts |=
+                    !self.contexts_have_unions && !self.subsumers.is_unsatisfiable(c);
                 self.enqueue_unsat(c);
             }
             for s in force_subs {
-                self.enqueue_beyond(c, s);
+                if self.contexts_have_unions {
+                    self.enqueue_subsumer(c, s);
+                } else {
+                    self.enqueue_beyond(c, s);
+                }
             }
         }
         // Existential trigger firing — target side: for facts whose
@@ -3793,6 +3912,8 @@ pub struct Subsumers {
     inverse_cut: bool,
     /// See [`Subsumers::inverse_late`].
     inverse_late: bool,
+    /// See `with_input`.
+    unions_in_the_way: bool,
 }
 
 impl Default for Subsumers {
@@ -3810,17 +3931,18 @@ impl Subsumers {
             top_is_unsat: false,
             inverse_cut: false,
             inverse_late: false,
+            unions_in_the_way: false,
         }
     }
 
-    /// `RUSTDL_SAT_INVERSE` stopped at one of its bounds (contexts, stored facts, compiled
-    /// classes). All that was derived holds; more may follow from the inverse roles.
+    /// `RUSTDL_SAT_INVERSE` or `RUSTDL_SAT_UNION` stopped at one of its bounds (contexts,
+    /// stored facts, compiled classes). All that was derived holds; more may follow.
     #[must_use]
     pub fn inverse_cut(&self) -> bool {
         self.inverse_cut
     }
 
-    /// `RUSTDL_SAT_INVERSE` stopped at a deadline. All that was derived holds, and unless the
+    /// `RUSTDL_SAT_INVERSE` or `RUSTDL_SAT_UNION` stopped at a deadline. All that was derived holds, and unless the
     /// saturation was aborted too, all other rules are closed.
     #[must_use]
     pub fn inverse_late(&self) -> bool {
@@ -4603,8 +4725,9 @@ fn collect_el_rules_with_provenance(
     internal: &InternalOntology,
     role_super: &HashMap<RoleId, HashSet<RoleId>>,
     record_proofs: bool,
+    unions: &inverse::unions::Unions,
 ) -> (ElRules, TseitinAllocator, usize, Option<ProofTrace>) {
-    let inverse = !record_proofs && sat_inverse_enabled();
+    let inverse = (!record_proofs && sat_contexts_enabled()).then_some(unions);
     let (rules, tseitin, total_classes) = collect_el_rules_with(internal, role_super, inverse);
     if !record_proofs {
         return (rules, tseitin, total_classes, None);
@@ -5074,14 +5197,15 @@ fn collect_el_rules(
     internal: &InternalOntology,
     role_super: &HashMap<RoleId, HashSet<RoleId>>,
 ) -> (ElRules, TseitinAllocator, usize) {
-    collect_el_rules_with(internal, role_super, false)
+    collect_el_rules_with(internal, role_super, None)
 }
 
-/// [`collect_el_rules`]; `inverse` adds the rules of `RUSTDL_SAT_INVERSE`.
+/// [`collect_el_rules`]; `inverse` adds the rules of `RUSTDL_SAT_INVERSE`, and has the unions
+/// for `RUSTDL_SAT_UNION`.
 fn collect_el_rules_with(
     internal: &InternalOntology,
     role_super: &HashMap<RoleId, HashSet<RoleId>>,
-    inverse: bool,
+    inverse: Option<&inverse::unions::Unions>,
 ) -> (ElRules, TseitinAllocator, usize) {
     let mut rules = ElRules::default();
     let mut tseitin = TseitinAllocator::new(internal.vocabulary.num_classes());
@@ -5411,9 +5535,9 @@ fn collect_el_rules_with(
         }
     }
 
-    if inverse {
+    if let Some(unions) = inverse {
         rules.inverse =
-            inverse::compile(internal, &mut rules, &mut tseitin).map(std::sync::Arc::new);
+            inverse::compile(internal, &mut rules, &mut tseitin, unions).map(std::sync::Arc::new);
     }
 
     let total_classes = tseitin.next_id as usize;
@@ -8768,6 +8892,10 @@ fn add_signed_named_inclusions(internal: &InternalOntology, bs: &mut [FixedBitSe
 mod tests {
     use super::*;
 
+    fn no_unions() -> inverse::unions::Unions {
+        inverse::unions::Unions::default()
+    }
+
     /// #900: both bounds of an exact cardinality hold the same filler, which each scan reads
     /// once. Scans that walk the tree report the leaf `2^12` times, and at 60 levels never end.
     #[test]
@@ -9305,7 +9433,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
     fn universe(internal: &InternalOntology) -> usize {
         let role_super_map = build_role_super(internal);
         let (_rules, _tseitin, num_total, _trace) =
-            collect_el_rules_with_provenance(internal, &role_super_map, false);
+            collect_el_rules_with_provenance(internal, &role_super_map, false, &no_unions());
         num_total
     }
 
@@ -9391,7 +9519,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
         let n = internal.vocabulary.num_classes();
         let role_super_map = build_role_super(internal);
         let (rules, tseitin, num_total_classes, maybe_trace) =
-            collect_el_rules_with_provenance(internal, &role_super_map, false);
+            collect_el_rules_with_provenance(internal, &role_super_map, false, &no_unions());
         let role_super = freeze_role_super(&role_super_map);
         let mut engine = WorklistEngine::new(
             n,
@@ -9489,7 +9617,7 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
         let n = internal.vocabulary.num_classes();
         let role_super_map = build_role_super(internal);
         let (rules, tseitin, num_total_classes, maybe_trace) =
-            collect_el_rules_with_provenance(internal, &role_super_map, false);
+            collect_el_rules_with_provenance(internal, &role_super_map, false, &no_unions());
         let role_super = freeze_role_super(&role_super_map);
         let mut engine = WorklistEngine::new(
             n,
@@ -9670,8 +9798,12 @@ Ontology(<http://rustdl.test/seedroute>\n\
     fn run_levers(internal: &InternalOntology, lv: Levers, record_proofs: bool) -> LeverRun {
         let n = internal.vocabulary.num_classes();
         let role_super_map = build_role_super(internal);
-        let (rules, tseitin, num_total_classes, maybe_trace) =
-            collect_el_rules_with_provenance(internal, &role_super_map, record_proofs);
+        let (rules, tseitin, num_total_classes, maybe_trace) = collect_el_rules_with_provenance(
+            internal,
+            &role_super_map,
+            record_proofs,
+            &no_unions(),
+        );
         let role_super = freeze_role_super(&role_super_map);
         let mut engine = WorklistEngine::new(
             n,

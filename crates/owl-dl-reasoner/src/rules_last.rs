@@ -534,10 +534,10 @@ fn violated(
     let mut named = Vec::new();
     for &i in &check.named {
         let n = node(i)?;
-        if !name.contains_key(&n) {
-            name.insert(n, i);
+        name.entry(n).or_insert_with(|| {
             named.push(n);
-        }
+            i
+        });
     }
     let of_individuals: HashSet<u32> = view.individuals.iter().copied().collect();
     // Constants of a rule and ends of an edge can be anonymous.
@@ -603,16 +603,16 @@ fn violated(
                         out.push(Axiom::ClassAssertion { class, individual });
                     }
                 }
-                CheckHead::Role(r, s, o) => {
-                    let (subject, object) = (id(s), id(o));
+                CheckHead::Role(role, from, to) => {
+                    let (subject, object) = (id(from), id(to));
                     let (x, y) = (node(subject)?, node(object)?);
-                    if !reading.certain.has(r, x, y) {
-                        reading.certain.add(axioms, vec![(r, x, y)], steps)?;
+                    if !reading.certain.has(role, x, y) {
+                        reading.certain.add(axioms, vec![(role, x, y)], steps)?;
                         reading
                             .possible
-                            .add(axioms, vec![(r, fold(x), fold(y))], steps)?;
+                            .add(axioms, vec![(role, fold(x), fold(y))], steps)?;
                         out.push(Axiom::ObjectPropertyAssertion {
-                            role: Role::Named(r),
+                            role: Role::Named(role),
                             subject,
                             object,
                         });
@@ -732,10 +732,10 @@ impl Reading<'_> {
                     out.push(CheckHead::Class(c, t));
                 }
             }
-            CheckHead::Role(r, s, o) => {
-                let ((x, s), (y, o)) = (ground(s)?, ground(o)?);
-                if !self.certain.has(r, x, y) {
-                    out.push(CheckHead::Role(r, s, o));
+            CheckHead::Role(role, from, to) => {
+                let ((x, from), (y, to)) = (ground(from)?, ground(to)?);
+                if !self.certain.has(role, x, y) {
+                    out.push(CheckHead::Role(role, from, to));
                 }
             }
             CheckHead::Same(a, b) => {

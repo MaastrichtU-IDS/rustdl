@@ -9535,8 +9535,7 @@ pub(crate) struct ConsistencyCache {
     /// As [`HyperCache::hard_deadline`].
     hard_deadline: Option<std::time::Instant>,
     /// Set by [`Self::decide_viewing`]: a trusted `Sat` leaves its graph here.
-    view: std::sync::OnceLock<Option<owl_dl_tableau::model_view::ModelView>>,
-    want_view: bool,
+    view: Option<std::sync::OnceLock<owl_dl_tableau::model_view::ModelView>>,
     #[cfg(test)]
     force_initial_scan_cut: bool,
 }
@@ -9650,8 +9649,7 @@ impl ConsistencyCache {
             check_unravelling: owl_dl_tableau::wedge_check_unravelling_enabled(),
             retry_candidate: std::sync::OnceLock::new(),
             hard_deadline: None,
-            view: std::sync::OnceLock::new(),
-            want_view: false,
+            view: None,
             #[cfg(test)]
             force_initial_scan_cut: false,
         }
@@ -9666,9 +9664,9 @@ impl ConsistencyCache {
         owl_dl_tableau::hyper::HyperResult,
         Option<(owl_dl_tableau::model_view::ModelView, WedgeWitness)>,
     ) {
-        self.want_view = true;
+        self.view = Some(std::sync::OnceLock::new());
         let (verdict, witness) = self.decide_capturing(Some(deadline));
-        let view = self.view.take().flatten();
+        let view = self.view.take().and_then(std::sync::OnceLock::into_inner);
         (verdict, view.zip(witness))
     }
 
@@ -9837,8 +9835,13 @@ impl ConsistencyCache {
         // #896: an invalid graph is no witness: realize would prune on it.
         let witness = (capture && verdict == HyperResult::Sat && !invalid)
             .then(|| self.witness_of_sat(&engine, rejected));
-        if self.want_view && verdict == HyperResult::Sat && !invalid && !rejected {
-            let _ = self.view.set(engine.model_view(self.num_individuals));
+        if let Some(view) = &self.view
+            && verdict == HyperResult::Sat
+            && !invalid
+            && !rejected
+            && let Some(model) = engine.model_view(self.num_individuals)
+        {
+            let _ = view.set(model);
         }
         (
             if rejected || invalid {

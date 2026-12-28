@@ -486,23 +486,22 @@ impl<'a> Compiler<'a> {
 
     /// Every symbol of `c`.
     fn concept_signature(&self, c: ConceptId, out: &mut Vec<u32>) {
-        owl_dl_core::nesting::deep(|| match self.internal.concepts.get(c) {
-            ConceptExpr::Atomic(id) => out.push(id.index()),
-            ConceptExpr::And(ops) | ConceptExpr::Or(ops) => {
-                for &x in ops {
-                    self.concept_signature(x, out);
-                }
+        self.internal.concepts.any_subconcept(c, |expr| {
+            match expr {
+                ConceptExpr::Atomic(id) => out.push(id.index()),
+                ConceptExpr::Some(r, _)
+                | ConceptExpr::All(r, _)
+                | ConceptExpr::Min(_, r, _)
+                | ConceptExpr::Max(_, r, _)
+                | ConceptExpr::SelfRestriction(r) => out.push(self.role(*r)),
+                ConceptExpr::And(_)
+                | ConceptExpr::Or(_)
+                | ConceptExpr::Not(_)
+                | ConceptExpr::Top
+                | ConceptExpr::Bot
+                | ConceptExpr::Nominal(_) => {}
             }
-            ConceptExpr::Not(x) => self.concept_signature(*x, out),
-            ConceptExpr::Some(r, f)
-            | ConceptExpr::All(r, f)
-            | ConceptExpr::Min(_, r, f)
-            | ConceptExpr::Max(_, r, f) => {
-                out.push(self.role(*r));
-                self.concept_signature(*f, out);
-            }
-            ConceptExpr::SelfRestriction(r) => out.push(self.role(*r)),
-            ConceptExpr::Top | ConceptExpr::Bot | ConceptExpr::Nominal(_) => {}
+            false
         });
     }
 
@@ -1072,5 +1071,26 @@ mod tests {
             live.undo(&g, mark);
             assert!(show(&live) == before, "after {node}");
         }
+    }
+
+    /// #900: the signature of nested exact cardinalities names each symbol once per distinct
+    /// expression, not once per path (`2^12` of them).
+    #[test]
+    fn a_shared_filler_is_in_the_signature_once() {
+        let mut o = InternalOntology::new();
+        let b = o.vocabulary.intern_class("urn:t#B");
+        let r = Role::named(o.vocabulary.intern_role("urn:t#r"));
+        let leaf = o.concepts.atomic(b);
+        let c = (0..12).fold(leaf, |c, _| {
+            let (least, most) = (o.concepts.min(2, r, c), o.concepts.max(2, r, c));
+            o.concepts.and([least, most])
+        });
+        let compiler = Compiler::new(&o);
+        let mut out = Vec::new();
+        compiler.concept_signature(c, &mut out);
+        assert_eq!(out.len(), 2 * 12 + 1, "a role for each bound, and `B`");
+        out.sort_unstable();
+        out.dedup();
+        assert_eq!(out, [b.index(), compiler.role(r)]);
     }
 }

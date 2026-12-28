@@ -6044,6 +6044,10 @@ fn capacity_fold_concept(
                 }
             }
         };
+        // Two operands can bring the same premises (`= n R.C` holds `C` twice): keep each
+        // once, or the list doubles with every nested exact cardinality (#900).
+        mine.premises.sort_unstable();
+        mine.premises.dedup();
         merge(acc, &mine);
         memo.insert((c, pol, both_max), (out, mine));
         out
@@ -12548,6 +12552,27 @@ mod capacity_fold {
                 .iter()
                 .any(|a| matches!(a, Axiom::SubObjectPropertyOf { .. }))
         );
+    }
+
+    /// #900: the two bounds of `= 2 r.C` bring the premises of `C` once, not once each: the
+    /// list would double with every nested exact cardinality.
+    #[test]
+    fn nested_exact_cardinalities_do_not_repeat_the_premises_of_a_fold() {
+        let mut pool = ConceptPool::new();
+        let r = Role::named(crate::ir::RoleId::new(0));
+        let count = pool.atomic(ClassId::new(0));
+        let depth = 12;
+        let sup = (0..depth).fold(count, |c, _| {
+            let (least, most) = (pool.min(2, r, c), pool.max(2, r, c));
+            pool.and([least, most])
+        });
+        let sub = pool.atomic(ClassId::new(1));
+        let folded = std::collections::HashMap::from([(count, (true, vec![7, 3]))]);
+        let mut memo = CapacityMemo::new();
+        let axiom = Axiom::SubClassOf { sub, sup };
+        let (new, acc) = capacity_fold_axiom(&mut pool, &axiom, true, &folded, &mut memo);
+        assert_ne!(new, axiom);
+        assert_eq!(acc.premises, [3, 7]);
     }
 
     /// Negatives first: what the range allows is never folded to `⊥`.

@@ -217,6 +217,10 @@ struct Clausifier {
     split_soft_left: usize,
     /// #613: [`ClauseStats::complex_disjoint_sites`].
     complex_disjoint_sites: usize,
+    /// The structural names made for the current implication ([`Self::atomic_name_of`], #900).
+    names: HashMap<ConceptId, ClassId>,
+    /// Normal forms of the complements taken so far (#900).
+    nnf: crate::normalize::NnfMemo,
 }
 
 impl Clausifier {
@@ -245,6 +249,8 @@ impl Clausifier {
             triggerless_left: TRIGGERLESS_FALLBACK_CAP,
             split_soft_left: SPLIT_SOFT_BUDGET,
             complex_disjoint_sites: 0,
+            names: HashMap::new(),
+            nnf: crate::normalize::NnfMemo::default(),
         }
     }
 
@@ -303,6 +309,7 @@ impl Clausifier {
     /// becomes a body role+class pair (`∃R.E ⊑ F` →
     /// `R(x,y) ∧ E(y) → F(x)`), the shape the absorbed route lost.
     fn clausify_axiom(&mut self, ax: &Axiom) {
+        self.names.clear();
         match ax {
             Axiom::SubClassOf { sub, sup } => self.clausify_gci(*sub, *sup),
             Axiom::EquivalentClasses(ids) => {
@@ -707,6 +714,7 @@ impl Clausifier {
     /// `A ⊑ D ∧ B ⊑ D`). Otherwise encode the antecedent into a
     /// body and recurse into the consequent.
     fn clausify_gci(&mut self, sub: ConceptId, sup: ConceptId) {
+        self.names.clear();
         self.next_var = X + 1;
         match self.encode_antecedent(sub, X) {
             // The antecedent is a disjunction of conjunctions (DNF):
@@ -759,7 +767,7 @@ impl Clausifier {
             // blow-up risk in bulk, but purely-hard antecedents are
             // rare (a handful in the corpus); measured not to explode
             // there. Still sound.
-            let neg_sub = crate::normalize::nnf_complement(sub, &mut self.pool);
+            let neg_sub = self.nnf.complement(sub, &mut self.pool);
             let head = self.pool.or(vec![neg_sub, sup]);
             self.next_var = X + 1;
             self.emit_head(Vec::new(), head, X);
@@ -768,7 +776,7 @@ impl Clausifier {
         // Head = (¬hard_1 ⊔ … ⊔ ¬hard_k) ⊔ sup.
         let mut head_parts: Vec<ConceptId> = hard
             .iter()
-            .map(|&h| crate::normalize::nnf_complement(h, &mut self.pool))
+            .map(|&h| self.nnf.complement(h, &mut self.pool))
             .collect();
         head_parts.push(sup);
         let head = self.pool.or(head_parts);
@@ -1110,7 +1118,7 @@ impl Clausifier {
     /// qualifier (see the `Max` arm of [`Self::emit_head`]). `false` (and a
     /// deferral) if a disjunct of `nnf(¬C)` has no head atom.
     fn emit_choose(&mut self, body: Vec<Atom>, filler: ConceptId, q: ClassId, y: Var) -> bool {
-        let neg = crate::normalize::nnf_complement(filler, &mut self.pool);
+        let neg = self.nnf.complement(filler, &mut self.pool);
         let parts: Vec<ConceptId> = match self.pool.get(neg) {
             ConceptExpr::Or(parts) => parts.to_vec(),
             // `C = ⊤` is `Named(None)` and `C = ⊥` is `Vacuous`, so `¬C` is
@@ -1276,12 +1284,23 @@ impl Clausifier {
     /// Return the [`ClassId`] naming `c`: itself if already atomic,
     /// else a fresh structural name `Q` with `Q ⊑ c` clausified so
     /// the successor seeded with `Q` carries `c`'s consequences.
+    ///
+    /// One name per concept within an implication (#900). `= n R.C` needs the name of `C` for its
+    /// `≥n` half and, when `C` is itself an exact cardinality, again below its `≤n` half; a
+    /// new name each time clausified `C` twice per nesting level. One name is enough: only
+    /// `Q ⊑ c` is ever stated about it, so any model of the axioms extends to one with
+    /// `Q = c`, whatever number of clauses use `Q`. The names of a `≤n` qualifier
+    /// ([`Self::max_qualifier`]), which state the other direction, are not in this map.
     fn atomic_name_of(&mut self, c: ConceptId) -> Option<ClassId> {
         if let Some(cls) = self.class_id_of(c) {
             return Some(cls);
         }
+        if let Some(&q) = self.names.get(&c) {
+            return Some(q);
+        }
         // Fresh Q with Q(x) → c(x). Bounded recursion via emit_head.
         let q = self.fresh_class();
+        self.names.insert(c, q);
         self.emit_head(vec![Atom::Class(q, X)], c, X);
         Some(q)
     }
@@ -2932,5 +2951,67 @@ TransitiveObjectProperty(:r0)\n)\n"
             !clauses.iter().any(is_two_leg_chain_clause),
             "3-leg chain must not be mis-encoded as a 2-leg clause; clauses={clauses:?}"
         );
+    }
+
+    /// The clauses of `:A` ⊑ (or ≡) `= 2 r.(= 2 r.( … B))`, `depth` levels. Built directly:
+    /// the OFN reader stops at 128 levels.
+    fn nested_exact_clauses(equivalent: bool, depth: usize) -> usize {
+        let mut o = InternalOntology::new();
+        let [a, b] = ["A", "B"].map(|n| o.vocabulary.intern_class(n));
+        let r = Role::named(o.vocabulary.intern_role("r"));
+        let (sub, b) = (o.concepts.atomic(a), o.concepts.atomic(b));
+        let sup = (0..depth).fold(b, |c, _| {
+            let (least, most) = (o.concepts.min(2, r, c), o.concepts.max(2, r, c));
+            o.concepts.and([least, most])
+        });
+        o.axioms.push(if equivalent {
+            Axiom::EquivalentClasses(vec![sub, sup])
+        } else {
+            Axiom::SubClassOf { sub, sup }
+        });
+        let (clauses, stats) = clausify_with_stats(&o);
+        assert_eq!(stats.deferred, 0, "equivalent: {equivalent}, depth {depth}");
+        clauses.len()
+    }
+
+    /// #900: the filler of a nested exact cardinality is clausified once, not once for each
+    /// bound: each level adds the same number of clauses.
+    #[test]
+    fn nested_exact_cardinalities_clausify_to_linearly_many_clauses() {
+        for axiom in [false, true] {
+            let [a, b, c] = [4, 5, 6].map(|d| nested_exact_clauses(axiom, d));
+            let step = b - a;
+            assert_eq!(c - b, step, "{axiom}: {a}, {b}, {c}");
+            assert!(step <= 12, "{axiom}: {step} clauses a level");
+            for depth in [12, 30, 300] {
+                assert_eq!(
+                    nested_exact_clauses(axiom, depth),
+                    a + (depth - 4) * step,
+                    "{axiom}, depth {depth}"
+                );
+            }
+        }
+    }
+
+    /// The names are per implication (#900): two that share a filler clausify as each would
+    /// alone. Shared more widely, they made the search of `A ≡ = 1 r.(= 1 r.( … ))` longer.
+    #[test]
+    fn a_structural_name_stays_within_its_implication() {
+        let count = |classes: &[&str]| {
+            let mut o = InternalOntology::new();
+            let b = o.vocabulary.intern_class("B");
+            let r = Role::named(o.vocabulary.intern_role("r"));
+            let c = o.concepts.atomic(b);
+            let not = o.concepts.not(c);
+            let filler = o.concepts.all(r, not);
+            let sup = o.concepts.some(r, filler);
+            for class in classes {
+                let id = o.vocabulary.intern_class(class);
+                let sub = o.concepts.atomic(id);
+                o.axioms.push(Axiom::SubClassOf { sub, sup });
+            }
+            clausify_with_stats(&o).0.len()
+        };
+        assert_eq!(count(&["A", "D"]), 2 * count(&["A"]));
     }
 }

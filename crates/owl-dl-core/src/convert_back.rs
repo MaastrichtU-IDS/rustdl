@@ -12,6 +12,9 @@
 //!
 //! - `Nominal(i)` reverses to `ObjectOneOf(vec![i])` — there's no "naked
 //!   individual" `ClassExpression` in OWL.
+//! - `Min(n, r, c) ⊓ Max(n, r, c)` reverses to `ObjectExactCardinality(n r c)`, which is what
+//!   conversion made it from. Written out as an intersection it would hold `c` twice, `2^d`
+//!   copies for `d` nested ones (#900).
 //! - `Top` / `Bot` reverse to `ObjectIntersectionOf([])` / `ObjectUnionOf([])`.
 //!
 //! These choices are logically equivalent but not syntactically identical
@@ -57,6 +60,15 @@ pub fn concept_to_class_expression(
         ConceptExpr::Not(inner) => ClassExpression::ObjectComplementOf(Box::new(
             concept_to_class_expression(*inner, ontology, build),
         )),
+        ConceptExpr::And(args)
+            if let Some((n, role, inner)) = exact_cardinality(args, ontology) =>
+        {
+            ClassExpression::ObjectExactCardinality {
+                n,
+                ope: role_to_ope(role, &ontology.vocabulary, build),
+                bce: Box::new(concept_to_class_expression(inner, ontology, build)),
+            }
+        }
         ConceptExpr::And(args) => ClassExpression::ObjectIntersectionOf(
             args.iter()
                 .map(|&c| concept_to_class_expression(c, ontology, build))
@@ -86,6 +98,26 @@ pub fn concept_to_class_expression(
             bce: Box::new(concept_to_class_expression(*inner, ontology, build)),
         },
     })
+}
+
+/// `(n, r, c)` if the operands are just `≥n r.c` and `≤n r.c`.
+fn exact_cardinality(
+    args: &[ConceptId],
+    ontology: &InternalOntology,
+) -> Option<(u32, Role, ConceptId)> {
+    let &[first, second] = args else {
+        return None;
+    };
+    let get = |id| ontology.concepts.get(id);
+    match (get(first), get(second)) {
+        (ConceptExpr::Min(n, r, c), ConceptExpr::Max(n2, r2, c2))
+        | (ConceptExpr::Max(n, r, c), ConceptExpr::Min(n2, r2, c2))
+            if (n, r, c) == (n2, r2, c2) =>
+        {
+            Some((*n, *r, *c))
+        }
+        _ => None,
+    }
 }
 
 /// Reverse a [`Role`] into an [`ObjectPropertyExpression`], keeping its polarity:
@@ -708,5 +740,56 @@ mod tests {
         // Re-converting must give the same number of axioms.
         let internal2 = convert_ontology(&so2).unwrap();
         assert_eq!(internal2.num_axioms(), internal.num_axioms());
+    }
+
+    /// #900: an exact cardinality comes back as one, so that nested ones are not written out
+    /// `2^depth` times; anything else that looks like it stays an intersection.
+    #[test]
+    fn exact_cardinalities_come_back_as_they_were_written() {
+        use horned_owl::io::ofn::writer::AsFunctional;
+        let build = b();
+        let card = |kind: u8, n: u32, r: &str, bce: ClassExpression<RcStr>| {
+            let (ope, bce) = (ope(r), Box::new(bce));
+            match kind {
+                0 => ClassExpression::ObjectMinCardinality { n, ope, bce },
+                1 => ClassExpression::ObjectMaxCardinality { n, ope, bce },
+                _ => ClassExpression::ObjectExactCardinality { n, ope, bce },
+            }
+        };
+        let round = |c: &ClassExpression<RcStr>| {
+            let mut o = InternalOntology::new();
+            let id =
+                crate::convert::convert_class_expression(c, &mut o.vocabulary, &mut o.concepts)
+                    .unwrap();
+            concept_to_class_expression(id, &o, &build)
+        };
+        let nested = (0..60).fold(ce_class("X"), |c, _| card(2, 2, "r", c));
+        assert_eq!(round(&nested), nested);
+        for other in [
+            vec![
+                card(0, 2, "r", ce_class("X")),
+                card(1, 3, "r", ce_class("X")),
+            ],
+            vec![
+                card(0, 2, "r", ce_class("X")),
+                card(1, 2, "s", ce_class("X")),
+            ],
+            vec![
+                card(0, 2, "r", ce_class("X")),
+                card(1, 2, "r", ce_class("Y")),
+            ],
+            vec![
+                card(0, 2, "r", ce_class("X")),
+                card(1, 2, "r", ce_class("X")),
+                ce_class("Y"),
+            ],
+        ] {
+            let got = round(&ClassExpression::ObjectIntersectionOf(other));
+            assert!(
+                matches!(got, ClassExpression::ObjectIntersectionOf(_)),
+                "{}",
+                got.as_functional()
+            );
+        }
     }
 }

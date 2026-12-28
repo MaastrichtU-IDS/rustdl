@@ -74,7 +74,7 @@ use std::sync::atomic::AtomicU64;
 use fixedbitset::FixedBitSet;
 use owl_dl_core::{
     Axiom, ClassId, ConceptExpr, ConceptId, ConceptPool, IndividualId, InternalOntology, Role,
-    RoleHierarchy, RoleHierarchyBuilder, RoleId, SubRolePath,
+    RoleHierarchy, RoleHierarchyBuilder, RoleId, SubRolePath, ir::Visit,
 };
 
 use facts::{FactStore, PairId};
@@ -7001,22 +7001,11 @@ fn is_data_value_assertion(c: ConceptId, internal: &InternalOntology) -> bool {
 
 /// The individuals named by a nominal anywhere inside `c`.
 fn nominals_in(c: ConceptId, pool: &ConceptPool, out: &mut Vec<IndividualId>) {
-    owl_dl_core::nesting::deep(|| match pool.get(c) {
-        ConceptExpr::Nominal(ind) => out.push(*ind),
-        ConceptExpr::Not(x)
-        | ConceptExpr::Some(_, x)
-        | ConceptExpr::All(_, x)
-        | ConceptExpr::Min(_, _, x)
-        | ConceptExpr::Max(_, _, x) => nominals_in(*x, pool, out),
-        ConceptExpr::And(xs) | ConceptExpr::Or(xs) => {
-            for &x in xs {
-                nominals_in(x, pool, out);
-            }
+    pool.any_subconcept(c, |expr| {
+        if let ConceptExpr::Nominal(ind) = expr {
+            out.push(*ind);
         }
-        ConceptExpr::Top
-        | ConceptExpr::Bot
-        | ConceptExpr::Atomic(_)
-        | ConceptExpr::SelfRestriction(_) => {}
+        false
     });
 }
 
@@ -7025,23 +7014,13 @@ fn nominals_in(c: ConceptId, pool: &ConceptPool, out: &mut Vec<IndividualId>) {
 /// the common-subsumer under-approximation, so its members' stand-ins never feed a trigger;
 /// counting them would let one enumeration of the `ABox` individuals name them all (#298).
 fn reachable_nominals_in(c: ConceptId, pool: &ConceptPool, out: &mut Vec<IndividualId>) {
-    owl_dl_core::nesting::deep(|| match pool.get(c) {
-        ConceptExpr::Nominal(ind) => out.push(*ind),
-        ConceptExpr::Not(x)
-        | ConceptExpr::Some(_, x)
-        | ConceptExpr::All(_, x)
-        | ConceptExpr::Min(_, _, x)
-        | ConceptExpr::Max(_, _, x) => reachable_nominals_in(*x, pool, out),
-        ConceptExpr::And(xs) => {
-            for &x in xs {
-                reachable_nominals_in(x, pool, out);
-            }
+    pool.visit_subconcepts(c, |expr| match expr {
+        ConceptExpr::Nominal(ind) => {
+            out.push(*ind);
+            Visit::Operands
         }
-        ConceptExpr::Or(_)
-        | ConceptExpr::Top
-        | ConceptExpr::Bot
-        | ConceptExpr::Atomic(_)
-        | ConceptExpr::SelfRestriction(_) => {}
+        ConceptExpr::Or(_) => Visit::Skip,
+        _ => Visit::Operands,
     });
 }
 
@@ -7681,17 +7660,7 @@ fn concept_is_provably_bot(c: ConceptId, pool: &ConceptPool) -> bool {
 
 /// Does `c` contain a `≥n R.X` with `n ≥ 2` anywhere? See [`forall_filler_key`].
 fn forall_contains_counting_min(c: ConceptId, pool: &ConceptPool) -> bool {
-    owl_dl_core::nesting::deep(|| match pool.get(c) {
-        ConceptExpr::Min(n, _, inner) => *n >= 2 || forall_contains_counting_min(*inner, pool),
-        ConceptExpr::And(ops) | ConceptExpr::Or(ops) => {
-            ops.iter().any(|&op| forall_contains_counting_min(op, pool))
-        }
-        ConceptExpr::Some(_, inner)
-        | ConceptExpr::All(_, inner)
-        | ConceptExpr::Max(_, _, inner)
-        | ConceptExpr::Not(inner) => forall_contains_counting_min(*inner, pool),
-        _ => false,
-    })
+    pool.any_subconcept(c, |expr| matches!(expr, ConceptExpr::Min(2.., _, _)))
 }
 
 /// `RUSTDL_SAT_FORALL_KEYS`: the opaque key class for `∀R.inner`. The monotonicity rule reads
@@ -8798,6 +8767,42 @@ fn add_signed_named_inclusions(internal: &InternalOntology, bs: &mut [FixedBitSe
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #900: both bounds of an exact cardinality hold the same filler, which each scan reads
+    /// once. Scans that walk the tree report the leaf `2^12` times, and at 60 levels never end.
+    #[test]
+    fn scans_read_a_shared_filler_once() {
+        let mut pool = ConceptPool::new();
+        let r = Role::named(RoleId::new(0));
+        let mut nested = |depth: usize| {
+            let leaf = pool.nominal(IndividualId::new(5));
+            (0..depth).fold(leaf, |c, _| {
+                let (least, most) = (pool.min(1, r, c), pool.max(1, r, c));
+                pool.and([least, most])
+            })
+        };
+        let (c, deep) = (nested(12), nested(60));
+        let (mut all, mut reachable) = (Vec::new(), Vec::new());
+        nominals_in(c, &pool, &mut all);
+        reachable_nominals_in(c, &pool, &mut reachable);
+        assert_eq!(all, [IndividualId::new(5)]);
+        assert_eq!(reachable, [IndividualId::new(5)]);
+        assert!(!forall_contains_counting_min(deep, &pool));
+        let two = pool.min(2, r, deep);
+        assert!(forall_contains_counting_min(pool.all(r, two), &pool));
+
+        // A disjunction hides its nominals from the second scan only.
+        let other = pool.nominal(IndividualId::new(6));
+        let either = pool.or([c, other]);
+        let some = pool.some(r, either);
+        all.clear();
+        reachable.clear();
+        nominals_in(some, &pool, &mut all);
+        reachable_nominals_in(some, &pool, &mut reachable);
+        all.sort_unstable();
+        assert_eq!(all, [5, 6].map(IndividualId::new));
+        assert!(reachable.is_empty());
+    }
 
     #[test]
     fn id_matrix_dense_and_sparse_are_semantically_identical() {

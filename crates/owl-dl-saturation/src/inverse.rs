@@ -628,7 +628,14 @@ pub(crate) fn compile(
         states: HashMap::new(),
         cut: false,
     };
+    let mut asserted: HashSet<u32> = HashSet::new();
+    let stands: HashMap<u32, (Signed, u32)> = marker_of.iter().map(|(&k, &m)| (m, k)).collect();
     for (t, in_engine) in told {
+        if let Some(&(r, c)) = stands.get(&t.head)
+            && !(t.guard == Some(c) && compiler.is_sub(t.role, r))
+        {
+            asserted.insert(t.head);
+        }
         compiler.triggers.push(t);
         if !in_engine {
             compiler.engine_trigger(t.role, t.guard, t.head);
@@ -698,7 +705,7 @@ pub(crate) fn compile(
     let states = compiler.states.iter();
     let stands_for: HashMap<u32, (Signed, u32)> = states
         .filter_map(|(&(s, c), &e)| Some((e, (s, c?))))
-        .chain(marker_of.iter().map(|(&k, &m)| (m, k)))
+        .chain(stands.into_iter().filter(|(m, _)| !asserted.contains(m)))
         .collect();
     let mut ups: HashMap<u32, Vec<u32>> = HashMap::new();
     for &(e, up) in &compiler.by_path {
@@ -1708,6 +1715,20 @@ mod tests {
         ));
         assert!(!c.has("A", "F") && !c.has("B", "F"));
         assert!(c.has("C", "F"), "C pushes both onto one successor");
+        for clash in [
+            "DisjointClasses(:D :E)",
+            "SubClassOf(ObjectIntersectionOf(:D :E :T) owl:Nothing)",
+        ] {
+            let c = Closure::of(&format!(
+                "{INV}SubClassOf(:A ObjectSomeValuesFrom(:r :T))\n\
+                 SubClassOf(:B ObjectSomeValuesFrom(:r :T))\n\
+                 SubClassOf(ObjectSomeValuesFrom(:s :A) :D)\n\
+                 SubClassOf(ObjectSomeValuesFrom(:s :B) :E)\n\
+                 SubClassOf(:C :A) SubClassOf(:C :B)\n{clash}"
+            ));
+            assert!(!c.empty("A") && !c.empty("B") && !c.empty("T"), "{clash}");
+            assert!(c.empty("C"), "{clash}");
+        }
     }
 
     #[test]
@@ -2007,6 +2028,103 @@ mod tests {
              SubClassOf(ObjectSomeValuesFrom(:r :D) :F)",
         );
         assert!(c.has("A", "F") && !c.has("B", "F") && !c.has("T", "D"));
+    }
+
+    #[test]
+    fn an_edge_told_through_an_inverse() {
+        // The successor of A gets the edge itself, also where a rule reads `∃q.U`.
+        let body = "InverseObjectProperties(:q :p)\n\
+             SubClassOf(:A ObjectSomeValuesFrom(:r :T)) SubClassOf(:B ObjectSomeValuesFrom(:r :T))\n\
+             SubClassOf(ObjectSomeValuesFrom(:s :A) ObjectSomeValuesFrom(:q :U))\n\
+             SubClassOf(ObjectSomeValuesFrom(:p :T) :D)\n\
+             SubClassOf(ObjectIntersectionOf(:U :D) :E)\n\
+             SubClassOf(ObjectSomeValuesFrom(:q :E) :C)\n\
+             SubClassOf(ObjectSomeValuesFrom(:r :C) :F)\n";
+        for reader in ["", "SubClassOf(ObjectSomeValuesFrom(:q :U) :K)"] {
+            let c = Closure::of(&format!("{INV}{body}{reader}"));
+            assert!(c.has("A", "F"), "{reader}");
+            assert!(!c.has("B", "F") && !c.has("T", "C") && !c.has("U", "D"));
+        }
+    }
+
+    #[test]
+    fn the_edge_that_says_more_is_kept() {
+        for edges in [
+            "SubClassOf(:A ObjectSomeValuesFrom(:r :T)) SubClassOf(:A ObjectSomeValuesFrom(:r :U))",
+            "SubClassOf(:A ObjectSomeValuesFrom(:r :U)) SubClassOf(:A ObjectSomeValuesFrom(:r :T))",
+        ] {
+            let c = Closure::of(&format!(
+                "{INV}{edges} SubClassOf(:U :T)\n\
+                 SubClassOf(ObjectSomeValuesFrom(:s :A) :D)\n\
+                 SubClassOf(ObjectIntersectionOf(:U :D) :E)\n\
+                 SubClassOf(ObjectSomeValuesFrom(:r :E) :F)"
+            ));
+            assert!(c.has("A", "F") && !c.has("U", "E"));
+        }
+        // The same class over a role and its super-role.
+        let c = Closure::of(&format!(
+            "{INV}InverseObjectProperties(:q :p) SubObjectPropertyOf(:q :r)\n\
+             SubClassOf(:A ObjectSomeValuesFrom(:r :T)) SubClassOf(:A ObjectSomeValuesFrom(:q :T))\n\
+             SubClassOf(ObjectSomeValuesFrom(:p :A) :D)\n\
+             SubClassOf(ObjectSomeValuesFrom(:q :D) :F)"
+        ));
+        assert!(c.has("A", "F") && !c.has("T", "D"));
+    }
+
+    #[test]
+    fn a_class_and_its_contexts_learn_from_each_other() {
+        // T learns G from its own successor, and only (T, D) is also in D.
+        let input = ontology(&format!(
+            "{INV}SubClassOf(:A ObjectSomeValuesFrom(:r :T))\n\
+             SubClassOf(ObjectSomeValuesFrom(:s :A) :D)\n\
+             SubClassOf(:T ObjectSomeValuesFrom(:r :U))\n\
+             SubClassOf(ObjectSomeValuesFrom(:s :T) :K)\n\
+             SubClassOf(ObjectIntersectionOf(:U :K) :V)\n\
+             SubClassOf(ObjectSomeValuesFrom(:r :V) :G)\n\
+             SubClassOf(ObjectIntersectionOf(:D :G) :E)\n\
+             SubClassOf(ObjectSomeValuesFrom(:r :E) :F)"
+        ));
+        let mut e = engine(&input);
+        e.run();
+        let inverse = e.rules.inverse.clone().expect("has an inverse");
+        let found = round(&e, &inverse, 100, None);
+        let id = |c: &str| {
+            let c = input
+                .vocabulary
+                .class_id(&format!("http://rustdl.test/{c}"));
+            c.expect("declared").index()
+        };
+        let has = |a, b| found.subsumers.contains(&(id(a), id(b)));
+        assert!(has("T", "G") && has("A", "F"), "in one round");
+        assert!(!has("T", "E") && !has("T", "D"));
+    }
+
+    #[test]
+    fn what_the_engine_adds_starts_another_round() {
+        // Merging the successors of a functional role is the engine's.
+        let c = Closure::of(&format!(
+            "{INV}{ROUND_TRIP}FunctionalObjectProperty(:q)\n\
+             SubClassOf(:F ObjectSomeValuesFrom(:q :B)) SubClassOf(:A ObjectSomeValuesFrom(:q :C))\n\
+             SubClassOf(ObjectIntersectionOf(:B :C) :G)\n\
+             SubClassOf(ObjectSomeValuesFrom(:q :G) :K)\n\
+             SubClassOf(ObjectSomeValuesFrom(:s :K) :U)\n\
+             SubClassOf(ObjectIntersectionOf(:T :U) :V)\n\
+             SubClassOf(ObjectSomeValuesFrom(:r :V) :W)"
+        ));
+        assert!(c.has("A", "K") && c.has("A", "W"));
+        assert!(!c.has("F", "K") && !c.has("T", "U"));
+    }
+
+    #[test]
+    fn reflexivity_and_self_are_for_their_role_only() {
+        let body = "SubClassOf(ObjectSomeValuesFrom(:r :A) :D)\n\
+             SubClassOf(ObjectSomeValuesFrom(:s :B) :E)\n";
+        let c = Closure::of(&format!("{INV}{body}ReflexiveObjectProperty(:q)"));
+        assert!(!c.has("A", "D") && !c.has("B", "E"));
+        let c = Closure::of(&format!(
+            "{INV}{body}SubClassOf(:A ObjectHasSelf(:q)) SubClassOf(:B ObjectHasSelf(:q))"
+        ));
+        assert!(!c.has("A", "D") && !c.has("B", "E"));
     }
 
     #[test]

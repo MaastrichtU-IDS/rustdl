@@ -957,6 +957,7 @@ fn run_classify(args: &ClassifyArgs, after_parse: impl FnOnce() -> bool) -> Resu
         warn_if_string_check_incomplete(h.stats().string_check_incomplete, "classify");
         note_trusted_wedge_consistency("classify", h.stats().relies_on_trusted_consistency);
         note_saturation_only("classify", *saturation_only && !h.completeness_guaranteed());
+        note_inverse_cut(h.stats().saturation_inverse_cut);
         note_universal_role(classify_universal_role(&h));
         note_data_case_split(classify_data_case_split(&h));
         note_nonsimple_out_of_profile(h.stats().nonsimple_out_of_profile);
@@ -967,6 +968,7 @@ fn run_classify(args: &ClassifyArgs, after_parse: impl FnOnce() -> bool) -> Resu
     note_trusted_wedge_consistency("classify", h.stats().relies_on_trusted_consistency);
     // On the pure-EL fragment the closure is the full answer (`completeness_guaranteed`).
     note_saturation_only("classify", *saturation_only && !h.completeness_guaranteed());
+    note_inverse_cut(h.stats().saturation_inverse_cut);
     warn_classify_incomplete(&h.stats(), pair_timeout_ms, global_timeout_ms);
     warn_if_hierarchy_blind(&h.stats());
     warn_if_abox_blind(h.stats().wedge_abox_blind);
@@ -1470,6 +1472,16 @@ fn note_saturation_only(command: &str, show: bool) {
              type, member or subsumption left out, may be wrong, and an inconsistency the \
              closure does not derive goes undetected (an inconsistent ontology entails \
              everything). Run without --saturation-only for the full answer."
+        );
+    }
+}
+
+fn note_inverse_cut(cut: bool) {
+    if cut {
+        eprintln!(
+            "note: RUSTDL_SAT_INVERSE stopped at a bound (RUSTDL_SAT_INVERSE_MAX contexts, or \
+             the size of the role chains): what it found is entailed, but it may have missed \
+             some."
         );
     }
 }

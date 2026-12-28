@@ -774,6 +774,9 @@ enum ProbeBy {
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Default)]
 pub struct ClassificationStats {
+    /// `RUSTDL_SAT_INVERSE`: a bound stopped the saturation's search through inverse roles.
+    /// What it derived is entailed; more might have been. Always false with the flag off.
+    pub saturation_inverse_cut: bool,
     /// Whether the gated classify consistency probe was ADMITTED (its layers
     /// actually ran) on this call. Diagnostic, and load-bearing for testing:
     /// admission is what `RUSTDL_CLASSIFY_PROBE_ON_INCOMPLETE` changes, and on a
@@ -2553,6 +2556,7 @@ fn classify_internal_with_timeout_impl(
     // a per-class satisfiability probe. Probes are independent so
     // they run in parallel via rayon.
     let mut stats = ClassificationStats {
+        saturation_inverse_cut: closure.inverse_cut(),
         fragment: analyze_fragment(internal),
         per_class_safe_count: prepared.per_class_safe_count(),
         per_class_unsafe_count: prepared.per_class_unsafe_count(),
@@ -2874,6 +2878,7 @@ fn classify_pure_el(
     let n = reported.len();
     let mut stats = ClassificationStats {
         pure_el_mode: true,
+        saturation_inverse_cut: closure.inverse_cut(),
         fragment,
         ..ClassificationStats::default()
     };

@@ -393,6 +393,8 @@ fn sat_inverse_func_merge_enabled() -> bool {
 
 /// `RUSTDL_SAT_INVERSE`: reason with inverse roles, by contexts for successors that depend on
 /// their parent (`inverse.rs`). Default OFF; `=1` turns it on. Not while proofs are recorded.
+pub use inverse::name_unions;
+
 #[must_use]
 pub fn sat_inverse_enabled() -> bool {
     std::env::var_os("RUSTDL_SAT_INVERSE").is_some_and(|v| v == "1")
@@ -1936,7 +1938,15 @@ impl WorklistEngine {
             // The contexts have the other rules of the engine, and a context with a class has
             // all that the class has. So what these rules drew from the results was known
             // there, and only a further rule can lead to more.
-            if aborted || late || !self.beyond_contexts {
+            // PROTOTYPE: `EXTRA=1` tries a second round.
+            let extra = n == 1 && std::env::var_os("EXTRA").is_some();
+            eprintln!(
+                "round {n}: {} subsumers {} empty, beyond {}",
+                found.subsumers.len(),
+                found.empty.len(),
+                self.beyond_contexts
+            );
+            if aborted || late || !self.beyond_contexts && !extra {
                 #[cfg(test)]
                 if !aborted && !late && !cut {
                     let more = inverse::round(self, &inverse, max, None);

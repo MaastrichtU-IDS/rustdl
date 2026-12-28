@@ -11,6 +11,8 @@
 //! [`compile`] turns role axioms into signed triggers before the saturation, [`round`] builds
 //! the contexts over a finished one.
 
+mod unions;
+pub use unions::name_unions;
 mod wanted;
 
 use std::cell::Cell;
@@ -608,6 +610,7 @@ pub(crate) fn compile(
     if !has_polarity_axioms(internal)
         && !through_chain
         && tseitin.forall_atomic_key_by_role.is_empty()
+        && (rules.disjunctions_by_class.is_empty() || !unions::enabled())
     {
         return None;
     }
@@ -1041,6 +1044,14 @@ struct Parts {
 struct Context {
     base: u32,
     class: bool,
+    /// 1 for a case and what is reached from it.
+    depth: u32,
+    /// `P`, one of [`Lists`].
+    key: u32,
+    cases: Vec<u32>,
+    waiters: Vec<u32>,
+    recheck: bool,
+    pending: bool,
     /// Wanted subsumers beyond the row of `base` and, for `(base, P)`, beyond the context of
     /// the class `base`; sorted.
     delta: Vec<u32>,
@@ -1150,7 +1161,8 @@ struct Round<'a> {
     class_of: Vec<Option<u32>>,
     lists: Lists,
     /// By base and one of `lists`.
-    by_key: HashMap<(u32, u32), u32>,
+    by_key: HashMap<(u32, u32, u32), u32>,
+    un: unions::Unions,
     todo: Vec<u32>,
     /// Whether contexts push. Before, the classes get what the added triggers say of them.
     pushing: bool,
@@ -1234,6 +1246,7 @@ impl<'a> Round<'a> {
             class_of: vec![None; n],
             lists: Lists::new(),
             by_key: HashMap::new(),
+            un: unions::Unions::new(engine),
             todo: Vec::new(),
             pushing: false,
             reported: HashSet::new(),
@@ -1265,7 +1278,8 @@ impl<'a> Round<'a> {
     fn read(&self, g: u32) -> bool {
         let i = g as usize;
         let e = self.engine;
-        !self.by_guard[i].is_empty()
+        self.un.relevant.contains(i)
+            || !self.by_guard[i].is_empty()
             || !e.disjoints_by_class[i].is_empty()
             || !e.conjunctive_by_body.by_body[i].is_empty()
             || !e.conjunctive_unsat_by_body.by_body[i].is_empty()
@@ -1577,21 +1591,35 @@ impl<'a> Round<'a> {
     }
 
     /// The context `(base, pushed)`, or `None` at the bound.
-    fn context(&mut self, base: u32, pushed: &[u32]) -> Option<u32> {
-        let raw = (base, self.lists.id(pushed));
-        if let Some(&c) = self.by_key.get(&raw) {
+    fn context(&mut self, base: u32, pushed: &[u32], depth: u32) -> Option<u32> {
+        let raw = self.lists.id(pushed);
+        if depth == 1
+            && self.un.twins
+            && let Some(&c) = self.by_key.get(&(base, raw, 0))
+        {
+            return Some(c);
+        }
+        if let Some(&c) = self.by_key.get(&(base, raw, depth)) {
             return Some(c);
         }
         let pushed = self.reduced(pushed);
-        let key = (base, self.lists.id(&pushed));
-        if let Some(&c) = self.by_key.get(&key) {
-            self.by_key.insert(raw, c);
+        let key = self.lists.id(&pushed);
+        if depth == 1
+            && self.un.twins
+            && let Some(&c) = self.by_key.get(&(base, key, 0))
+        {
+            return Some(c);
+        }
+        if let Some(&c) = self.by_key.get(&(base, key, depth)) {
+            self.by_key.insert((base, raw, depth), c);
             return Some(c);
         }
         let c = self.new_context(base, false)?;
+        self.contexts[c as usize].depth = depth;
+        self.contexts[c as usize].key = key;
         self.found.bytes += 64;
-        self.by_key.insert(raw, c);
-        self.by_key.insert(key, c);
+        self.by_key.insert((base, raw, depth), c);
+        self.by_key.insert((base, key, depth), c);
         if let Some(class) = self.class_of[base as usize] {
             self.contexts[class as usize].heirs.push(c);
             if self.contexts[class as usize].empty {
@@ -1600,6 +1628,10 @@ impl<'a> Round<'a> {
         }
         for &h in &pushed {
             self.add(c, h, true);
+        }
+        if self.un.on {
+            self.contexts[c as usize].recheck = true;
+            self.queue(c);
         }
         Some(c)
     }
@@ -1712,6 +1744,8 @@ impl<'a> Round<'a> {
                 continue;
             }
             ctx.empty = true;
+            self.un.woken.append(&mut ctx.waiters);
+            ctx.cases = Vec::new();
             ctx.expand = false;
             // Nothing more is asked of it.
             ctx.delta = Vec::new();
@@ -1759,6 +1793,7 @@ impl<'a> Round<'a> {
         self.contexts[c as usize].queued = false;
         let engine = self.engine;
         let mut to_parents: Vec<u32> = Vec::new();
+        let mut to_cases: Vec<u32> = Vec::new();
         while let Some(&entry) = self.contexts[c as usize]
             .log
             .get(self.contexts[c as usize].fired)
@@ -1784,6 +1819,12 @@ impl<'a> Round<'a> {
                 if t.bodies.iter().all(|b| self.holds(c, b.index())) {
                     self.add(c, t.head.index(), false);
                 }
+            }
+            if self.un.relevant.contains(gi) {
+                self.contexts[c as usize].recheck = true;
+            }
+            if !inherited && !self.contexts[c as usize].cases.is_empty() {
+                to_cases.push(g);
             }
             let (mut up, mut down) = (false, false);
             for &(s, _) in &self.by_guard[gi] {
@@ -1814,6 +1855,15 @@ impl<'a> Round<'a> {
                 self.queue(heir);
             }
             self.expand(c);
+        }
+        for g in to_cases {
+            for k in 0..self.contexts[c as usize].cases.len() {
+                let case = self.contexts[c as usize].cases[k];
+                self.add(case, g, true);
+            }
+        }
+        if std::mem::take(&mut self.contexts[c as usize].recheck) {
+            self.check_unions(c);
         }
         self.settle(c);
     }
@@ -1903,7 +1953,8 @@ impl<'a> Round<'a> {
                 if pushed.is_empty() {
                     continue;
                 }
-                if let Some(child) = self.context(e.target, &pushed) {
+                let depth = self.contexts[c as usize].depth;
+                if let Some(child) = self.context(e.target, &pushed, depth) {
                     self.link(c, role, child);
                 }
                 if self.contexts[c as usize].empty {
@@ -2009,7 +2060,12 @@ impl<'a> Round<'a> {
 
     /// Work off the queue. False if a limit was reached.
     fn drain(&mut self) -> bool {
-        while let Some(c) = self.todo.pop() {
+        loop {
+            while let Some(w) = self.un.woken.pop() {
+                self.contexts[w as usize].recheck = true;
+                self.queue(w);
+            }
+            let Some(c) = self.todo.pop() else { break };
             self.step(c);
             if self.clock.tick() {
                 return false;
@@ -2028,11 +2084,12 @@ impl<'a> Round<'a> {
                 return false;
             }
             if !self.is_empty(x)
-                && !self.edges(x).is_empty()
+                && (!self.edges(x).is_empty() || self.un.on && !self.unions_of_base(x).is_empty())
                 && let Some(c) = self.new_context(x, true)
             {
                 self.class_of[x as usize] = Some(c);
                 self.contexts[c as usize].expand = true;
+                self.contexts[c as usize].recheck = self.un.on;
                 self.queue(c);
             }
         }
@@ -2049,7 +2106,7 @@ impl<'a> Round<'a> {
                 }
             }
         }
-        true
+        self.split_all()
     }
 }
 
@@ -2070,6 +2127,7 @@ pub(crate) fn round(
     }
     let mut r = Round::new(engine, inverse, max_contexts, clock);
     let _ = r.find_wanted().is_some() && r.run();
+    r.union_report();
     r.found.late = r.clock.late.get();
     r.found.contexts = r.contexts.len();
     r.found.bytes += r.lists.bytes;

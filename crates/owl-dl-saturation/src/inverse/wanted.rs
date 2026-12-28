@@ -179,6 +179,14 @@ impl Round<'_> {
                 a.want_everywhere(g);
             }
         }
+        if self.un.on && !self.un.lazy {
+            for i in 0..self.un.all.len() {
+                a.want_everywhere(self.un.all[i].source);
+                for k in 0..self.un.all[i].members.len() {
+                    a.want_everywhere(self.un.all[i].members[k]);
+                }
+            }
+        }
         loop {
             if self.clock.late() {
                 return None;
@@ -196,6 +204,14 @@ impl Round<'_> {
                 self.hand_back(&mut a, base, d, class);
                 if self.clock.tick() {
                     return None;
+                }
+            }
+            if self.un.on && self.un.lazy {
+                for u in &self.un.all {
+                    let hot = |&d: &u32| self.row(d).iter().any(|&g| a.pushed.anywhere(g));
+                    if u.members.iter().all(hot) {
+                        a.want_everywhere(u.source);
+                    }
                 }
             }
             if a.new_all.is_empty() {
@@ -228,6 +244,12 @@ impl Round<'_> {
         heads.sort_unstable();
         heads.dedup();
         let mut todo: Vec<u32> = Vec::new();
+        if self.un.on {
+            heads.extend(self.un.all.iter().flat_map(|u| u.members.iter().copied()));
+            heads.extend(self.un.all.iter().map(|u| u.source));
+            heads.sort_unstable();
+            heads.dedup();
+        }
         for h in heads {
             if self.clock.tick() {
                 return None;

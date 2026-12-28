@@ -952,6 +952,7 @@ fn run_classify(args: &ClassifyArgs, after_parse: impl FnOnce() -> bool) -> Resu
         warn_if_hierarchy_blind(&h.stats());
         warn_if_abox_blind(h.stats().wedge_abox_blind);
         warn_if_tbox_individuals_unseeded(h.stats().tbox_individuals_unseeded_count);
+        warn_if_models_unchecked();
         warn_if_clauses_refused(h.stats().wedge_clauses_refused, "RUSTDL_HYPERTABLEAU=0");
         warn_if_clauses_deferred(h.stats().wedge_clauses_deferred);
         warn_if_complex_disjoint_unverified(h.stats().complex_disjoint_unverified, "classify");
@@ -972,6 +973,7 @@ fn run_classify(args: &ClassifyArgs, after_parse: impl FnOnce() -> bool) -> Resu
     warn_if_hierarchy_blind(&h.stats());
     warn_if_abox_blind(h.stats().wedge_abox_blind);
     warn_if_tbox_individuals_unseeded(h.stats().tbox_individuals_unseeded_count);
+    warn_if_models_unchecked();
     warn_if_clauses_refused(h.stats().wedge_clauses_refused, "RUSTDL_HYPERTABLEAU=0");
     warn_if_clauses_deferred(h.stats().wedge_clauses_deferred);
     warn_if_complex_disjoint_unverified(h.stats().complex_disjoint_unverified, "classify");
@@ -1160,6 +1162,19 @@ fn warn_if_abox_blind(blind: bool) {
              unsatisfiable class that depends on an individual's facts may be missing \
              (#533). RUSTDL_CLASSIFY_WEDGE_ABOX_DEMOTE=1 decides those classes on the \
              main tableau, at a time cost."
+        );
+    }
+}
+
+/// #896: under `RUSTDL_WEDGE_DISTRUST_INVALID` the checked models are safe, so say how many
+/// were trusted without a verdict (`unvalidatable` in the JSON output).
+fn warn_if_models_unchecked() {
+    let unchecked = owl_dl_reasoner::wedge_block_validation().unvalidatable;
+    if unchecked > 0 && owl_dl_reasoner::wedge_distrust_invalid_enabled() {
+        eprintln!(
+            "\n⚠  NOT GUARANTEED COMPLETE: the block check could not judge {unchecked} \
+             wedge model(s), which were trusted, so a subsumption or an unsatisfiable \
+             class may be missing (#896)."
         );
     }
 }

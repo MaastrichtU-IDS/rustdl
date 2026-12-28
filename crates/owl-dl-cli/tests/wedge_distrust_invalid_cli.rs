@@ -21,7 +21,7 @@ fn run(
         .join(format!("distrust_{}_{name}.ofn", std::process::id()));
     std::fs::write(
         &path,
-        format!("Prefix(:=<http://t/>)\nPrefix(owl:=<http://www.w3.org/2002/07/owl#>)\nOntology(<http://t/x>\n{body}\n)\n"),
+        format!("Prefix(:=<http://t/>)\nPrefix(owl:=<http://www.w3.org/2002/07/owl#>)\nPrefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)\nOntology(<http://t/x>\n{body}\n)\n"),
     )
     .unwrap();
     let mut c = Command::new(env!("CARGO_BIN_EXE_rustdl"));
@@ -365,6 +365,62 @@ fn the_second_search_changes_no_answer() {
 }
 
 /// Alone it does nothing: the check it needs is off.
+/// The frame's `C0`, asked for by the chain, implies `DEF` by something the wedge's clauses
+/// do not state: a repaired model of the clauses is then no answer, and neither are its
+/// labels for another class.
+#[test]
+fn a_repaired_model_does_not_stand_for_what_the_clauses_leave_out() {
+    const RANGE: &str = "DatatypeRestriction(xsd:integer xsd:minInclusive \"0\"^^xsd:integer xsd:maxInclusive \"1\"^^xsd:integer)";
+    let wide = |last: &str| {
+        let ors =
+            "ObjectUnionOf(:Aa :Ab :Ac) ObjectUnionOf(:Ba :Bb :Bc) ObjectUnionOf(:Ca :Cb :Cc)";
+        format!(
+            "SubClassOf(:C0 ObjectIntersectionOf({ors} {last}))
+             SubClassOf(ObjectIntersectionOf({ors} {last}) :DEF)"
+        )
+    };
+    for (name, stated, extra) in [
+        (
+            "covered",
+            true,
+            "SubClassOf(:C0 ObjectUnionOf(:Q :DEF)) DisjointClasses(:C0 :Q)".to_owned(),
+        ),
+        ("wide", false, wide("ObjectUnionOf(:Da :Db :Dc)")),
+        (
+            "count",
+            false,
+            format!(
+                "SubClassOf(:C0 DataMinCardinality(3 :d))
+                 SubClassOf(:C0 ObjectUnionOf(DataAllValuesFrom(:d {RANGE}) :DEF))"
+            ),
+        ),
+        (
+            "disjoint",
+            false,
+            "DisjointDataProperties(:d :e) SubClassOf(:C0 DataHasValue(:d \"1\"^^xsd:integer))
+             SubClassOf(:C0 ObjectUnionOf(DataHasValue(:e \"1\"^^xsd:integer) :DEF))"
+                .to_owned(),
+        ),
+    ] {
+        let body = format!(
+            "{}\nSubClassOf(:C0 ObjectSomeValuesFrom(:r :C7))\n{extra}",
+            frame(Form::Subrole, 2)
+        );
+        let v = classify(name, &body, ON);
+        assert!(found_invalid(&v), "{name}: {v}");
+        // (An `Unsat` of the second search counts as well.)
+        assert!(repaired(&v) > 0 || !stated, "{name}: {v}");
+        assert!(
+            has(&v, "C10", "DEF") || (has(&v, "C10", "C0") && has(&v, "C0", "DEF")),
+            "{name}: {v}"
+        );
+    }
+}
+
+fn found_invalid(v: &serde_json::Value) -> bool {
+    v["wedge_block_validation"]["invalid"].as_u64().unwrap() > 0
+}
+
 #[test]
 fn the_second_search_needs_the_flag() {
     let on = [("RUSTDL_WEDGE_INVALID_REPAIR", "1")];
@@ -493,4 +549,52 @@ fn snapshot_replay_is_not_used() {
         let v = classify("snapshot", body, &[&snap[..], &[on]].concat());
         assert!(!has(&v, "A", "B") && has(&v, "D", "B"), "{v}");
     }
+}
+
+/// The wedge counts no data values, so its model of `C` has the empty disjunct, and pruning
+/// by it never asked for `C ⊑ DEF`. With any setting.
+#[test]
+fn a_class_that_counts_data_values_is_pruned_on_the_main_tableaus_labels() {
+    let body = |n: u32| {
+        format!(
+            "SubClassOf(:C DataMinCardinality({n} :d)) SubClassOf(:B :C)
+             SubClassOf(:C ObjectUnionOf(DataAllValuesFrom(:d DatatypeRestriction(xsd:integer xsd:minInclusive \"0\"^^xsd:integer xsd:maxInclusive \"1\"^^xsd:integer)) :DEF))"
+        )
+    };
+    for env in [&[][..], ON] {
+        let v = classify("datacount3", &body(3), env);
+        assert!(has(&v, "C", "DEF"), "{v}");
+        assert!(has(&v, "B", "C"), "{v}");
+        let v = classify("datacount2", &body(2), env);
+        assert!(!has(&v, "C", "DEF"), "{v}");
+    }
+}
+
+/// A trusted model that the check cannot judge shows in the text output too: its body reads
+/// two steps.
+#[test]
+fn a_model_that_cannot_be_checked_is_mentioned() {
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("distrust_text_{}.ofn", std::process::id()));
+    let body = "SubClassOf(:A ObjectSomeValuesFrom(:r :A))
+        SubClassOf(ObjectSomeValuesFrom(:r ObjectSomeValuesFrom(:r :B)) :D)
+        SubClassOf(:A ObjectUnionOf(:B :C))";
+    std::fs::write(
+        &path,
+        format!("Prefix(:=<http://t/>)\nOntology(<http://t/x>\n{body}\n)\n"),
+    )
+    .unwrap();
+    let text = |flag: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_rustdl"))
+            .args(["classify"])
+            .arg(&path)
+            .env("RUSTDL_WEDGE_DISTRUST_INVALID", flag)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let (on, off) = (text("1"), text("0"));
+    std::fs::remove_file(&path).unwrap();
+    assert!(on.contains("the block check could not judge"), "{on}");
+    assert!(!off.contains("the block check could not judge"), "{off}");
 }

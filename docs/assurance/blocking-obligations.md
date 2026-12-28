@@ -192,12 +192,34 @@ First the wedge searches once more (`RUSTDL_WEDGE_INVALID_REPAIR=0` skips this).
 finished branch it runs the same check, lets only an equal pair block the nodes at fault
 (equal labels, equal parents, equal roles between them), and goes on with the work those
 blocks held back. Refusing a block removes no model, so an `Unsat` from there is as sound
-as any other. A `Sat` is used only if its graph passes the whole check. Every other
-outcome (a cut, a graph still invalid or not judged) is thrown away, and the first,
-invalid one goes to the table below. The repair is given up at 16 rounds and nodes, and
-not begun where more than 16 nodes are at fault. A class whose own model is invalid but
+as any other. A `Sat` is used only if its graph passes the whole check and the clauses
+state the whole ontology. Every other outcome (a cut, a graph still invalid or not judged)
+is thrown away, and the first, invalid one goes to the table below. The repair is given up
+at 16 rounds and nodes, or after 64 times the clause matches of the first search (of 1,000
+if it made fewer), and not begun where more than 16 nodes are at fault. A class whose own model is invalid but
 that labels a node of a model repaired earlier in the run takes that node's labels: every
 clause was matched there. `wedge_block_validation.repaired` counts both.
+
+The check reads clauses, so a graph that passes it is a model of the clauses. The main
+tableau can still know better where clausification left something out.
+`owl_dl_core::clause_coverage::gaps` decides that for the ontology: no repaired `Sat` is
+used, and no labels are kept or taken, if it finds any of
+
+- a clause deferred by the clausifier or refused by the matcher, or a complex member of a
+  disjointness left out by the first of two runs (#613);
+- a data range on a property that some axiom asks a value of, directly or through its sub-
+  and superproperties. The wedge reads a range as a class name: it does not count its
+  values, split it, or see that disjoint properties share one;
+- a nominal in the TBox or RBox. Without one, no node stands for an individual, and the
+  graph can be put beside any model of the ABox, whose facts the wedge may not have;
+- a reflexive role, the universal role, a counting restriction on a non-simple role, a
+  chain or transitive role that was not encoded, a functional role without its `≤1` clause;
+- a role hierarchy that the engine ignores for its size, or `RUSTDL_TAUTOLOGY_SKIP`;
+- for the consistency wedge also a negative property assertion.
+
+The list is an allow-list in code: it matches every kind of axiom and class expression, so
+a new kind must be judged before it compiles. It does not include what conversion dropped,
+which no engine sees and `dropped` reports.
 
 | Evidence | With an invalid model | If that is cut |
 |---|---|---|

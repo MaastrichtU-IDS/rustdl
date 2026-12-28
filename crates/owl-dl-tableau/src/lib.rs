@@ -9537,9 +9537,11 @@ pub fn wedge_check_unravelling_enabled() -> bool {
 
 /// #896 `RUSTDL_WEDGE_INVALID_REPAIR` (default ON, `=0` reverts). It does nothing without
 /// [`wedge_distrust_invalid_enabled`]. Before an *invalid* `Sat` is dropped, the wedge
-/// searches once more and refuses the blocks that broke the model. Only an `Unsat` or a
-/// graph that passes the whole check is taken from that; otherwise the main tableau is
-/// asked as before. A class with a node in a graph found that way takes it from there.
+/// searches once more and refuses the blocks that broke the model, for at most a multiple
+/// of the first search's clause matches. Taken from that are an `Unsat` and, if the clauses
+/// state the whole ontology (`owl_dl_core::clause_coverage`), a graph that passes the whole
+/// check; otherwise the main tableau is asked as before. A class with a node in a graph
+/// found that way takes it from there.
 #[must_use]
 pub fn wedge_invalid_repair_enabled() -> bool {
     std::env::var_os("RUSTDL_WEDGE_INVALID_REPAIR").is_none_or(|v| v != "0")
@@ -9575,7 +9577,7 @@ pub struct WedgeBlockValidation {
     /// block can be invalid).
     pub back_readable_exits: u64,
     /// #896: invalid exits whose search, repeated without the blocks at fault, gave an
-    /// answer that needs no trust ([`wedge_invalid_repair_enabled`]), and those of a class
+    /// answer that was used ([`wedge_invalid_repair_enabled`]), and those of a class
     /// that a model found that way already has at some node. Counted in `invalid` too.
     pub repaired: u64,
 }

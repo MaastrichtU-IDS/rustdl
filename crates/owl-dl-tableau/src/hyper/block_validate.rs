@@ -1400,7 +1400,7 @@ mod tests {
             let mut e = engine(clauses);
             e.enable_block_validation();
             if repair {
-                e.enable_invalid_repair();
+                e.enable_invalid_repair(true);
             }
             e
         };
@@ -1462,6 +1462,62 @@ mod tests {
         assert!(e.equal_only.is_none(), "the first engine");
     }
 
+    /// Where the clauses leave something out, only an `Unsat` of the second search counts:
+    /// its model stays the caller's to decide, and lends no class its labels.
+    #[test]
+    fn a_repaired_model_of_partial_clauses_is_not_taken() {
+        let known = std::sync::Arc::new(super::super::VerifiedNodes::new(cls(0)));
+        let ask = |clauses: &[DlClause], sat: bool| {
+            let build = || {
+                let mut e = engine(clauses);
+                e.enable_block_validation();
+                e.enable_invalid_repair(sat);
+                e.share_verified_nodes(std::sync::Arc::clone(&known), cls(6));
+                e
+            };
+            let (r, e) = HyperEngine::probe_with_fallback(build, 64, None, None);
+            (r, e.last_block_verdict(), e.borrowed_labels.is_some())
+        };
+        let mut clauses = pair2(true);
+        let invalid = (HyperResult::Sat, Some(BlockExitVerdict::Invalid), false);
+        assert_eq!(ask(&clauses, false), invalid);
+        assert!(known.get(cls(6)).is_none(), "left nothing");
+        assert_eq!(
+            ask(&clauses, true),
+            (HyperResult::Sat, Some(BlockExitVerdict::Validated), false)
+        );
+        assert!(known.get(cls(6)).is_some());
+        assert_eq!(ask(&clauses, false), invalid, "nor takes what is there");
+        clauses.push(DlClause {
+            body: vec![Atom::Class(cls(0), X), Atom::Class(cls(6), X)],
+            head: vec![],
+        });
+        assert_eq!(ask(&clauses, false).0, HyperResult::Unsat);
+    }
+
+    /// The second search stops after a multiple of the first one's clause matches.
+    #[test]
+    fn the_second_search_is_bounded_by_the_first() {
+        use super::super::{LEAST_REPAIR_MATCHES, MOST_REPAIR_MATCHES};
+        let clauses = copies(3);
+        let (_, first) = probe(&clauses, false);
+        assert_eq!(first.most_matches, u64::MAX);
+        let (_, second) = probe(&clauses, true);
+        assert!(second.equal_only.is_some());
+        let base = first.stats().match_attempts.max(LEAST_REPAIR_MATCHES);
+        assert_eq!(second.most_matches, base * MOST_REPAIR_MATCHES);
+
+        let needed = first.stats().match_attempts;
+        for (most, answer) in [
+            (needed, HyperResult::Sat),
+            (needed / 2, HyperResult::Stalled),
+        ] {
+            let mut e = engine(&clauses);
+            e.most_matches = most;
+            assert_eq!(e.decide(64), answer);
+        }
+    }
+
     /// `n` independent copies of the frame of [`pair2`], each with its own names, all
     /// started from the root.
     fn copies(n: u32) -> Vec<DlClause> {
@@ -1505,7 +1561,7 @@ mod tests {
             let build = || {
                 let mut e = engine(&clauses);
                 e.enable_block_validation();
-                e.enable_invalid_repair();
+                e.enable_invalid_repair(true);
                 e.share_verified_nodes(std::sync::Arc::clone(&known), cls(500));
                 e
             };
@@ -1549,7 +1605,7 @@ mod tests {
             let build = || {
                 let mut e = engine(&clauses);
                 e.enable_block_validation();
-                e.enable_invalid_repair();
+                e.enable_invalid_repair(true);
                 e.share_verified_nodes(std::sync::Arc::clone(&known), class);
                 e
             };

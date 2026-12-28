@@ -1345,6 +1345,11 @@ pub struct HyperEngine<'c> {
     /// #896: search again when a `Sat`'s graph is not a model. Set by the caller, which
     /// acts on the verdict ([`Self::enable_invalid_repair`]).
     repair_invalid: bool,
+    /// #896: use a `Sat` of that search, too.
+    repaired_sat: bool,
+    /// #896: the clause matches ([`SearchStats::match_attempts`]) after which this search
+    /// gives up.
+    most_matches: u64,
     /// #896: this is that second search ([`Self::repair_blocks`]): the nodes that only a
     /// pair the block check cannot object to may block ([`Self::blocks_equally`]). An entry
     /// that outlives its node (a branch restored) only refuses a block.
@@ -3193,6 +3198,12 @@ impl VerifiedNodes {
 /// (`ore_ont_1603`).
 const MOST_REPAIR_WORK: usize = 16;
 
+/// #896: the second search may match clauses this many times as often as the first, or as
+/// [`LEAST_REPAIR_MATCHES`] if that was less. A count, so the answer does not depend on the
+/// clock; past it the first answer stands and the caller asks the main tableau.
+const MOST_REPAIR_MATCHES: u64 = 64;
+const LEAST_REPAIR_MATCHES: u64 = 1_000;
+
 /// Refusals of the droppable guards in one attempt.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct GuardRefusals {
@@ -3291,9 +3302,10 @@ impl<'c> HyperEngine<'c> {
     /// [`Self::probe_guarded`], and where its `Sat` rests on a graph that is not a model
     /// (#896, [`Self::enable_invalid_repair`]), the same search again, which now undoes the
     /// blocks at fault before it accepts a branch ([`Self::repair_blocks`]). The second
-    /// answer replaces the first only if it needs no trust: `Unsat`, which refusing a block
-    /// cannot cause, or a `Sat` whose graph passes the whole check. Otherwise the first
-    /// stands, invalid as it is.
+    /// answer replaces the first only if it is `Unsat`, which refusing a block cannot cause,
+    /// or, where the clauses state the whole ontology, a `Sat` whose graph passes the whole
+    /// check. Otherwise, also after [`MOST_REPAIR_MATCHES`], the first stands, invalid as it
+    /// is.
     fn probe_attempts(
         build: impl Fn() -> Self,
         deadline: Option<Instant>,
@@ -3312,7 +3324,8 @@ impl<'c> HyperEngine<'c> {
         {
             return (result, engine);
         }
-        if let Some((nodes, class)) = &engine.verified
+        if engine.repaired_sat
+            && let Some((nodes, class)) = &engine.verified
             && let Some(labels) = nodes.get(*class)
         {
             engine.borrowed_labels = Some(labels);
@@ -3329,9 +3342,12 @@ impl<'c> HyperEngine<'c> {
         let mut again = build();
         again.set_block_guards(engine.block_guards);
         again.equal_only = Some(Vec::new());
+        let first = engine.stats.match_attempts.max(LEAST_REPAIR_MATCHES);
+        again.most_matches = first.saturating_mul(MOST_REPAIR_MATCHES);
         let slice_end = budget.map(|slice| Instant::now() + slice);
         let answer = decide(&mut again, earlier(slice_end, hard));
-        let model = answer == HyperResult::Sat
+        let model = engine.repaired_sat
+            && answer == HyperResult::Sat
             && again.last_block_verdict == Some(BlockExitVerdict::Validated);
         if answer != HyperResult::Unsat && !model {
             engine.dropped_time += start.elapsed().saturating_sub(dropped_time);
@@ -3519,6 +3535,8 @@ impl<'c> HyperEngine<'c> {
             block_validate: crate::wedge_block_validate_enabled(),
             check_unravelling: false,
             repair_invalid: false,
+            repaired_sat: false,
+            most_matches: u64::MAX,
             equal_only: None,
             verified: None,
             borrowed_labels: None,
@@ -3679,6 +3697,8 @@ impl<'c> HyperEngine<'c> {
             block_validate: crate::wedge_block_validate_enabled(),
             check_unravelling: false,
             repair_invalid: false,
+            repaired_sat: false,
+            most_matches: u64::MAX,
             equal_only: None,
             verified: None,
             borrowed_labels: None,
@@ -6281,6 +6301,9 @@ impl<'c> HyperEngine<'c> {
                     return HyperResult::Stalled;
                 }
             }
+            if self.stats.match_attempts > self.most_matches {
+                return HyperResult::Stalled;
+            }
             if steps.is_multiple_of(MERGE_CHURN_STRIDE) && self.merge_churn(churn_base) {
                 self.stats.merge_churn_stops += 1;
                 if std::env::var_os("RUSTDL_TRACE").is_some() {
@@ -7855,6 +7878,8 @@ impl<'c> HyperEngine<'c> {
             block_validate: crate::wedge_block_validate_enabled(),
             check_unravelling: false,
             repair_invalid: false,
+            repaired_sat: false,
+            most_matches: u64::MAX,
             equal_only: None,
             verified: None,
             borrowed_labels: None,
@@ -8175,9 +8200,12 @@ impl<'c> HyperEngine<'c> {
 
     /// #896: for a caller that will not use an invalid `Sat`: have the
     /// `probe_with_fallback` family look for a model before giving up
-    /// ([`Self::probe_attempts`]). Needs one of the two checks above.
-    pub fn enable_invalid_repair(&mut self) {
+    /// ([`Self::probe_attempts`]). Needs one of the two checks above. `sat`: the clauses
+    /// state the whole ontology, so a graph that satisfies them is a model; without it
+    /// only an `Unsat` of the second search is used.
+    pub fn enable_invalid_repair(&mut self, sat: bool) {
         self.repair_invalid = true;
+        self.repaired_sat = sat;
     }
 
     /// #896: for a probe of `class` alone. Many classes can share the part of the graph

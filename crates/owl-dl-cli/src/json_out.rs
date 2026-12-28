@@ -447,6 +447,10 @@ pub(crate) struct ClassifyJson {
     /// separate from `incomplete`; the command also prints a stderr note. Added without
     /// a `schema_version` bump.
     pub(crate) nonsimple_out_of_profile: usize,
+    /// `RUSTDL_SAT_INVERSE=1` only, absent without it: how often it stopped before its end.
+    /// Added without a `schema_version` bump.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) saturation_inverse_cuts: Option<InverseCutsJson>,
 }
 
 /// `shared_model` in `classify --json` (`RUSTDL_SHARED_MODEL=1`).
@@ -709,6 +713,10 @@ pub(crate) struct ConsistentJson {
     /// separate from `incomplete`; the command also prints a stderr note. Added without
     /// a `schema_version` bump.
     pub(crate) nonsimple_out_of_profile: usize,
+    /// `RUSTDL_SAT_INVERSE=1` only, absent without it: how often it stopped before its end.
+    /// Added without a `schema_version` bump.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) saturation_inverse_cuts: Option<InverseCutsJson>,
 }
 
 /// One entry of `VerifyElJson::violations`.
@@ -876,6 +884,10 @@ pub(crate) struct RealizeJson {
     /// certified. Voids `completeness_guaranteed` where the
     /// surface has one. See `owl_dl_core::convert::data_case_split_risk`.
     pub(crate) data_case_split_risk: bool,
+    /// `RUSTDL_SAT_INVERSE=1` only, absent without it: how often it stopped before its end.
+    /// Added without a `schema_version` bump.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) saturation_inverse_cuts: Option<InverseCutsJson>,
 }
 
 // `struct_excessive_bools`: each bool is a field of the published JSON schema.
@@ -938,6 +950,10 @@ pub(crate) struct DisjointJson {
     /// certified. Voids `completeness_guaranteed` where the
     /// surface has one. See `owl_dl_core::convert::data_case_split_risk`.
     pub(crate) data_case_split_risk: bool,
+    /// `RUSTDL_SAT_INVERSE=1` only, absent without it: how often it stopped before its end.
+    /// Added without a `schema_version` bump.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) saturation_inverse_cuts: Option<InverseCutsJson>,
 }
 
 // `struct_excessive_bools`: each bool is a field of the published JSON schema.
@@ -1020,6 +1036,10 @@ pub(crate) struct SatExprJson {
     /// certified. Voids `completeness_guaranteed` where the
     /// surface has one. See `owl_dl_core::convert::data_case_split_risk`.
     pub(crate) data_case_split_risk: bool,
+    /// `RUSTDL_SAT_INVERSE=1` only, absent without it: how often it stopped before its end.
+    /// Added without a `schema_version` bump.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) saturation_inverse_cuts: Option<InverseCutsJson>,
 }
 
 // `struct_excessive_bools`: each bool is a field of the published JSON schema.
@@ -1102,6 +1122,10 @@ pub(crate) struct SubclassExprJson {
     /// certified. Voids `completeness_guaranteed` where the
     /// surface has one. See `owl_dl_core::convert::data_case_split_risk`.
     pub(crate) data_case_split_risk: bool,
+    /// `RUSTDL_SAT_INVERSE=1` only, absent without it: how often it stopped before its end.
+    /// Added without a `schema_version` bump.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) saturation_inverse_cuts: Option<InverseCutsJson>,
 }
 
 // `struct_excessive_bools`: each bool is a field of the published JSON schema.
@@ -1167,11 +1191,16 @@ pub(crate) struct InstancesExprJson {
     /// certified. Voids `completeness_guaranteed` where the
     /// surface has one. See `owl_dl_core::convert::data_case_split_risk`.
     pub(crate) data_case_split_risk: bool,
+    /// `RUSTDL_SAT_INVERSE=1` only, absent without it: how often it stopped before its end.
+    /// Added without a `schema_version` bump.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) saturation_inverse_cuts: Option<InverseCutsJson>,
 }
 
 #[must_use]
 pub(crate) fn build_sat_expr_json(v: &owl_dl_reasoner::CeVerdict) -> SatExprJson {
     SatExprJson {
+        saturation_inverse_cuts: inverse_cuts_json(),
         schema_version: SCHEMA_VERSION,
         universal_role_ordinary: v.universal_role_ordinary(),
         data_case_split_risk: v.data_case_split_risk(),
@@ -1190,6 +1219,7 @@ pub(crate) fn build_sat_expr_json(v: &owl_dl_reasoner::CeVerdict) -> SatExprJson
 #[must_use]
 pub(crate) fn build_subclass_expr_json(v: &owl_dl_reasoner::CeVerdict) -> SubclassExprJson {
     SubclassExprJson {
+        saturation_inverse_cuts: inverse_cuts_json(),
         schema_version: SCHEMA_VERSION,
         universal_role_ordinary: v.universal_role_ordinary(),
         data_case_split_risk: v.data_case_split_risk(),
@@ -1210,6 +1240,7 @@ pub(crate) fn build_instances_expr_json(r: &owl_dl_reasoner::CeInstances) -> Ins
     let mut instances = r.individuals().to_vec();
     instances.sort();
     InstancesExprJson {
+        saturation_inverse_cuts: inverse_cuts_json(),
         schema_version: SCHEMA_VERSION,
         universal_role_ordinary: r.universal_role_ordinary(),
         data_case_split_risk: r.data_case_split_risk(),
@@ -1287,6 +1318,7 @@ pub(crate) fn build_classify_json(
     direct_subsumptions.dedup();
 
     ClassifyJson {
+        saturation_inverse_cuts: inverse_cuts_json(),
         schema_version: SCHEMA_VERSION,
         universal_role_ordinary: stats.universal_role_ordinary && !stats.inconsistent,
         data_case_split_risk: stats.data_case_split_risk && !stats.inconsistent,
@@ -1348,6 +1380,7 @@ pub(crate) fn build_classify_json(
 #[must_use]
 pub(crate) fn parse_timed_out_classify_json() -> ClassifyJson {
     ClassifyJson {
+        saturation_inverse_cuts: inverse_cuts_json(),
         schema_version: SCHEMA_VERSION,
         universal_role_ordinary: false,
         data_case_split_risk: false,
@@ -1394,6 +1427,27 @@ pub(crate) fn parse_timed_out_classify_json() -> ClassifyJson {
     }
 }
 
+/// How many saturations of this run `RUSTDL_SAT_INVERSE` left early. What they derived holds,
+/// but a subsumption, an unsatisfiable class or an inconsistency that needs an inverse role may
+/// be missing, unless another engine found it.
+#[derive(Serialize)]
+pub(crate) struct InverseCutsJson {
+    /// At a bound: its contexts (`RUSTDL_SAT_INVERSE_MAX`), what they store, or the size or
+    /// nesting of the classes it compiles. Not part of `incomplete`: a longer run changes
+    /// nothing.
+    pub(crate) bound: u64,
+    /// At a deadline. `classify` also sets `incomplete` if this was the saturation that its
+    /// answer rests on.
+    pub(crate) deadline: u64,
+}
+
+fn inverse_cuts_json() -> Option<InverseCutsJson> {
+    owl_dl_reasoner::sat_inverse_enabled().then(|| {
+        let (bound, deadline) = owl_dl_reasoner::saturation_inverse_cuts();
+        InverseCutsJson { bound, deadline }
+    })
+}
+
 /// `(incomplete, prep_timed_out, conversion_timed_out)`: something was cut anywhere
 /// (a deadline, the node cap, the decision-depth limit, a `NoVerdict` or a tail skip:
 /// see `ClassifyJson::incomplete`), a deadline fired during preparation, and one fired
@@ -1402,7 +1456,7 @@ pub(crate) fn parse_timed_out_classify_json() -> ClassifyJson {
 /// the converse.
 fn deadline_flags(stats: &owl_dl_reasoner::ClassificationStats) -> (bool, bool, bool) {
     (
-        stats.timed_out_pairs > 0 || stats.wedge_refire_cut,
+        stats.timed_out_pairs > 0 || stats.wedge_refire_cut || stats.saturation_inverse_late,
         stats.prep_timed_out,
         stats.conversion_timed_out,
     )
@@ -1428,6 +1482,7 @@ pub(crate) fn build_consistent_json(
     nonsimple_out_of_profile: usize,
 ) -> ConsistentJson {
     ConsistentJson {
+        saturation_inverse_cuts: inverse_cuts_json(),
         schema_version: SCHEMA_VERSION,
         universal_role_ordinary,
         data_case_split_risk,
@@ -1504,6 +1559,7 @@ pub(crate) fn build_realize_json(
         .collect();
     individuals.sort_by(|a, b| a.iri.cmp(&b.iri));
     RealizeJson {
+        saturation_inverse_cuts: inverse_cuts_json(),
         schema_version: SCHEMA_VERSION,
         universal_role_ordinary,
         data_case_split_risk,
@@ -1591,6 +1647,10 @@ pub(crate) struct PropHierJson {
     /// certified. Voids `completeness_guaranteed` where the
     /// surface has one. See `owl_dl_core::convert::data_case_split_risk`.
     pub(crate) data_case_split_risk: bool,
+    /// `RUSTDL_SAT_INVERSE=1` only, absent without it: how often it stopped before its end.
+    /// Added without a `schema_version` bump.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) saturation_inverse_cuts: Option<InverseCutsJson>,
 }
 
 fn side(c: &PropertyClassification) -> PropHierSide {
@@ -1621,6 +1681,7 @@ pub(crate) fn build_prophier_json(
     relies_on_trusted_consistency: bool,
 ) -> PropHierJson {
     PropHierJson {
+        saturation_inverse_cuts: inverse_cuts_json(),
         schema_version: SCHEMA_VERSION,
         universal_role_ordinary,
         data_case_split_risk,
@@ -1662,6 +1723,7 @@ pub(crate) fn build_disjoint_json(
         .collect();
     dc.sort();
     DisjointJson {
+        saturation_inverse_cuts: inverse_cuts_json(),
         schema_version: SCHEMA_VERSION,
         universal_role_ordinary,
         data_case_split_risk,
@@ -1720,6 +1782,10 @@ pub(crate) struct IndividualsJson {
     /// certified. Voids `completeness_guaranteed` where the
     /// surface has one. See `owl_dl_core::convert::data_case_split_risk`.
     pub(crate) data_case_split_risk: bool,
+    /// `RUSTDL_SAT_INVERSE=1` only, absent without it: how often it stopped before its end.
+    /// Added without a `schema_version` bump.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) saturation_inverse_cuts: Option<InverseCutsJson>,
 }
 
 #[must_use]
@@ -1752,6 +1818,7 @@ pub(crate) fn build_individuals_json(
     different_pairs.sort();
 
     IndividualsJson {
+        saturation_inverse_cuts: inverse_cuts_json(),
         schema_version: SCHEMA_VERSION,
         universal_role_ordinary,
         data_case_split_risk,
@@ -1815,6 +1882,10 @@ pub(crate) struct PropertyValuesJson {
     /// certified. Voids `completeness_guaranteed` where the
     /// surface has one. See `owl_dl_core::convert::data_case_split_risk`.
     pub(crate) data_case_split_risk: bool,
+    /// `RUSTDL_SAT_INVERSE=1` only, absent without it: how often it stopped before its end.
+    /// Added without a `schema_version` bump.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) saturation_inverse_cuts: Option<InverseCutsJson>,
 }
 
 #[must_use]
@@ -1843,6 +1914,7 @@ pub(crate) fn build_property_values_json(
     data_property_values.sort();
 
     PropertyValuesJson {
+        saturation_inverse_cuts: inverse_cuts_json(),
         schema_version: SCHEMA_VERSION,
         universal_role_ordinary,
         data_case_split_risk,
@@ -1913,6 +1985,10 @@ pub(crate) struct JustifyJson {
     /// justification found). Empty when nothing was dropped. Added without a
     /// `schema_version` bump.
     pub(crate) dropped: BTreeMap<String, u64>,
+    /// `RUSTDL_SAT_INVERSE=1` only, absent without it: how often it stopped before its end.
+    /// Added without a `schema_version` bump.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) saturation_inverse_cuts: Option<InverseCutsJson>,
 }
 
 #[derive(Serialize)]
@@ -1965,6 +2041,7 @@ pub(crate) fn build_justify_json(
         })
         .collect();
     JustifyJson {
+        saturation_inverse_cuts: inverse_cuts_json(),
         schema_version: SCHEMA_VERSION,
         universal_role_ordinary,
         data_case_split_risk,
@@ -2071,6 +2148,10 @@ pub(crate) struct ProveJson {
     /// chains the #671 encoding did not cover (#712): `entailed: false` may then be a miss.
     /// The process-global count, as in `sat-expr --json`; the stderr note says the same.
     pub(crate) unencoded_chain_block_sats: u64,
+    /// `RUSTDL_SAT_INVERSE=1` only, absent without it: how often it stopped before its end.
+    /// Added without a `schema_version` bump.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) saturation_inverse_cuts: Option<InverseCutsJson>,
 }
 
 #[derive(Serialize)]
@@ -2613,6 +2694,7 @@ pub(crate) fn build_prove_json(
     pm: &PrefixMapping,
 ) -> Result<ProveJson> {
     let verdict = |entailed: bool, status: &str| ProveJson {
+        saturation_inverse_cuts: inverse_cuts_json(),
         unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
         schema_version: SCHEMA_VERSION,
         universal_role_ordinary: owl_dl_core::top_bottom_roles::universal_role_ordinary(internal),
@@ -2644,6 +2726,7 @@ pub(crate) fn build_prove_json(
                 &build,
             )?;
             ProveJson {
+                saturation_inverse_cuts: inverse_cuts_json(),
                 unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
                 has_proof: true,
                 proof_complete: Some(proof_is_complete(&proof)),
@@ -2653,6 +2736,7 @@ pub(crate) fn build_prove_json(
             }
         }
         ProveEntailmentResult::JustificationFallback(j) => ProveJson {
+            saturation_inverse_cuts: inverse_cuts_json(),
             unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
             justification_fallback: Some(axioms_to_ofn_doc(&j.axioms, pm)),
             justification_minimal: Some(j.minimal_guaranteed),

@@ -644,7 +644,15 @@ pub(crate) fn unencoded_chain_block_sats() -> u64 {
     owl_dl_reasoner::unencoded_chain_block_sats()
 }
 
+/// How often `RUSTDL_SAT_INVERSE=1` stopped early in this process: `(at a bound, at a
+/// deadline)`, like `saturation_inverse_cuts` in `rustdl classify --json`.
+#[pyfunction]
+pub(crate) fn saturation_inverse_cuts() -> (u64, u64) {
+    owl_dl_reasoner::saturation_inverse_cuts()
+}
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(saturation_inverse_cuts, m)?)?;
     m.add_function(wrap_pyfunction!(consistency_wedge_blocks_reverified, m)?)?;
     m.add_function(wrap_pyfunction!(unencoded_chain_block_sats, m)?)?;
     m.add_function(wrap_pyfunction!(is_consistent, m)?)?;

@@ -1931,6 +1931,44 @@ mod tests {
         assert!(c.empty("A") && !c.empty("T"));
     }
 
+    /// `A –t→ X –q→ Y –t→ T`, where only the T at the end of that path is in `K`.
+    #[test]
+    fn a_path_of_the_contexts_only() {
+        let path = "SubClassOf(:A ObjectSomeValuesFrom(:t :X))\n\
+             SubClassOf(:X ObjectSomeValuesFrom(:q :Y)) SubClassOf(:Y ObjectSomeValuesFrom(:t :T))\n\
+             SubClassOf(:B ObjectSomeValuesFrom(:q :X))\n\
+             InverseObjectProperties(:t :u) InverseObjectProperties(:q :p)\n\
+             SubClassOf(ObjectSomeValuesFrom(:u :A) :C)\n\
+             SubClassOf(ObjectSomeValuesFrom(:p ObjectIntersectionOf(:X :C)) :D)\n\
+             SubClassOf(ObjectSomeValuesFrom(:u ObjectIntersectionOf(:Y :D)) :E)\n\
+             SubClassOf(ObjectIntersectionOf(:T :E) :K)\n";
+        let chain = "SubObjectPropertyOf(ObjectPropertyChain(:t :q) :t)\n";
+        let reader = "SubClassOf(ObjectSomeValuesFrom(:t :K) :F)\n";
+        assert!(!Closure::of(&format!("{path}{chain}{reader}")).has("A", "F"));
+        let transitive = "TransitiveObjectProperty(:t)\n";
+        let c = Closure::of(&format!("{path}{chain}{transitive}{reader}"));
+        assert!(c.has("A", "F") && !c.has("B", "F") && !c.has("X", "F"));
+        // The same path, read over a role above.
+        let above = "SubObjectPropertyOf(:t :r) SubClassOf(ObjectSomeValuesFrom(:r :K) :F)\n";
+        assert!(!Closure::of(&format!("{path}{chain}{above}")).has("A", "F"));
+        let c = Closure::of(&format!("{path}{chain}{transitive}{above}"));
+        assert!(c.has("A", "F") && !c.has("B", "F") && !c.has("X", "F"));
+    }
+
+    #[test]
+    fn the_inverse_of_a_chain_is_read_backwards() {
+        let c = Closure::of(&format!(
+            "{INV}SubObjectPropertyOf(ObjectPropertyChain(:q :t) :r)\n\
+             SubClassOf(:A ObjectSomeValuesFrom(:q :B)) SubClassOf(:B ObjectSomeValuesFrom(:t :T))\n\
+             SubClassOf(:C ObjectSomeValuesFrom(:t :U)) SubClassOf(:U ObjectSomeValuesFrom(:q :T))\n\
+             SubClassOf(ObjectSomeValuesFrom(:s owl:Thing) :D)\n\
+             SubClassOf(ObjectIntersectionOf(:T :D) :E)\n\
+             SubClassOf(ObjectSomeValuesFrom(:q ObjectSomeValuesFrom(:t :E)) :F)\n\
+             SubClassOf(ObjectSomeValuesFrom(:t ObjectSomeValuesFrom(:q :E)) :F)"
+        ));
+        assert!(c.has("A", "F") && !c.has("C", "F") && !c.has("T", "D"));
+    }
+
     /// Chains ending in, starting with, and without the role above them, of two and three
     /// roles, all needed at the middle of the path `A –r→ T`, where they are not told edges.
     #[test]
@@ -2082,7 +2120,16 @@ mod tests {
              SubClassOf(ObjectIntersectionOf(:U :K) :V)\n\
              SubClassOf(ObjectSomeValuesFrom(:r :V) :G)\n\
              SubClassOf(ObjectIntersectionOf(:D :G) :E)\n\
-             SubClassOf(ObjectSomeValuesFrom(:r :E) :F)"
+             SubClassOf(ObjectSomeValuesFrom(:r :E) :F)\n\
+             SubClassOf(ObjectSomeValuesFrom(:s :D) :H) SubClassOf(ObjectSomeValuesFrom(:s :G) :I)\n\
+             SubClassOf(ObjectIntersectionOf(:U :H :I) :J)\n\
+             SubClassOf(ObjectSomeValuesFrom(:r :J) :L) SubClassOf(ObjectSomeValuesFrom(:r :L) :M)\n\
+             SubClassOf(:A ObjectSomeValuesFrom(:q :B)) InverseObjectProperties(:q :p)\n\
+             SubClassOf(ObjectSomeValuesFrom(:p :A) :N)\n\
+             SubClassOf(ObjectIntersectionOf(:B :N) :O) SubClassOf(ObjectSomeValuesFrom(:q :O) :P)\n\
+             SubClassOf(ObjectIntersectionOf(:F :P) :Q)\n\
+             SubClassOf(ObjectSomeValuesFrom(:p :Q) :R)\n\
+             SubClassOf(ObjectIntersectionOf(:B :R) :S) SubClassOf(ObjectSomeValuesFrom(:q :S) :W)"
         ));
         let mut e = engine(&input);
         e.run();
@@ -2095,8 +2142,10 @@ mod tests {
             c.expect("declared").index()
         };
         let has = |a, b| found.subsumers.contains(&(id(a), id(b)));
-        assert!(has("T", "G") && has("A", "F"), "in one round");
-        assert!(!has("T", "E") && !has("T", "D"));
+        for (sub, sup) in [("T", "G"), ("A", "F"), ("A", "M"), ("A", "W")] {
+            assert!(has(sub, sup), "{sub} {sup} in one round");
+        }
+        assert!(!has("T", "E") && !has("T", "D") && !has("T", "L"));
     }
 
     #[test]

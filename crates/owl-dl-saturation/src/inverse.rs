@@ -61,11 +61,12 @@ struct Trigger {
 }
 
 /// The ontology with what the lowering has no rule for written in a form it has:
-/// - an inverse in a class expression by a name for it, a declared one if there is one;
+/// - an inverse in a class expression also by a name for it, a declared one if there is one;
 /// - `C ⊑ ∀R.D`, `D` not atomic, also as `∃R⁻.C ⊑ D`;
 /// - `DisjointClasses` with members that are not atomic also as `Cᵢ ⊓ Cⱼ ⊑ ⊥`.
 ///
-/// Equivalent to the input but for the new names, which are defined. `None` if it is the same.
+/// Axioms are only added, and what is added follows from the input and the definitions of the
+/// new names. `None` if there is nothing to add.
 pub(crate) fn rewrite(internal: &InternalOntology) -> Option<InternalOntology> {
     let pool = &internal.concepts;
     let inverse_used = pool.iter_exprs().any(|e| match e {
@@ -96,7 +97,9 @@ pub(crate) fn rewrite(internal: &InternalOntology) -> Option<InternalOntology> {
     let mut memo = HashMap::new();
     let mut axioms = std::mem::take(&mut out.axioms);
     if inverse_used {
-        for ax in &mut axioms {
+        // Beside the originals: some rules for nominals read `∃R⁻.C` as it is.
+        let mut named = axioms.clone();
+        for ax in &mut named {
             let concepts: Vec<&mut ConceptId> = match ax {
                 Axiom::SubClassOf { sub, sup } => vec![sub, sup],
                 Axiom::EquivalentClasses(m) | Axiom::DisjointClasses(m) => m.iter_mut().collect(),
@@ -110,6 +113,9 @@ pub(crate) fn rewrite(internal: &InternalOntology) -> Option<InternalOntology> {
                 *c = names.forward(*c, &mut out.concepts, &mut memo);
             }
         }
+        let changed = named.into_iter().zip(&axioms).filter(|(a, b)| a != *b);
+        let changed: Vec<Axiom> = changed.map(|(a, _)| a).collect();
+        axioms.extend(changed);
     }
     let mut more = Vec::new();
     let bot = out.concepts.bot();

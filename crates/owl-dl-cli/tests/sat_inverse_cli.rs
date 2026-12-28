@@ -25,9 +25,13 @@ struct Fixture(PathBuf);
 
 impl Fixture {
     fn new(tag: &str) -> Self {
+        Self::of(tag, SRC)
+    }
+
+    fn of(tag: &str, src: &str) -> Self {
         let name = format!("rustdl-sat-inverse-{}-{tag}.ofn", std::process::id());
         let path = std::env::temp_dir().join(name);
-        std::fs::write(&path, SRC).unwrap();
+        std::fs::write(&path, src).unwrap();
         Self(path)
     }
 
@@ -90,7 +94,9 @@ fn a_bound_is_told() {
 #[test]
 fn the_full_answers_are_the_same() {
     let f = Fixture::new("full");
-    for command in [&["classify", "--json"][..], &["consistent"]] {
+    // A pair cut by its budget would depend on the load.
+    let classify = &["classify", "--json", "--pair-timeout-ms", "0"][..];
+    for command in [classify, &["consistent"]] {
         let (off, _) = f.run(&[], command, &[]);
         let (on, _) = f.run(&[ON], command, &[]);
         if command[0] == "classify" {
@@ -118,4 +124,25 @@ fn prove_is_unchanged() {
     let f = Fixture::new("prove");
     let off = f.run(&[], &["prove"], &["A", "F"]);
     assert_eq!(off, f.run(&[ON], &["prove"], &["A", "F"]));
+}
+
+/// A rule for nominals reads `∃S⁻.E` as it is written, so naming the inverse must not hide it.
+#[test]
+fn what_the_closure_has_without_the_flag_stays() {
+    let src = "Prefix(:=<http://ex/#>)
+Ontology(<http://ex/o>
+Declaration(ObjectProperty(:R)) Declaration(ObjectProperty(:S))
+Declaration(Class(:E)) Declaration(Class(:W)) Declaration(Class(:X)) Declaration(Class(:Y))
+Declaration(NamedIndividual(:a)) Declaration(NamedIndividual(:c))
+SubClassOf(:X ObjectSomeValuesFrom(:R ObjectOneOf(:a)))
+ClassAssertion(:Y :c) SubClassOf(:Y ObjectSomeValuesFrom(:S ObjectOneOf(:a)))
+ClassAssertion(:E :c)
+EquivalentClasses(:W ObjectSomeValuesFrom(:R ObjectSomeValuesFrom(ObjectInverseOf(:S) :E)))
+)
+";
+    let f = Fixture::of("nominal", src);
+    for env in [&[][..], &[ON]] {
+        let (json, _) = f.run(env, FAST, &[]);
+        assert!(holds(&json, "X", "W") && !holds(&json, "Y", "W"), "{json}");
+    }
 }

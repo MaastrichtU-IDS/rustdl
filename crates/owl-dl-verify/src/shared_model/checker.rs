@@ -90,6 +90,7 @@
 //! could not map, the bottom role, and the universal role
 //! except as the right side of an inclusion, where it is true in every interpretation.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::rc::Rc;
@@ -186,6 +187,8 @@ pub enum CheckFailure {
     MissingIndividual,
     /// The element of an asserted individual violates an axiom, or needs one that does.
     IndividualRemoved,
+    /// The bound on the steps of the searches for a broken rule was reached.
+    RuleBound,
     /// The deadline passed.
     Deadline,
     /// The work bound was reached.
@@ -201,6 +204,7 @@ impl fmt::Display for CheckFailure {
             Self::TooLarge => "the checker's memory bound was reached",
             Self::MissingIndividual => "an individual has no element",
             Self::IndividualRemoved => "an individual's element violates an axiom",
+            Self::RuleBound => "the bound on work for the rules was reached",
             Self::Deadline => "the deadline passed",
             Self::WorkBound => "the checker's work bound was reached",
             Self::RoundBound => "the bound on recheck rounds was reached",
@@ -360,6 +364,8 @@ pub struct Checker {
     inclusions: Vec<(Inclusion, &'static str)>,
     automata: RoleAutomata,
     deadline: Option<Instant>,
+    /// What is left of [`MAX_RULE_STEPS`].
+    rule_steps: Cell<u64>,
 }
 
 fn intern(names: &mut Vec<String>, index: &mut HashMap<String, u32>, name: &str) -> u32 {
@@ -429,6 +435,7 @@ impl Checker {
             inclusions: Vec::new(),
             automata: RoleAutomata::default(),
             deadline: None,
+            rule_steps: Cell::new(MAX_RULE_STEPS),
         };
         // The source is a hash set: order it, so that every run numbers names alike.
         let mut components: Vec<&Component<A>> = source.iter().map(|c| &c.component).collect();
@@ -467,6 +474,11 @@ impl Checker {
     pub(super) fn automata<'a>(&self, roles: impl Iterator<Item = &'a str>) -> RoleAutomata {
         self.automata
             .renumbered(roles.map(|iri| self.role_index.get(iri).copied()))
+    }
+
+    /// The names of the individuals that need an element.
+    pub(super) fn individuals(&self) -> &[String] {
+        &self.individuals
     }
 
     /// The position of a class name.
@@ -899,7 +911,7 @@ impl Checker {
         max_rounds: usize,
     ) -> Result<(Model<'_>, Certificate), CheckFailure> {
         let mut model = Model::new(self, candidate)?;
-        let mut work = max_work;
+        let mut work = Steps::new(self, max_work);
         let mut out = Certificate {
             supers: Vec::new(),
             elements: 0,
@@ -947,7 +959,7 @@ impl Checker {
         candidate: &Candidate,
     ) -> Result<(std::collections::BTreeSet<&'static str>, Vec<bool>), CheckFailure> {
         let model = Model::new(self, candidate)?;
-        let found = model.violations(&mut u64::MAX.clone())?;
+        let found = model.violations(&mut Steps::new(self, u64::MAX))?;
         let kinds = found.axioms.iter().map(|z| self.checks[z.0 as usize].1);
         Ok((kinds.collect(), found.elements))
     }
@@ -1096,6 +1108,58 @@ struct Violations {
     elements: Vec<bool>,
 }
 
+/// Steps between two looks at the clock: well under a millisecond's worth.
+const STEPS_PER_LOOK: u64 = 1 << 14;
+/// Steps of the searches for a broken rule, over all candidates of a checker: about a
+/// second. The assignments of a rule whose variables nothing joins are a power of the number of
+/// individuals, and such a rule costs as much for the next candidate.
+const MAX_RULE_STEPS: u64 = 1 << 24;
+
+/// The steps left for a candidate, and the deadline.
+struct Steps<'a> {
+    left: u64,
+    /// Steps until the next look at the clock.
+    look: u64,
+    checker: &'a Checker,
+}
+
+impl<'a> Steps<'a> {
+    fn new(checker: &'a Checker, left: u64) -> Self {
+        Self {
+            left,
+            look: 0,
+            checker,
+        }
+    }
+
+    fn spend(&mut self, steps: usize) -> Result<(), CheckFailure> {
+        let steps = steps as u64;
+        self.left = self
+            .left
+            .checked_sub(steps)
+            .ok_or(CheckFailure::WorkBound)?;
+        if let Some(look) = self.look.checked_sub(steps) {
+            self.look = look;
+            return Ok(());
+        }
+        self.look = STEPS_PER_LOOK;
+        if self.checker.deadline.is_some_and(|d| Instant::now() >= d) {
+            return Err(CheckFailure::Deadline);
+        }
+        Ok(())
+    }
+
+    /// [`Self::spend`] on the search for a broken rule.
+    fn spend_on_rule(&mut self, steps: usize) -> Result<(), CheckFailure> {
+        let left = &self.checker.rule_steps;
+        // What does not fit empties it, so that the next candidate fails at once.
+        let rest = left.get().checked_sub(steps as u64);
+        left.set(rest.unwrap_or(0));
+        rest.ok_or(CheckFailure::RuleBound)?;
+        self.spend(steps)
+    }
+}
+
 struct Evaluation {
     sets: Vec<Option<Set>>,
     cached: usize,
@@ -1224,7 +1288,7 @@ impl<'a> Model<'a> {
     }
 
     /// Every axiom that fails, and where; none iff this is a model.
-    fn violations(&self, work: &mut u64) -> Result<Violations, CheckFailure> {
+    fn violations(&self, work: &mut Steps<'_>) -> Result<Violations, CheckFailure> {
         let mut out = Violations {
             axioms: Vec::new(),
             elements: vec![false; self.size],
@@ -1235,9 +1299,7 @@ impl<'a> Model<'a> {
             seen: Vec::new(),
         };
         for (i, (check, _)) in (0u32..).zip(&self.checker.checks) {
-            if self.checker.deadline.is_some_and(|d| Instant::now() >= d) {
-                return Err(CheckFailure::Deadline);
-            }
+            work.spend(1)?;
             let bad = self.failures(&mut ev, check, work)?;
             if !bad.is_empty() {
                 out.axioms.push((i, bad.len()));
@@ -1254,21 +1316,21 @@ impl<'a> Model<'a> {
         &self,
         ev: &mut Evaluation,
         check: &Check,
-        work: &mut u64,
+        work: &mut Steps<'_>,
     ) -> Result<Vec<u32>, CheckFailure> {
         let mut bad = Vec::new();
         match check {
             Check::Sub(c, d) => {
                 let sub = self.evaluate(ev, *c, work)?;
                 let sup = self.evaluate(ev, *d, work)?;
-                spend(work, sub.list.len() + sup.list.len())?;
+                work.spend(sub.list.len() + sup.list.len())?;
                 bad = sub.and(&sup.not()).members(self.size);
             }
             Check::Equal(v) => {
                 for w in v.windows(2) {
                     let a = self.evaluate(ev, w[0], work)?;
                     let b = self.evaluate(ev, w[1], work)?;
-                    spend(work, a.list.len() + b.list.len())?;
+                    work.spend(a.list.len() + b.list.len())?;
                     bad.extend(a.and(&b.not()).members(self.size));
                     bad.extend(b.and(&a.not()).members(self.size));
                 }
@@ -1277,7 +1339,7 @@ impl<'a> Model<'a> {
                 let mut earlier = Set::of(Vec::new());
                 for &c in v {
                     let set = self.evaluate(ev, c, work)?;
-                    spend(work, earlier.list.len() + set.list.len())?;
+                    work.spend(earlier.list.len() + set.list.len())?;
                     bad.extend(earlier.and(&set).members(self.size));
                     earlier = earlier.or(&set);
                 }
@@ -1333,7 +1395,7 @@ impl<'a> Model<'a> {
         &self,
         ev: &mut Evaluation,
         rule: &Rule,
-        work: &mut u64,
+        work: &mut Steps<'_>,
     ) -> Result<Vec<u32>, CheckFailure> {
         let mut all: Vec<u32> = self.individuals.clone();
         all.sort_unstable();
@@ -1356,7 +1418,7 @@ impl<'a> Model<'a> {
                                 from.entry(x).or_insert_with(Vec::new).push(y);
                                 to.entry(y).or_insert_with(Vec::new).push(x);
                             }
-                            spend(work, all.len())?;
+                            work.spend(all.len())?;
                         }
                         Extension::Pairs { from, to }
                     }
@@ -1387,7 +1449,12 @@ impl<'a> Model<'a> {
     }
 
     /// The elements in concept `c`.
-    fn evaluate(&self, ev: &mut Evaluation, c: u32, work: &mut u64) -> Result<Set, CheckFailure> {
+    fn evaluate(
+        &self,
+        ev: &mut Evaluation,
+        c: u32,
+        work: &mut Steps<'_>,
+    ) -> Result<Set, CheckFailure> {
         if let Some(set) = &ev.sets[c as usize] {
             return Ok(set.clone());
         }
@@ -1400,6 +1467,7 @@ impl<'a> Model<'a> {
                 let mut set = Set::all();
                 for &x in v {
                     set = set.and(&self.evaluate(ev, x, work)?);
+                    work.spend(set.list.len())?;
                 }
                 set
             }
@@ -1407,6 +1475,7 @@ impl<'a> Model<'a> {
                 let mut set = Set::of(Vec::new());
                 for &x in v {
                     set = set.or(&self.evaluate(ev, x, work)?);
+                    work.spend(set.list.len())?;
                 }
                 set
             }
@@ -1430,7 +1499,7 @@ impl<'a> Model<'a> {
                 Set::of(pairs.into_iter().map(|p| p.0).collect())
             }
         };
-        spend(work, 1 + set.list.len())?;
+        work.spend(1 + set.list.len())?;
         ev.cached += set.list.len();
         if ev.cached > MAX_CACHED {
             ev.sets.fill(None);
@@ -1447,7 +1516,7 @@ impl<'a> Model<'a> {
         ev: &mut Evaluation,
         r: Signed,
         x: &Set,
-        work: &mut u64,
+        work: &mut Steps<'_>,
     ) -> Result<Set, CheckFailure> {
         let m = &self.checker.automata;
         let a = m.of(r);
@@ -1463,7 +1532,7 @@ impl<'a> Model<'a> {
         let mut visited: Vec<(u32, u32)> = Vec::new();
         let targets = x.members(self.size);
         let products = targets.len().saturating_mul(accepting.len());
-        spend(work, targets.len().max(products))?;
+        work.spend(targets.len().max(products))?;
         bounded(products)?;
         for e in targets {
             for &q in &accepting {
@@ -1478,7 +1547,7 @@ impl<'a> Model<'a> {
             let into = &self.into[y as usize];
             let prev = &m.prev[q as usize];
             // Both lists are sorted by letter: look the longer one up from the shorter one.
-            spent = spend(work, 1 + prev.len().min(into.len()));
+            spent = work.spend(1 + prev.len().min(into.len()));
             spent = spent.and_then(|()| bounded(visited.len()));
             if spent.is_err() {
                 break;
@@ -1517,7 +1586,12 @@ impl<'a> Model<'a> {
     }
 
     /// The pairs `(x, y)` of a role without long words, `y` in `to`; sorted, distinct.
-    fn pairs(&self, r: Signed, to: &Set, work: &mut u64) -> Result<Vec<(u32, u32)>, CheckFailure> {
+    fn pairs(
+        &self,
+        r: Signed,
+        to: &Set,
+        work: &mut Steps<'_>,
+    ) -> Result<Vec<(u32, u32)>, CheckFailure> {
         let m = &self.checker.automata;
         let (empty, letters) = m
             .short_words(m.of(r))
@@ -1530,7 +1604,7 @@ impl<'a> Model<'a> {
             for &l in &letters {
                 out.extend(at(&self.into[y as usize], l).iter().map(|&(_, x)| (x, y)));
             }
-            spend(work, 1 + letters.len())?;
+            work.spend(1 + letters.len())?;
             bounded(out.len())?;
         }
         out.sort_unstable();
@@ -1539,20 +1613,20 @@ impl<'a> Model<'a> {
     }
 
     /// Per class: the classes that all its elements share.
-    fn supers(&self, work: &mut u64) -> Result<Vec<Option<Vec<u32>>>, CheckFailure> {
+    fn supers(&self, work: &mut Steps<'_>) -> Result<Vec<Option<Vec<u32>>>, CheckFailure> {
         let mut out: Vec<Option<Vec<u32>>> = vec![None; self.checker.classes.len()];
         let mut entries = 0;
         for label in &self.labels {
             for &c in label {
                 match &mut out[c as usize] {
                     Some(v) => {
-                        spend(work, v.len())?;
+                        work.spend(v.len())?;
                         entries -= v.len();
                         v.retain(|d| label.binary_search(d).is_ok());
                         entries += v.len();
                     }
                     none => {
-                        spend(work, label.len())?;
+                        work.spend(label.len())?;
                         entries += label.len();
                         bounded(entries)?;
                         *none = Some(label.clone());
@@ -1616,9 +1690,13 @@ impl RuleSearch<'_> {
         })
     }
 
-    fn breaks(&self, values: &mut Vec<Option<u32>>, work: &mut u64) -> Result<bool, CheckFailure> {
+    fn breaks(
+        &self,
+        values: &mut Vec<Option<u32>>,
+        work: &mut Steps<'_>,
+    ) -> Result<bool, CheckFailure> {
         let body = self.rule.body.iter().zip(&self.body);
-        spend(work, 1 + self.rule.body.len())?;
+        work.spend_on_rule(1 + self.rule.body.len())?;
         if body
             .clone()
             .any(|(atom, ext)| self.holds(atom, ext, values) == Some(false))
@@ -1653,7 +1731,7 @@ impl RuleSearch<'_> {
             }
         }
         let (v, choices) = next;
-        spend(work, choices.len())?;
+        work.spend_on_rule(choices.len())?;
         for &e in choices {
             if self.named.binary_search(&e).is_err() {
                 continue;
@@ -1679,11 +1757,4 @@ fn bounded(entries: usize) -> Result<(), CheckFailure> {
     (entries <= MAX_ENTRIES)
         .then_some(())
         .ok_or(CheckFailure::TooLarge)
-}
-
-fn spend(work: &mut u64, steps: usize) -> Result<(), CheckFailure> {
-    *work = work
-        .checked_sub(steps as u64)
-        .ok_or(CheckFailure::WorkBound)?;
-    Ok(())
 }

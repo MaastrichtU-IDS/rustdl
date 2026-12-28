@@ -255,21 +255,32 @@ pub fn run_on(
     // The classes to build for: those of the source that the closure leaves satisfiable.
     let mut ids: Vec<Option<ClassId>> = Vec::new();
     let mut roots = Vec::new();
+    // The fewest superclasses that can remain: those of the closure.
+    let mut fewest = 0;
     let mut closure_unsatisfiable = Vec::new();
     for (i, iri) in (0u32..).zip(checker.classes()) {
         let id = internal.vocabulary.class_id(iri);
         ids.push(id);
         match id {
             Some(id) if closure.is_unsatisfiable(id) => closure_unsatisfiable.push(i),
-            Some(id) => roots.push(id.index()),
+            Some(id) => {
+                roots.push(id.index());
+                fewest += rules.rows[id.index() as usize].len();
+            }
             None => {}
         }
     }
+    let names = checker.individuals();
     let constructor =
-        Constructor::new(internal, &rules, &roots, limits, &mut cost).map_err(gave_up)?;
+        Constructor::new(internal, &rules, &roots, names, limits, &mut cost).map_err(gave_up)?;
     let mut certificate: Option<Certificate> = None;
     let mut attempts = Vec::new();
+    // Nothing is left to decide, or nothing more can be decided.
+    let mut over = false;
     for reverse in [false, true] {
+        if over {
+            break;
+        }
         let mut first = true;
         let built = constructor.build(reverse, &mut cost, |candidate| {
             let (work, rounds) = (limits.max_check_work, limits.max_check_rounds);
@@ -277,19 +288,30 @@ pub fn run_on(
                 Ok(new) => {
                     attempts.push(Attempt::Checked);
                     let failing = new.first_failing.clone();
-                    let Some(c) = &mut certificate else {
-                        certificate = Some(new);
-                        return Some(failing);
+                    // `None`: this is the first certificate.
+                    let mut before = None;
+                    let c = match &mut certificate {
+                        Some(c) => {
+                            before = Some((c.certified(), c.unrefuted()));
+                            c.merge(new);
+                            c
+                        }
+                        none => none.insert(new),
                     };
-                    let before = (c.certified(), c.unrefuted());
-                    c.merge(new);
+                    let now = (c.certified(), c.unrefuted());
+                    over = now == (roots.len(), fewest);
+                    if over {
+                        return None;
+                    }
                     // Another round only while they help; the first of an order always counts.
-                    let first = std::mem::take(&mut first);
-                    (first || before != (c.certified(), c.unrefuted())).then_some(failing)
+                    let first = before.is_none() || std::mem::take(&mut first);
+                    (first || before != Some(now)).then_some(failing)
                 }
                 Err(reason) => {
                     attempts.push(Attempt::Failed(reason));
-                    Some(Vec::new())
+                    // These would stop the next candidate too.
+                    over = matches!(reason, CheckFailure::Deadline | CheckFailure::RuleBound);
+                    (!over).then(Vec::new)
                 }
             }
         });

@@ -584,7 +584,9 @@ fn candidates(onto: &SetOntology<RcStr>, limits: &Limits) -> Vec<Candidate> {
         .filter(|z| !closure.is_unsatisfiable(z.0))
         .map(|z| z.0.index())
         .collect();
-    let Ok(constructor) = Constructor::new(&internal, &rules, &classes, limits, &mut cost) else {
+    let names = checker.individuals();
+    let constructor = Constructor::new(&internal, &rules, &classes, names, limits, &mut cost);
+    let Ok(constructor) = constructor else {
         return Vec::new();
     };
     let mut out = Vec::new();

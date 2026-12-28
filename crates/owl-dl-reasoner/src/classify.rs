@@ -760,6 +760,8 @@ enum ProbeBy {
     WedgeSat,
     /// A row `RUSTDL_SKIP_PROVEN_SEARCHES` certified: satisfiable, and no wedge ran.
     ProvenRow,
+    /// An element of the model of `RUSTDL_SHARED_MODEL`: satisfiable, checked.
+    SharedModel,
     /// The main tableau (including a cut probe).
     Tableau,
 }
@@ -1201,6 +1203,15 @@ pub struct ClassificationStats {
     /// [`Self::label_cache_pruned`]: no wedge `Sat` is trusted. Zero with
     /// `RUSTDL_WEDGE_DISTRUST_INVALID` off.
     pub tableau_model_pruned: usize,
+    /// `RUSTDL_SHARED_MODEL`: what became of the shared model; `None` with the flag off.
+    /// Diagnostic only: it raises no completeness guarantee.
+    pub shared_model: Option<crate::shared_model::SharedModelStats>,
+    /// Classes that the unsat probe took as satisfiable from the shared model. Counted
+    /// apart from [`Self::wedge_sat_probe_hits`]: the model was checked, not trusted.
+    pub shared_model_sat_hits: usize,
+    /// Pairs refuted by the shared model. Counted apart from [`Self::label_cache_pruned`],
+    /// for the same reason.
+    pub shared_model_pruned: usize,
     /// Phase 1b snapshot cache: pairs where the snapshot-replay path
     /// was consulted (some verdict returned by `try_replay`, not `None`).
     /// Sum of `*_subsumed + *_not_subsumed + *_aborts + (replay stalls)`.
@@ -1371,6 +1382,7 @@ impl ClassificationStats {
             crate::LabelOrigin::Wedge => &mut self.label_cache_pruned,
             crate::LabelOrigin::ProvenRow => &mut self.proven_row_pruned,
             crate::LabelOrigin::MainTableau => &mut self.tableau_model_pruned,
+            crate::LabelOrigin::SharedModel => &mut self.shared_model_pruned,
         }
     }
 
@@ -1911,7 +1923,8 @@ impl Classification {
 /// error — partial results are not surfaced.
 pub fn classify<A: ForIRI>(ontology: &SetOntology<A>) -> Result<Classification, ReasonError> {
     let internal = convert_ontology(ontology)?;
-    classify_top_down_internal(&internal, None, None)
+    let source = crate::shared_model::Source::new(ontology);
+    classify_top_down_source(&internal, source.as_ref(), None, None)
 }
 
 /// Like [`classify`] but each pairwise tableau query is bounded by
@@ -1927,7 +1940,8 @@ pub fn classify_with_timeout<A: ForIRI>(
     per_pair_timeout: std::time::Duration,
 ) -> Result<Classification, ReasonError> {
     let internal = convert_ontology(ontology)?;
-    classify_top_down_internal(&internal, Some(per_pair_timeout), None)
+    let source = crate::shared_model::Source::new(ontology);
+    classify_top_down_source(&internal, source.as_ref(), Some(per_pair_timeout), None)
 }
 
 /// Classify under a single GLOBAL wall-clock budget: the whole run shares
@@ -1948,7 +1962,9 @@ pub fn classify_with_global_deadline<A: ForIRI>(
 ) -> Result<Classification, ReasonError> {
     let t0 = Instant::now();
     let internal = convert_ontology(ontology)?;
-    classify_top_down_internal(&internal, None, Some(budget_origin(t0, budget) + budget))
+    let source = crate::shared_model::Source::new(ontology);
+    let deadline = budget_origin(t0, budget) + budget;
+    classify_top_down_source(&internal, source.as_ref(), None, Some(deadline))
 }
 
 /// Where a global budget's clock starts.
@@ -2161,7 +2177,13 @@ pub fn classify_with_budget<A: ForIRI>(
         }
         None => (None, false),
     };
-    let mut c = classify_top_down_internal(&internal, per_pair_timeout, global_deadline)?;
+    let source = crate::shared_model::Source::new(ontology);
+    let mut c = classify_top_down_source(
+        &internal,
+        source.as_ref(),
+        per_pair_timeout,
+        global_deadline,
+    )?;
     c.stats.prep_unbounded_budget_spent = budget_spent;
     if conversion_cut {
         mark_conversion_cut(&mut c);
@@ -2408,6 +2430,7 @@ fn fold_probe_stats(stats: &mut ClassificationStats, sd: ClassificationStats) {
     stats.label_cache_pruned += sd.label_cache_pruned;
     stats.proven_row_pruned += sd.proven_row_pruned;
     stats.tableau_model_pruned += sd.tableau_model_pruned;
+    stats.shared_model_pruned += sd.shared_model_pruned;
     stats.label_cache_prunes_verified += sd.label_cache_prunes_verified;
     stats.label_cache_pass_through += sd.label_cache_pass_through;
     stats.label_cache_misses += sd.label_cache_misses;
@@ -4634,7 +4657,8 @@ pub fn classify_top_down<A: ForIRI>(
     ontology: &SetOntology<A>,
 ) -> Result<Classification, ReasonError> {
     let internal = convert_ontology(ontology)?;
-    classify_top_down_internal(&internal, None, None)
+    let source = crate::shared_model::Source::new(ontology);
+    classify_top_down_source(&internal, source.as_ref(), None, None)
 }
 
 /// Top-down classifier with an optional per-pair tableau timeout
@@ -4648,7 +4672,8 @@ pub fn classify_top_down_with_timeout<A: ForIRI>(
     per_pair_timeout: std::time::Duration,
 ) -> Result<Classification, ReasonError> {
     let internal = convert_ontology(ontology)?;
-    classify_top_down_internal(&internal, Some(per_pair_timeout), None)
+    let source = crate::shared_model::Source::new(ontology);
+    classify_top_down_source(&internal, source.as_ref(), Some(per_pair_timeout), None)
 }
 
 /// Returns true iff the ontology contains any `ABox` axiom. Cheap
@@ -5036,16 +5061,45 @@ pub(crate) fn classify_top_down_internal(
     per_pair_timeout: Option<std::time::Duration>,
     global_deadline: Option<Instant>,
 ) -> Result<Classification, ReasonError> {
+    classify_top_down_source(internal, None, per_pair_timeout, global_deadline)
+}
+
+/// [`classify_top_down_internal`] with the ontology that `internal` was converted from, for
+/// the callers that have it (`RUSTDL_SHARED_MODEL`, see [`crate::shared_model`]).
+fn classify_top_down_source(
+    internal: &InternalOntology,
+    source: Option<&crate::shared_model::Source<'_>>,
+    per_pair_timeout: Option<std::time::Duration>,
+    global_deadline: Option<Instant>,
+) -> Result<Classification, ReasonError> {
+    let mut c = classify_top_down_tiers(internal, source, per_pair_timeout, global_deadline)?;
+    c.stats.shared_model = source.map(crate::shared_model::Source::stats);
+    Ok(c)
+}
+
+fn classify_top_down_tiers(
+    internal: &InternalOntology,
+    source: Option<&crate::shared_model::Source<'_>>,
+    per_pair_timeout: Option<std::time::Duration>,
+    global_deadline: Option<Instant>,
+) -> Result<Classification, ReasonError> {
     let Some((weak, full)) = crate::complex_disjoint::tiers(internal) else {
         return classify_top_down_internal_capturing(
             internal,
+            source,
             per_pair_timeout,
             global_deadline,
             None,
         );
     };
     // #613: the weaker clause set first, with the caller's budgets: main's answers.
-    let w = classify_top_down_internal_capturing(&weak, per_pair_timeout, global_deadline, None)?;
+    let w = classify_top_down_internal_capturing(
+        &weak,
+        source,
+        per_pair_timeout,
+        global_deadline,
+        None,
+    )?;
     if w.stats.inconsistent {
         return Ok(w);
     }
@@ -5057,9 +5111,13 @@ pub(crate) fn classify_top_down_internal(
     };
     // A full tier that fails (an internal limit) must not discard the weaker
     // tier's answer: keep it, counted.
-    if let Ok(f) =
-        classify_top_down_internal_capturing(&full, per_pair_timeout, Some(f_deadline), None)
-    {
+    if let Ok(f) = classify_top_down_internal_capturing(
+        &full,
+        source,
+        per_pair_timeout,
+        Some(f_deadline),
+        None,
+    ) {
         let requirements = if w.unsatisfiable_idxs.is_empty() && f.unsatisfiable_idxs.is_empty() {
             HashMap::new()
         } else {
@@ -5273,6 +5331,7 @@ fn merge_complex_disjoint_tiers(
 #[allow(clippy::too_many_lines)]
 pub(crate) fn classify_top_down_internal_capturing(
     internal: &InternalOntology,
+    source: Option<&crate::shared_model::Source<'_>>,
     per_pair_timeout: Option<std::time::Duration>,
     global_deadline: Option<Instant>,
     capture: Option<&mut Option<crate::WedgeWitness>>,
@@ -5295,7 +5354,13 @@ pub(crate) fn classify_top_down_internal_capturing(
         }
     }
     with_classify_stats(internal, || {
-        classify_top_down_internal_impl(internal, per_pair_timeout, global_deadline, capture)
+        classify_top_down_internal_impl(
+            internal,
+            source,
+            per_pair_timeout,
+            global_deadline,
+            capture,
+        )
     })
 }
 
@@ -5304,6 +5369,7 @@ pub(crate) fn classify_top_down_internal_capturing(
 /// stamp `stats.dropped`.
 fn classify_top_down_internal_impl(
     internal: &InternalOntology,
+    source: Option<&crate::shared_model::Source<'_>>,
     per_pair_timeout: Option<std::time::Duration>,
     global_deadline: Option<Instant>,
     capture: Option<&mut Option<crate::WedgeWitness>>,
@@ -5647,6 +5713,21 @@ fn classify_top_down_internal_impl(
     } else {
         crate::proven_rows::ProvenRows::default()
     };
+    // `RUSTDL_SHARED_MODEL` (default OFF): one checked model in place of the searches of the
+    // classes that have an element in it. See `shared_model`.
+    let certified_row = |i: usize| proven.oracle(reported.class_id(i));
+    let shared = source
+        .filter(|_| crate::label_heuristic_enabled())
+        .map(|source| {
+            let undecided = |i: &usize| {
+                !closure.is_unsatisfiable(reported.class_id(*i)) && certified_row(*i).is_none()
+            };
+            let searches = (0..n).filter(undecided).count();
+            source.model(internal, &closure, searches, global_deadline)
+        });
+    // Its clash candidates are searched before the other classes.
+    let clashing = shared.map_or(&[][..], |shared| &shared.clashing);
+    let search_order = first_then_rest(clashing.iter().filter_map(|&c| reported.report_pos(c)), n);
     let mut label_cache: Vec<crate::LabelOracle> = if crate::label_heuristic_enabled() {
         // Phase 8: cache-build deadline is independent of per_pair_timeout.
         // The per-pair budget (typically 200 ms) is too tight for the ~5%
@@ -5811,9 +5892,12 @@ fn classify_top_down_internal_impl(
             }
             v
         };
-        crate::par_map_collect(0..n, |i| {
-            if let Some(o) = proven.oracle(reported.class_id(i)) {
+        let build = |i: usize| {
+            if let Some(o) = certified_row(i) {
                 return o.clone();
+            }
+            if let Some(o) = shared.and_then(|shared| shared.oracle(reported.class_id(i))) {
+                return o;
             }
             // Already decided by the escalation probe, at a budget whose VERDICT is
             // valid here — skip the rebuild. See the probe block for why a verdict
@@ -5851,7 +5935,15 @@ fn classify_top_down_internal_impl(
                 );
                 o
             }
-        })
+        };
+        let mut built = vec![crate::LabelOracle::NoVerdict; n];
+        for part in &search_order {
+            let oracles: Vec<crate::LabelOracle> = crate::par_map_collect(part, |&i| build(i));
+            for (&i, o) in part.iter().zip(oracles) {
+                built[i] = o;
+            }
+        }
+        built
     } else {
         vec![crate::LabelOracle::NoVerdict; n]
     };
@@ -5917,43 +6009,43 @@ fn classify_top_down_internal_impl(
                 .push((i, labels));
         }
     };
-    let unsat_probe_results: Result<Vec<(usize, bool, ProbeBy)>, ReasonError> =
-        crate::par_map_collect(0..n, |i| {
-            let class_id = reported.class_id(i);
-            if closure.is_unsatisfiable(class_id) {
-                return Ok((i, false, ProbeBy::Saturation));
-            }
-            // Perf (unsat-probe de-redundancy, 2026-06-10): the Phase-7 label
-            // cache (the WEDGE) already decided satisfiability for most classes
-            // during its build — reuse that verdict instead of re-running the
-            // MAIN TABLEAU once per class (profiled as the dominant classify
-            // wall: ~6 s alehif / ~22 s ore-10908; see the global-model spec's
-            // TIER-WALK PROFILE). Soundness: `LabelOracle::Unsat` is a wedge
-            // `Unsat` — sound for any ontology (the trusted direction) and
-            // already trusted in `find_direct_parents_top_down`; `Sat` matches
-            // the trust_sat model the label cache + pruning already rely on.
-            // `NoVerdict`/absent (heuristic off, or build deadline) falls
-            // through to the main-tableau probe unchanged. Third tuple field says
-            // which engine decided (#568: a wedge `Sat` is counted apart, since it
-            // is a trusted verdict that `trusted_sat_refutations` must see).
-            if crate::unsat_via_labels_enabled() {
-                match label_cache.get(i) {
-                    Some(crate::LabelOracle::Unsat { .. }) => {
-                        return Ok((i, false, ProbeBy::WedgeUnsat));
-                    }
-                    Some(crate::LabelOracle::Sat { origin, .. }) => {
-                        // Concrete-domain verify: the wedge has no `card_sat`
-                        // and does not materialise DKey cardinality, so it
-                        // reports a counting-clash class `Sat`. For a class
-                        // carrying a `Min`/`Max`-over-DKey constraint (or a
-                        // saturation-subclass of one), don't trust that `Sat`
-                        // — fall through to the main tableau (which runs
-                        // `concrete_domain_clash`). Sound: only swaps a wedge
-                        // `Sat` for the complete path. Empty set ⇒ no overhead.
-                        // #584: under `RUSTDL_CLASSIFY_VERIFY_REFUTATIONS`, every label
-                        // `Sat` is verified (a cut verification is recorded as a cut
-                        // probe, so it reads `incomplete`, never a silent "sat").
-                        let needs_verify = verify_trusted_sat
+    let probe_class = |i: usize| -> Result<(usize, bool, ProbeBy), ReasonError> {
+        let class_id = reported.class_id(i);
+        if closure.is_unsatisfiable(class_id) {
+            return Ok((i, false, ProbeBy::Saturation));
+        }
+        // Perf (unsat-probe de-redundancy, 2026-06-10): the Phase-7 label
+        // cache (the WEDGE) already decided satisfiability for most classes
+        // during its build — reuse that verdict instead of re-running the
+        // MAIN TABLEAU once per class (profiled as the dominant classify
+        // wall: ~6 s alehif / ~22 s ore-10908; see the global-model spec's
+        // TIER-WALK PROFILE). Soundness: `LabelOracle::Unsat` is a wedge
+        // `Unsat` — sound for any ontology (the trusted direction) and
+        // already trusted in `find_direct_parents_top_down`; `Sat` matches
+        // the trust_sat model the label cache + pruning already rely on.
+        // `NoVerdict`/absent (heuristic off, or build deadline) falls
+        // through to the main-tableau probe unchanged. Third tuple field says
+        // which engine decided (#568: a wedge `Sat` is counted apart, since it
+        // is a trusted verdict that `trusted_sat_refutations` must see).
+        if crate::unsat_via_labels_enabled() {
+            match label_cache.get(i) {
+                Some(crate::LabelOracle::Unsat { .. }) => {
+                    return Ok((i, false, ProbeBy::WedgeUnsat));
+                }
+                Some(crate::LabelOracle::Sat { origin, .. }) => {
+                    // Concrete-domain verify: the wedge has no `card_sat`
+                    // and does not materialise DKey cardinality, so it
+                    // reports a counting-clash class `Sat`. For a class
+                    // carrying a `Min`/`Max`-over-DKey constraint (or a
+                    // saturation-subclass of one), don't trust that `Sat`
+                    // — fall through to the main tableau (which runs
+                    // `concrete_domain_clash`). Sound: only swaps a wedge
+                    // `Sat` for the complete path. Empty set ⇒ no overhead.
+                    // #584: under `RUSTDL_CLASSIFY_VERIFY_REFUTATIONS`, every label
+                    // `Sat` is verified (a cut verification is recorded as a cut
+                    // probe, so it reads `incomplete`, never a silent "sat").
+                    let needs_verify = *origin != crate::LabelOrigin::SharedModel
+                        && (verify_trusted_sat
                             || (!prepared.data_counting_classes.is_empty()
                             && (prepared.data_counting_classes.contains(&class_id)
                                 || closure
@@ -5991,109 +6083,114 @@ fn classify_top_down_internal_impl(
                                     .contains(&class_id)
                                     || closure.subsumers_of(class_id).iter().any(|s| {
                                         prepared.complex_qualifier_counting_classes.contains(s)
-                                    })));
-                        if !needs_verify {
-                            let by = if *origin == crate::LabelOrigin::ProvenRow {
-                                ProbeBy::ProvenRow
-                            } else {
+                                    }))));
+                    if !needs_verify {
+                        let by = match origin {
+                            crate::LabelOrigin::ProvenRow => ProbeBy::ProvenRow,
+                            crate::LabelOrigin::SharedModel => ProbeBy::SharedModel,
+                            crate::LabelOrigin::Wedge | crate::LabelOrigin::MainTableau => {
                                 ProbeBy::WedgeSat
-                            };
-                            return Ok((i, true, by));
-                        }
-                        // else: fall through to the main-tableau probe below.
+                            }
+                        };
+                        return Ok((i, true, by));
                     }
-                    // #896: an invalid graph is no model, so the class is as open as without
-                    // a verdict: probe it below.
-                    Some(crate::LabelOracle::Invalid(_) | crate::LabelOracle::NoVerdict) | None => {
-                    }
+                    // else: fall through to the main-tableau probe below.
                 }
+                // #896: an invalid graph is no model, so the class is as open as without
+                // a verdict: probe it below.
+                Some(crate::LabelOracle::Invalid(_) | crate::LabelOracle::NoVerdict) | None => {}
             }
-            let invalid = is_invalid(i);
-            let started = invalid.then(Instant::now);
-            let mut budget = unsat_probe_budget(per_pair_timeout);
-            if invalid {
-                let Ok(b) = prepared.invalid_models.class_budget(
-                    class_id,
-                    budget,
-                    wedge_recheck_budget(),
-                    global_deadline.is_some(),
-                ) else {
-                    record_cut_probe(&cut_probes, i, false, true);
-                    prepared.invalid_models.note_undecided();
-                    return Ok((i, true, ProbeBy::Tableau));
-                };
-                budget = b;
-            }
-            // Use effective_deadline so that a global wall-clock budget
-            // bounds the unsat probe just as it bounds pair probes. The per-class
-            // budget is additionally capped by `RUSTDL_UNSAT_PROBE_MS` (inert when
-            // unset) so this phase cannot starve `tier_walk` — see
-            // `unsat_probe_budget`.
-            if let Some(deadline) = effective_deadline(global_deadline, budget) {
-                // Robustness: a `NoVerdict` (tableau internal cap, hit
-                // on large workloads like SIO) is treated as "possibly
-                // satisfiable" — the class survives the unsat probe,
-                // sound under-approximation. Crashing classify on a
-                // single oversized class is worse.
-                let mut labels = Vec::new();
-                let probe = if want_labels(i) {
-                    prepared.decide_classify_labelled(
-                        Some(deadline),
-                        move |pool| pool.atomic(class_id),
-                        &mut labels,
-                    )
-                } else {
-                    prepared
-                        .decide_classify_with_deadline(deadline, move |pool| pool.atomic(class_id))
-                };
-                keep_labels(i, labels);
-                let sat = match probe {
-                    Ok(Some(s)) => s,
-                    Ok(None) | Err(crate::ReasonError::NoVerdict) => {
-                        // Possibly unsat: recorded so the result is flagged
-                        // incomplete (#218). A budgeted `NoVerdict` is the routine
-                        // depth-cap cut (#288), not a #462 no-verdict, unless the
-                        // probe's saturation stalled (#475; `last_probe_stalled` is
-                        // false on every other outcome, `Ok(None)` included).
-                        record_cut_probe(&cut_probes, i, crate::last_probe_stalled(), invalid);
-                        if let Some(started) = started {
-                            prepared.invalid_models.note_cut(class_id, started);
-                        }
-                        true
-                    }
-                    Err(other) => return Err(other),
-                };
-                Ok((i, sat, ProbeBy::Tableau))
+        }
+        let invalid = is_invalid(i);
+        let started = invalid.then(Instant::now);
+        let mut budget = unsat_probe_budget(per_pair_timeout);
+        if invalid {
+            let Ok(b) = prepared.invalid_models.class_budget(
+                class_id,
+                budget,
+                wedge_recheck_budget(),
+                global_deadline.is_some(),
+            ) else {
+                record_cut_probe(&cut_probes, i, false, true);
+                prepared.invalid_models.note_undecided();
+                return Ok((i, true, ProbeBy::Tableau));
+            };
+            budget = b;
+        }
+        // Use effective_deadline so that a global wall-clock budget
+        // bounds the unsat probe just as it bounds pair probes. The per-class
+        // budget is additionally capped by `RUSTDL_UNSAT_PROBE_MS` (inert when
+        // unset) so this phase cannot starve `tier_walk` — see
+        // `unsat_probe_budget`.
+        if let Some(deadline) = effective_deadline(global_deadline, budget) {
+            // Robustness: a `NoVerdict` (tableau internal cap, hit
+            // on large workloads like SIO) is treated as "possibly
+            // satisfiable" — the class survives the unsat probe,
+            // sound under-approximation. Crashing classify on a
+            // single oversized class is worse.
+            let mut labels = Vec::new();
+            let probe = if want_labels(i) {
+                prepared.decide_classify_labelled(
+                    Some(deadline),
+                    move |pool| pool.atomic(class_id),
+                    &mut labels,
+                )
             } else {
-                // No deadline, but a `RUSTDL_MAX_NODES` trip still yields no
-                // verdict; record it like a deadline cut (#218).
-                let mut labels = Vec::new();
-                let probe = if want_labels(i) {
-                    prepared.decide_classify_labelled(
-                        None,
-                        move |pool| pool.atomic(class_id),
-                        &mut labels,
-                    )
-                } else {
-                    prepared.decide_classify_raw(move |pool| pool.atomic(class_id))
-                };
-                keep_labels(i, labels);
-                // #462: a deadline-free `NoVerdict` is a cut too, counted apart; it
-                // used to abort classify.
-                let (verdict, no_verdict) = match probe {
-                    Err(crate::ReasonError::NoVerdict) => (None, true),
-                    r => (r?, false),
-                };
-                if verdict.is_none() {
-                    record_cut_probe(&cut_probes, i, no_verdict, invalid);
+                prepared.decide_classify_with_deadline(deadline, move |pool| pool.atomic(class_id))
+            };
+            keep_labels(i, labels);
+            let sat = match probe {
+                Ok(Some(s)) => s,
+                Ok(None) | Err(crate::ReasonError::NoVerdict) => {
+                    // Possibly unsat: recorded so the result is flagged
+                    // incomplete (#218). A budgeted `NoVerdict` is the routine
+                    // depth-cap cut (#288), not a #462 no-verdict, unless the
+                    // probe's saturation stalled (#475; `last_probe_stalled` is
+                    // false on every other outcome, `Ok(None)` included).
+                    record_cut_probe(&cut_probes, i, crate::last_probe_stalled(), invalid);
                     if let Some(started) = started {
                         prepared.invalid_models.note_cut(class_id, started);
                     }
+                    true
                 }
-                Ok((i, verdict.unwrap_or(true), ProbeBy::Tableau))
+                Err(other) => return Err(other),
+            };
+            Ok((i, sat, ProbeBy::Tableau))
+        } else {
+            // No deadline, but a `RUSTDL_MAX_NODES` trip still yields no
+            // verdict; record it like a deadline cut (#218).
+            let mut labels = Vec::new();
+            let probe = if want_labels(i) {
+                prepared.decide_classify_labelled(
+                    None,
+                    move |pool| pool.atomic(class_id),
+                    &mut labels,
+                )
+            } else {
+                prepared.decide_classify_raw(move |pool| pool.atomic(class_id))
+            };
+            keep_labels(i, labels);
+            // #462: a deadline-free `NoVerdict` is a cut too, counted apart; it
+            // used to abort classify.
+            let (verdict, no_verdict) = match probe {
+                Err(crate::ReasonError::NoVerdict) => (None, true),
+                r => (r?, false),
+            };
+            if verdict.is_none() {
+                record_cut_probe(&cut_probes, i, no_verdict, invalid);
+                if let Some(started) = started {
+                    prepared.invalid_models.note_cut(class_id, started);
+                }
             }
-        });
-    let unsat_probe_results = unsat_probe_results?;
+            Ok((i, verdict.unwrap_or(true), ProbeBy::Tableau))
+        }
+    };
+    let mut unsat_probe_results: Vec<(usize, bool, ProbeBy)> = Vec::with_capacity(n);
+    for part in &search_order {
+        let results: Result<Vec<_>, ReasonError> =
+            crate::par_map_collect(part, |&i| probe_class(i));
+        unsat_probe_results.extend(results?);
+    }
     flag_cut_probes(cut_probes, &mut stats);
     let mut unsatisfiable_idxs: HashSet<usize> = HashSet::new();
     for (i, is_sat, by) in unsat_probe_results {
@@ -6113,6 +6210,7 @@ fn classify_top_down_internal_impl(
                 }
             }
             ProbeBy::ProvenRow => stats.proven_row_sat_hits += 1,
+            ProbeBy::SharedModel => stats.shared_model_sat_hits += 1,
             ProbeBy::Tableau => stats.tableau_unsat_calls += 1,
         }
         if !is_sat {
@@ -6351,6 +6449,7 @@ fn classify_top_down_internal_impl(
             stats.label_cache_pruned += sd.label_cache_pruned;
             stats.proven_row_pruned += sd.proven_row_pruned;
             stats.tableau_model_pruned += sd.tableau_model_pruned;
+            stats.shared_model_pruned += sd.shared_model_pruned;
             stats.label_cache_prunes_verified += sd.label_cache_prunes_verified;
             stats.label_cache_pass_through += sd.label_cache_pass_through;
             stats.label_cache_misses += sd.label_cache_misses;
@@ -6506,6 +6605,7 @@ fn classify_top_down_internal_impl(
             stats.label_cache_pruned += pruned.wedge;
             stats.proven_row_pruned += pruned.proven;
             stats.tableau_model_pruned += pruned.tableau;
+            stats.shared_model_pruned += pruned.shared;
             candidates
         } else {
             (0..n)
@@ -6575,7 +6675,7 @@ fn classify_top_down_internal_impl(
                                 .flatten()
                                 .unwrap_or(false)
                             } else if verify_prunes
-                                && *origin != crate::LabelOrigin::ProvenRow
+                                && !origin.is_proved()
                                 && prepared.prune_gauge.pay()
                             {
                                 // #160 — see the tier-walk site (adaptive since
@@ -7219,9 +7319,9 @@ fn find_direct_parents_top_down(
         return Ok(Vec::new());
     }
     let trusted_labels = match label_cache.get(c) {
-        // A proven row needs no verification, and must not take a share of its budget.
+        // A proved label set needs no verification, and must not take a share of its budget.
         Some(crate::LabelOracle::Sat { labels, origin, .. })
-            if *origin == crate::LabelOrigin::ProvenRow || !verify_prunes =>
+            if origin.is_proved() || !verify_prunes =>
         {
             Some((labels, *origin))
         }
@@ -7308,10 +7408,7 @@ fn find_direct_parents_top_down(
                             stats,
                         )?
                         .unwrap_or_default()
-                    } else if verify_prunes
-                        && *origin != crate::LabelOrigin::ProvenRow
-                        && prepared.prune_gauge.pay()
-                    {
+                    } else if verify_prunes && !origin.is_proved() && prepared.prune_gauge.pay() {
                         // #160: D ∉ C's labels is a sound non-subsumption ONLY if
                         // the completion is COMPLETE. Out of fragment it is not, so
                         // "absent from the model" can mean "never derived" rather
@@ -7468,6 +7565,17 @@ fn invalid_class_pair(
 /// The `top_pos` entry of a class that is not in `top_level`.
 const NOT_TOP_LEVEL: u32 = u32::MAX;
 
+/// The positions `0..n` in two groups to work through one after the other: `first`, and the
+/// others.
+fn first_then_rest(first: impl Iterator<Item = usize>, n: usize) -> [Vec<usize>; 2] {
+    let first: Vec<usize> = first.collect();
+    let mut is_first = vec![false; n];
+    for &i in &first {
+        is_first[i] = true;
+    }
+    [first, (0..n).filter(|&i| !is_first[i]).collect()]
+}
+
 /// What the defined-sup sweep needs to list a sup's candidate subs without testing every
 /// class against it, where a prune rests on the trusted wedge label alone.
 struct SweepIndex {
@@ -7483,6 +7591,8 @@ struct SweepIndex {
     proven: Holders,
     /// Satisfiable classes with the main tableau's model.
     tableau: Holders,
+    /// Satisfiable classes with an element in the shared model.
+    shared: Holders,
     /// Satisfiable classes without one: probed against every sup. Ascending.
     unlabelled: Vec<u32>,
 }
@@ -7507,6 +7617,7 @@ impl SweepIndex {
             labelled: Holders::new(n),
             proven: Holders::new(n),
             tableau: Holders::new(n),
+            shared: Holders::new(n),
             unlabelled: Vec::new(),
         };
         let slot_of = |slot: &[u32], id| {
@@ -7525,6 +7636,7 @@ impl SweepIndex {
                     crate::LabelOrigin::Wedge => &mut index.labelled,
                     crate::LabelOrigin::ProvenRow => &mut index.proven,
                     crate::LabelOrigin::MainTableau => &mut index.tableau,
+                    crate::LabelOrigin::SharedModel => &mut index.shared,
                 }
                 .insert(cand);
                 for &id in labels {
@@ -7557,6 +7669,7 @@ impl SweepIndex {
             wedge: self.labelled.left(&candidates, known, stamp),
             proven: self.proven.left(&candidates, known, stamp),
             tableau: self.tableau.left(&candidates, known, stamp),
+            shared: self.shared.left(&candidates, known, stamp),
         };
         (candidates, pruned)
     }
@@ -7567,6 +7680,7 @@ struct Pruned {
     wedge: usize,
     proven: usize,
     tableau: usize,
+    shared: usize,
 }
 
 /// A set of classes with its size.
@@ -8098,7 +8212,8 @@ mod tests {
             let caller = std::thread::current().id();
             for naive in [false, true] {
                 let outer = with_classify_stats(&internal, || {
-                    let result = classify_top_down_internal_impl(&internal, None, None, None)?;
+                    let result =
+                        classify_top_down_internal_impl(&internal, None, None, None, None)?;
                     // Model a cut and a trusted, incomplete consistency wedge.
                     // No clock or process-wide configuration is involved.
                     crate::mark_consistency_undetermined();
@@ -8216,7 +8331,8 @@ EquivalentClasses(:C1 ObjectSomeValuesFrom(:r0 :C4))
                 .set(check)
                 .expect("fresh verification");
             let result = with_classify_stats(&internal, || {
-                let mut result = classify_top_down_internal_impl(&internal, None, None, None)?;
+                let mut result =
+                    classify_top_down_internal_impl(&internal, None, None, None, None)?;
                 let stats = &mut result.stats;
                 stats.inconsistent = probe_says_inconsistent(
                     &internal,
@@ -11176,5 +11292,15 @@ mod pair_budget_tests {
         assert_eq!(DEFAULT_SWEEP_BUDGET, Duration::from_millis(200));
         let t = Duration::from_millis(5);
         assert_eq!(pair_budgets(Some(t)), (Some(t), Some(t)));
+    }
+}
+
+#[cfg(test)]
+mod search_order_tests {
+    #[test]
+    fn the_first_group_comes_first_and_every_class_once() {
+        let order = super::first_then_rest([4, 1].into_iter(), 6);
+        assert_eq!(order, [vec![4, 1], vec![0, 2, 3, 5]]);
+        assert_eq!(super::first_then_rest(std::iter::empty(), 2)[1], [0, 1]);
     }
 }

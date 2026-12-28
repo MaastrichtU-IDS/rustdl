@@ -3,11 +3,14 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write;
+use std::time::{Duration, Instant};
 
 use super::{
-    BuildError, Candidate, CheckFailure, Checker, Edge, Inclusion, Limits, Nothing, Refusal,
-    RoleAutomata, Work, parse, parse_document, report, run,
+    Attempt, BuildError, Candidate, CheckFailure, Checker, Edge, GaveUp, Inclusion, Limits,
+    Nothing, Refusal, RoleAutomata, Work, candidates, convert_ontology, parse, parse_document,
+    report, run, saturate,
 };
+use crate::shared_model::{run_on, unaccounted};
 
 /// `n` disjoint roles, listed from `first` on.
 fn disjoint(n: usize, first: usize) -> String {
@@ -427,13 +430,103 @@ fn deep_role_hierarchies_do_not_overflow_the_stack() {
     assert!(matches!(built, None | Some(BuildError::TooLarge)));
 }
 
+// ---- rules ----
+
+const CHAIN_RULE: &str = "DLSafeRule(
+    Body(ObjectPropertyAtom(:part Variable(<urn:swrl:var#x>) Variable(<urn:swrl:var#y>))
+         ObjectPropertyAtom(:near Variable(<urn:swrl:var#y>) Variable(<urn:swrl:var#z>)))
+    Head(ObjectPropertyAtom(:near Variable(<urn:swrl:var#x>) Variable(<urn:swrl:var#z>))))\n";
+
+fn nothing(body: &str) -> Nothing {
+    run(&parse(body), &Limits::default()).unwrap_err()
+}
+
+#[test]
+fn a_rule_binds_named_individuals_only() {
+    // Elements of classes, and the anonymous individual, break the rule; named ones do not.
+    let anonymous = format!(
+        "{CHAIN_RULE}SubClassOf(:A ObjectSomeValuesFrom(:part ObjectSomeValuesFrom(:near :B)))
+         ClassAssertion(:A :i) ObjectPropertyAssertion(:part _:x :i)
+         ObjectPropertyAssertion(:near :i :j)"
+    );
+    let r = report(&anonymous);
+    assert!(r.certifies("A") && r.certifies("B"));
+    // A named one does. The construction does not apply rules, so nothing repairs it.
+    let named = anonymous.replace("_:x", ":x");
+    assert!(matches!(nothing(&named), Nothing::NoModel(_)));
+    // With the head asserted the rule holds again.
+    let r = report(&(named + "\nObjectPropertyAssertion(:near :x :j)"));
+    assert!(r.certifies("A"));
+}
+
+#[test]
+fn a_rule_ranges_over_individuals_that_are_only_declared() {
+    let rule = "DLSafeRule(Body(ClassAtom(owl:Thing Variable(<urn:swrl:var#x>))) Head())";
+    // No individual, no assignment.
+    assert!(report(&format!("SubClassOf(:A :B) {rule}")).certifies("A"));
+    let declared = format!("Declaration(NamedIndividual(:i)) SubClassOf(:A :B) {rule}");
+    assert!(matches!(nothing(&declared), Nothing::NoModel(_)));
+}
+
+/// Conversion drops rules. That is excused exactly as far as the checker tests them.
+#[test]
+fn only_a_tested_rule_excuses_a_dropped_axiom() {
+    let onto = parse(&format!("{CHAIN_RULE}SubClassOf(:A :B)"));
+    let checker = Checker::new(&onto).unwrap();
+    let mut internal = convert_ontology(&onto).unwrap();
+    assert_eq!(internal.dropped.total(), 1);
+    assert_eq!(unaccounted(&checker, &internal), []);
+    // A rule the checker has not seen.
+    let none = Checker::new(&parse("SubClassOf(:A :B)")).unwrap();
+    let rule = ("Rule: unsupported axiom (SWRL)".to_owned(), 1);
+    assert_eq!(unaccounted(&none, &internal), [rule]);
+    // A converter that applies the rule leaves nothing to excuse.
+    let applied = convert_ontology(&parse("SubClassOf(:A :B)")).unwrap();
+    assert_eq!(unaccounted(&checker, &applied), []);
+    // More dropped rules than tested ones.
+    let mut two = internal.dropped.clone();
+    two.record("Rule: unsupported axiom (SWRL)".into());
+    let one = std::mem::replace(&mut internal.dropped, two);
+    assert_eq!(unaccounted(&checker, &internal).len(), 1);
+    internal.dropped = one;
+    // Something else besides the rule.
+    internal.dropped.record("AnotherKind".into());
+    let closure = saturate(&internal);
+    let stopped = run_on(checker, &internal, &closure, &Limits::default()).unwrap_err();
+    assert_eq!(stopped, Nothing::Dropped(vec![("AnotherKind".into(), 1)]));
+}
+
+#[test]
+fn a_deadline_stops_the_run_with_a_reason() {
+    let limits = Limits {
+        deadline: Some(Instant::now()),
+        ..Limits::default()
+    };
+    // A small ontology gets to the checker, a larger one does not.
+    let onto = parse("SubClassOf(:A ObjectSomeValuesFrom(:r :B))");
+    let Err(Nothing::NoModel(attempts)) = run(&onto, &limits) else {
+        panic!("the deadline has passed");
+    };
+    assert!(!attempts.is_empty());
+    let checked = |a: &Attempt| *a == Attempt::Failed(CheckFailure::Deadline);
+    assert!(attempts.iter().all(checked), "{attempts:?}");
+    let chain = (0..2_000).map(|i| format!("SubClassOf(:A{i} :A{})", i + 1));
+    let large = chain.collect::<Vec<_>>().join("\n");
+    let stopped = Nothing::NoModel(vec![Attempt::GaveUp(GaveUp::Deadline)]);
+    assert_eq!(run(&parse(&large), &limits).unwrap_err(), stopped);
+    let mut checker = Checker::new(&onto).unwrap();
+    checker.set_deadline(limits.deadline);
+    let stopped = checker.certify(&candidate(&[&[0]], 0), u64::MAX, 1);
+    assert_eq!(stopped.unwrap_err(), CheckFailure::Deadline);
+}
+
 /// Many chains into one role: the subsets of the determinisation have many targets with
 /// long closures each. The builder stops instead of taking cubic time.
 #[test]
 fn chains_into_one_role_are_bounded() {
     let fan = |n: u32| -> Vec<Inclusion> { (1..=n).map(|k| (vec![0, 2 * k], 0)).collect() };
     assert!(RoleAutomata::build(51, &fan(50)).is_ok());
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     let refused = RoleAutomata::build(2_001, &fan(2_000)).unwrap_err();
     assert_eq!(refused, BuildError::TooLarge);
     // Unbounded, this takes tens of minutes.
@@ -528,9 +621,73 @@ fn automata_follow_the_order_of_the_roles() {
     assert!(contains(&[u, r ^ 1], s ^ 1) && contains(&[new], new) && contains(&[new ^ 1], new ^ 1));
     assert!(!contains(&[s], r) && !contains(&[r, u], s) && !contains(&[new], new ^ 1));
     assert!(!contains(&[new], s) && !contains(&[s], new));
+    for r in 0..10 {
+        assert_eq!(built.inverse[built.of(r) as usize], built.of(r ^ 1));
+    }
     for a in 0..built.letters() as u32 {
         assert!(built.mirrored(a, &mut Work::full()).unwrap());
         assert_eq!(built.inverse[built.inverse[a as usize] as usize], a);
         assert_eq!(built.states(a).start, built.start[a as usize]);
     }
+}
+
+/// `n` individuals and a rule with `variables` variables that nothing joins.
+fn unjoined_rule(n: usize, variables: usize) -> String {
+    let mut body = String::from("SubClassOf(:A :B)\n");
+    for i in 0..n {
+        let _ = writeln!(body, "ClassAssertion(:A :i{i})");
+    }
+    let atom = |v| format!("ClassAtom(:A Variable(<urn:v{v}>))");
+    let atoms: String = (0..variables).map(atom).collect::<Vec<_>>().join(" ");
+    body + &format!("DLSafeRule(Body({atoms}) Head({}))", atom(0))
+}
+
+#[test]
+fn the_assignments_of_a_rule_are_bounded_over_all_candidates() {
+    let onto = parse(&unjoined_rule(300, 4));
+    // One candidate uses the bound up, and no other is tried.
+    let stopped = Nothing::NoModel(vec![Attempt::Failed(CheckFailure::RuleBound)]);
+    assert_eq!(run(&onto, &Limits::default()).unwrap_err(), stopped);
+    // Few enough assignments are searched.
+    let report = report(&unjoined_rule(20, 3));
+    assert!(report.certifies("A"));
+}
+
+#[test]
+fn the_deadline_holds_within_a_rule() {
+    let onto = parse(&unjoined_rule(300, 4));
+    let candidate = &candidates(&onto, &Limits::default())[0];
+    let mut checker = Checker::new(&onto).unwrap();
+    checker.set_deadline(Some(Instant::now() + Duration::from_millis(50)));
+    let stopped = checker.certify(candidate, u64::MAX, 1);
+    assert_eq!(stopped.unwrap_err(), CheckFailure::Deadline);
+}
+
+#[test]
+fn an_individual_that_only_a_rule_names_gets_an_element() {
+    let atom = |c, i| format!("ClassAtom(:{c} :{i})");
+    let (a, b) = (atom("A", "i"), atom("B", "j"));
+    let body = format!("SubClassOf(:A :B) DLSafeRule(Body({a}) Head({b}))");
+    let made = report(&body);
+    assert!(made.certifies("A") && made.certifies("B"));
+    // The checker judges the element: with an empty body, `:i` has to be in `:A`.
+    let Nothing::NoModel(attempts) =
+        nothing(&format!("SubClassOf(:A :B) DLSafeRule(Body() Head({a}))"))
+    else {
+        panic!("no candidate");
+    };
+    assert_eq!(
+        attempts[0],
+        Attempt::Failed(CheckFailure::IndividualRemoved)
+    );
+}
+
+#[test]
+fn a_certificate_that_leaves_nothing_open_ends_the_run() {
+    let r = report("SubClassOf(:A ObjectSomeValuesFrom(:r :B)) SubClassOf(:B :C)");
+    assert_eq!(r.attempts, [Attempt::Checked]);
+    assert!(r.certificate.certified() == 3 && r.open.values().all(Vec::is_empty));
+    // One pair is open: `:A` is below `:E` by cases.
+    let r = report("SubClassOf(:A ObjectUnionOf(:C :D)) SubClassOf(:C :E) SubClassOf(:D :E)");
+    assert!(r.attempts.len() > 1);
 }

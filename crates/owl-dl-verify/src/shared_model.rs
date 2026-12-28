@@ -1,4 +1,5 @@
-//! One finite model for all classes of an ontology (diagnostic; no command uses it yet).
+//! One finite model for all classes of an ontology (`rustdl shared-model`, and `classify` with
+//! `RUSTDL_SHARED_MODEL=1`).
 //!
 //! A classifier has to refute `C ⊑ D` for every pair that does not hold. One finite model in
 //! which every satisfiable class has an element refutes most of them at once. This module
@@ -26,18 +27,24 @@ mod tests;
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::time::Instant;
 
 use horned_owl::model::ForIRI;
 use horned_owl::ontology::set::SetOntology;
 use owl_dl_core::ClassId;
 use owl_dl_core::convert::convert_ontology;
-use owl_dl_saturation::saturate;
+use owl_dl_core::ontology::InternalOntology;
+use owl_dl_saturation::{Subsumers, saturate};
 
 use checker::{Certificate, CheckFailure, Checker, Refusal};
 use construct::Constructor;
 use rules::Rules;
 
-/// Bounds of a run. All are counted, not timed, so equal input gives equal output.
+/// How conversion records a rule that it does not translate.
+const DROPPED_RULE: &str = "Rule: unsupported axiom (SWRL)";
+
+/// Bounds of a run. All but the deadline are counted, so without one equal input gives
+/// equal output.
 #[derive(Clone, Debug)]
 pub struct Limits {
     /// Elements of the structure under construction, abandoned ones included.
@@ -55,6 +62,14 @@ pub struct Limits {
     pub max_check_rounds: usize,
     /// Tell children only what an over-approximation finds relevant.
     pub relevance: bool,
+    /// Stop, keeping what is certified so far.
+    pub deadline: Option<Instant>,
+}
+
+impl Limits {
+    fn expired(&self) -> bool {
+        self.deadline.is_some_and(|d| Instant::now() >= d)
+    }
 }
 
 impl Default for Limits {
@@ -67,6 +82,7 @@ impl Default for Limits {
             max_check_work: 20_000_000_000,
             max_check_rounds: 50,
             relevance: true,
+            deadline: None,
         }
     }
 }
@@ -77,6 +93,7 @@ pub enum GaveUp {
     Contexts,
     Facts,
     Bytes,
+    Deadline,
     /// Too many rules or internal labels.
     Rules,
     /// A number restriction asks for too many successors.
@@ -93,6 +110,7 @@ impl fmt::Display for GaveUp {
             Self::Contexts => "the bound on contexts was reached",
             Self::Facts => "the bound on facts was reached",
             Self::Bytes => "the bound on estimated memory was reached",
+            Self::Deadline => "the deadline passed",
             Self::Rules => "too many rules",
             Self::Cardinality => "a number restriction asks for too many successors",
             Self::Nominal => "nominals",
@@ -193,38 +211,76 @@ pub struct Report {
 pub fn run<A: ForIRI>(source: &SetOntology<A>, limits: &Limits) -> Result<Report, Nothing> {
     let checker = Checker::new(source).map_err(Nothing::Refused)?;
     let internal = convert_ontology(source).map_err(|e| Nothing::Conversion(e.to_string()))?;
-    if !internal.dropped.is_empty() {
-        let kinds = internal.dropped.by_kind().iter();
-        return Err(Nothing::Dropped(
-            kinds.map(|(k, n)| (k.clone(), *n)).collect(),
-        ));
-    }
     let closure = saturate(&internal);
+    run_on(checker, &internal, &closure, limits)
+}
+
+/// The axioms that conversion dropped or approximated, by kind, less the rules that `checker`
+/// has compiled into tests on the source. Only rules are excused, and only as many as the
+/// checker tests: it refuses an ontology with a rule it cannot test, so its count covers
+/// every rule of the source, whether conversion drops all, some or none of them. Anything
+/// else that conversion dropped is unaccounted for.
+fn unaccounted(checker: &Checker, internal: &InternalOntology) -> Vec<(String, u64)> {
+    let tested = |kind: &str, n: u64| kind == DROPPED_RULE && n <= checker.rules() as u64;
+    let kinds = internal.dropped.by_kind().iter();
+    let left = kinds.filter(|&(kind, &n)| !tested(kind, n));
+    left.map(|(kind, &n)| (kind.clone(), n)).collect()
+}
+
+/// [`run`] for a source that is read, converted and saturated already. `internal` and
+/// `closure` steer the construction; the certificate rests on `checker` alone.
+///
+/// # Errors
+///
+/// When nothing is certified, and why.
+pub fn run_on(
+    mut checker: Checker,
+    internal: &InternalOntology,
+    closure: &Subsumers,
+    limits: &Limits,
+) -> Result<Report, Nothing> {
+    checker.set_deadline(limits.deadline);
+    let left = unaccounted(&checker, internal);
+    if !left.is_empty() {
+        return Err(Nothing::Dropped(left));
+    }
     if closure.globally_inconsistent() || closure.top_is_unsat() {
         return Err(Nothing::Inconsistent);
     }
     let mut cost = Cost::default();
     let gave_up = |reason| Nothing::NoModel(vec![Attempt::GaveUp(reason)]);
     let roles = internal.vocabulary.roles().map(|(_, iri)| iri);
-    let rules = Rules::new(&internal, &closure, checker.automata(roles)).map_err(gave_up)?;
+    let automata = checker.automata(roles);
+    let rules = Rules::new(internal, closure, automata, checker.rules() > 0).map_err(gave_up)?;
     // The classes to build for: those of the source that the closure leaves satisfiable.
     let mut ids: Vec<Option<ClassId>> = Vec::new();
     let mut roots = Vec::new();
+    // The fewest superclasses that can remain: those of the closure.
+    let mut fewest = 0;
     let mut closure_unsatisfiable = Vec::new();
     for (i, iri) in (0u32..).zip(checker.classes()) {
         let id = internal.vocabulary.class_id(iri);
         ids.push(id);
         match id {
             Some(id) if closure.is_unsatisfiable(id) => closure_unsatisfiable.push(i),
-            Some(id) => roots.push(id.index()),
+            Some(id) => {
+                roots.push(id.index());
+                fewest += rules.rows[id.index() as usize].len();
+            }
             None => {}
         }
     }
+    let names = checker.individuals();
     let constructor =
-        Constructor::new(&internal, &rules, &roots, limits, &mut cost).map_err(gave_up)?;
+        Constructor::new(internal, &rules, &roots, names, limits, &mut cost).map_err(gave_up)?;
     let mut certificate: Option<Certificate> = None;
     let mut attempts = Vec::new();
+    // Nothing is left to decide, or nothing more can be decided.
+    let mut over = false;
     for reverse in [false, true] {
+        if over {
+            break;
+        }
         let mut first = true;
         let built = constructor.build(reverse, &mut cost, |candidate| {
             let (work, rounds) = (limits.max_check_work, limits.max_check_rounds);
@@ -232,19 +288,30 @@ pub fn run<A: ForIRI>(source: &SetOntology<A>, limits: &Limits) -> Result<Report
                 Ok(new) => {
                     attempts.push(Attempt::Checked);
                     let failing = new.first_failing.clone();
-                    let Some(c) = &mut certificate else {
-                        certificate = Some(new);
-                        return Some(failing);
+                    // `None`: this is the first certificate.
+                    let mut before = None;
+                    let c = match &mut certificate {
+                        Some(c) => {
+                            before = Some((c.certified(), c.unrefuted()));
+                            c.merge(new);
+                            c
+                        }
+                        none => none.insert(new),
                     };
-                    let before = (c.certified(), c.unrefuted());
-                    c.merge(new);
+                    let now = (c.certified(), c.unrefuted());
+                    over = now == (roots.len(), fewest);
+                    if over {
+                        return None;
+                    }
                     // Another round only while they help; the first of an order always counts.
-                    let first = std::mem::take(&mut first);
-                    (first || before != (c.certified(), c.unrefuted())).then_some(failing)
+                    let first = before.is_none() || std::mem::take(&mut first);
+                    (first || before != Some(now)).then_some(failing)
                 }
                 Err(reason) => {
                     attempts.push(Attempt::Failed(reason));
-                    Some(Vec::new())
+                    // These would stop the next candidate too.
+                    over = matches!(reason, CheckFailure::Deadline | CheckFailure::RuleBound);
+                    (!over).then(Vec::new)
                 }
             }
         });

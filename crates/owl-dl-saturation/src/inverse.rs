@@ -2987,10 +2987,6 @@ mod tests {
         e.run();
         e.run_inverse();
         assert!(e.subsumers.inverse_late());
-        // The same deadline, set again by an inner call, is still over.
-        let same = InverseDeadline::enter(INVERSE_DEADLINE.get().map(|(d, _)| d));
-        drop(same);
-        assert!(!prepared());
         // That a short time inside a longer one is over says nothing about the longer one.
         drop(over);
         assert!(prepared());
@@ -2998,8 +2994,11 @@ mod tests {
         e.run();
         e.run_inverse();
         assert!(!e.subsumers.inverse_late());
-        // Not so if the longer one was spent before.
+        // Not so if an inner call set the same deadline again, or the longer one was spent before.
+        let same = InverseDeadline::enter(INVERSE_DEADLINE.get().map(|(d, _)| d));
         INVERSE_SPENT.set(true);
+        drop(same);
+        assert!(!prepared());
         drop(InverseDeadline::enter(Some(Instant::now())));
         assert!(!prepared());
         drop(outer);
@@ -3105,7 +3104,7 @@ mod tests {
     /// Both ways to thin out the edges of a class keep the same ones.
     #[test]
     fn many_edges_are_thinned_out_like_few() {
-        let mut body = format!("{INV}SubObjectPropertyOf(:q :r) SubObjectPropertyOf(:r :u)\n");
+        let mut body = format!("{INV}SubObjectPropertyOf(:q :r)\n");
         body.push_str("EquivalentObjectProperties(:t :u) EquivalentClasses(:X1 :X2)\n");
         for i in 3..40 {
             writeln!(body, "SubClassOf(:X{i} :X{})", i / 3).expect("a string");

@@ -14,6 +14,10 @@ use owl_dl_core::ClassId;
 
 use super::{Round, Signed, flip};
 
+/// A class wanted at more bases than this is taken to be wanted at all: to follow each of them
+/// costs more than it saves.
+const MAX_BASES: u32 = 16;
+
 #[derive(Default)]
 pub(super) struct Wanted {
     /// At every base.
@@ -50,6 +54,8 @@ struct Analysis {
     /// What the contexts of a base want, and what the class itself does.
     pushed: Wanted,
     class: Wanted,
+    /// By class, the number of bases in `pushed.at`.
+    bases: Vec<u32>,
     /// `(base, class, whether the context is the class itself)`.
     todo: Vec<(u32, u32, bool)>,
     new_all: Vec<u32>,
@@ -69,6 +75,13 @@ impl Analysis {
             &mut self.pushed
         };
         if set.at.insert((base, g)) {
+            if !class {
+                self.bases[g as usize] += 1;
+                if self.bases[g as usize] > MAX_BASES {
+                    self.want_everywhere(g);
+                    return;
+                }
+            }
             set.somewhere.insert(g as usize);
             self.todo.push((base, g, class));
             // The contexts of a base use what its class has.
@@ -116,6 +129,7 @@ impl Round<'_> {
             extra_done: set(),
             pushed: wanted(),
             class: wanted(),
+            bases: vec![0; n],
             todo: Vec::new(),
             new_all: Vec::new(),
         };

@@ -2048,10 +2048,14 @@ mod tests {
         let inverse = e.rules.inverse.clone().expect("has an inverse");
         let all = round(&e, &inverse, 100, None);
         assert!(!all.cut && !all.late);
-        let some = round(&e, &inverse, 2, None);
-        assert!(some.cut && !some.subsumers.is_empty());
-        assert!(some.subsumers.len() < all.subsumers.len());
-        assert!(some.subsumers.iter().all(|s| all.subsumers.contains(s)));
+        let mut sizes = Vec::new();
+        for max in 0..all.contexts {
+            let some = round(&e, &inverse, max, None);
+            assert!(some.cut);
+            assert!(some.subsumers.iter().all(|s| all.subsumers.contains(s)));
+            sizes.push(some.subsumers.len());
+        }
+        assert!(sizes.iter().any(|&n| 0 < n && n < all.subsumers.len()));
         assert!(e.run_inverse(Some(Instant::now())), "the deadline is over");
         assert!(e.subsumers.inverse_cut());
         // Irregular chains nest without end.

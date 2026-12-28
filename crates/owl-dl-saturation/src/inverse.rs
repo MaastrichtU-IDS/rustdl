@@ -1840,6 +1840,15 @@ mod tests {
         ));
         assert!(c.has("A", "F"));
         assert!(!c.has("T", "C") && !c.has("D", "C"));
+        // The same with nothing named between: `D` itself has no use for `E` at `U`.
+        let c = Closure::of(&format!(
+            "{INV}InverseObjectProperties(:q :p) SubClassOf(:A ObjectSomeValuesFrom(:r :T))\n\
+             SubClassOf(ObjectSomeValuesFrom(:s :A) :D)\n\
+             SubClassOf(:D ObjectSomeValuesFrom(:q :U))\n\
+             SubClassOf(ObjectSomeValuesFrom(:p :T) :K)\n\
+             SubClassOf(ObjectSomeValuesFrom(:r ObjectSomeValuesFrom(:q ObjectIntersectionOf(:U :K))) :F)"
+        ));
+        assert!(c.has("A", "F") && !c.has("U", "K"));
     }
 
     #[test]
@@ -2085,6 +2094,20 @@ mod tests {
         }
     }
 
+    /// The successor is in `D` by an `s`-edge back to `A`; the `q`-edge of `D` is another one.
+    #[test]
+    fn an_edge_of_a_class_reached_over_a_path() {
+        let c = Closure::of(&format!(
+            "{INV}TransitiveObjectProperty(:r) InverseObjectProperties(:q :p)\n\
+             SubClassOf(:A ObjectSomeValuesFrom(:r :T)) SubClassOf(:T ObjectSomeValuesFrom(:r :U))\n\
+             SubClassOf(ObjectSomeValuesFrom(:s :A) :D) SubClassOf(:D ObjectSomeValuesFrom(:q :B))\n\
+             SubClassOf(ObjectSomeValuesFrom(:p :U) :C)\n\
+             SubClassOf(ObjectSomeValuesFrom(:q ObjectIntersectionOf(:B :C)) :E)\n\
+             SubClassOf(ObjectSomeValuesFrom(:r :E) :F)"
+        ));
+        assert!(c.has("A", "F") && !c.has("T", "F") && !c.has("D", "E"));
+    }
+
     #[test]
     fn the_edge_that_says_more_is_kept() {
         for edges in [
@@ -2129,7 +2152,10 @@ mod tests {
              SubClassOf(ObjectIntersectionOf(:B :N) :O) SubClassOf(ObjectSomeValuesFrom(:q :O) :P)\n\
              SubClassOf(ObjectIntersectionOf(:F :P) :Q)\n\
              SubClassOf(ObjectSomeValuesFrom(:p :Q) :R)\n\
-             SubClassOf(ObjectIntersectionOf(:B :R) :S) SubClassOf(ObjectSomeValuesFrom(:q :S) :W)"
+             SubClassOf(ObjectIntersectionOf(:B :R) :S) SubClassOf(ObjectSomeValuesFrom(:q :S) :W)\n\
+             SubClassOf(:Z :A) SubClassOf(:Z :X)\n\
+             SubClassOf(ObjectIntersectionOf(:X ObjectSomeValuesFrom(:r ObjectIntersectionOf(:T :E)) \
+               ObjectSomeValuesFrom(:q ObjectIntersectionOf(:B :O))) owl:Nothing)"
         ));
         let mut e = engine(&input);
         e.run();
@@ -2146,6 +2172,66 @@ mod tests {
             assert!(has(sub, sup), "{sub} {sup} in one round");
         }
         assert!(!has("T", "E") && !has("T", "D") && !has("T", "L"));
+        assert_eq!(found.empty, [id("Z")]);
+    }
+
+    /// As above, with either of the two learned late, over a longer way.
+    #[test]
+    fn a_context_and_its_class_in_either_order() {
+        let way = |from: &str, end: &str, n: usize| {
+            let mut out = String::new();
+            for i in 0..n {
+                let at = |i| {
+                    if i == 0 {
+                        from.into()
+                    } else {
+                        format!("{end}{i}")
+                    }
+                };
+                let (x, y) = (at(i), at(i + 1));
+                out.push_str(&format!(
+                    "SubClassOf(:{x} ObjectSomeValuesFrom(:q :{y}))\n\
+                     SubClassOf(ObjectSomeValuesFrom(:p :{x}) :{end}k{i})\n"
+                ));
+                let last =
+                    format!("SubClassOf(ObjectIntersectionOf(:{y} :{end}k{i}) :{end}b{i})\n");
+                let back = format!(
+                    "SubClassOf(ObjectIntersectionOf(:{y} :{end}k{i} :{end}c{i}) :{end}b{i})\n\
+                     SubClassOf(ObjectSomeValuesFrom(:q :{end}b{}) :{end}c{i})\n",
+                    i + 1
+                );
+                out.push_str(if i + 1 == n { &last } else { &back });
+            }
+            format!("{out}SubClassOf(ObjectSomeValuesFrom(:q :{end}b0) :{end})\n")
+        };
+        for (g, d) in [(1, 6), (6, 1), (3, 3)] {
+            let input = ontology(&format!(
+                "{INV}InverseObjectProperties(:q :p) {}{}\n\
+                 SubClassOf(:A ObjectSomeValuesFrom(:r :T))\n\
+                 SubClassOf(ObjectSomeValuesFrom(:s ObjectIntersectionOf(:A :H)) :D)\n\
+                 SubClassOf(ObjectIntersectionOf(:D :G) :E)\n\
+                 SubClassOf(ObjectSomeValuesFrom(:r :E) :F)\n\
+                 SubClassOf(:T ObjectSomeValuesFrom(:r :U))\n\
+                 SubClassOf(ObjectSomeValuesFrom(:s :D) :I) SubClassOf(ObjectSomeValuesFrom(:s :G) :J)\n\
+                 SubClassOf(ObjectIntersectionOf(:U :I :J) :K)\n\
+                 SubClassOf(ObjectSomeValuesFrom(:r ObjectSomeValuesFrom(:r :K)) :L)",
+                way("T", "G", g),
+                way("A", "H", d)
+            ));
+            let mut e = engine(&input);
+            e.run();
+            let inverse = e.rules.inverse.clone().expect("has an inverse");
+            let found = round(&e, &inverse, 1000, None);
+            let id = |c: &str| {
+                let c = input
+                    .vocabulary
+                    .class_id(&format!("http://rustdl.test/{c}"));
+                c.expect("declared").index()
+            };
+            assert!(found.subsumers.contains(&(id("A"), id("F"))), "{g} {d}");
+            assert!(found.subsumers.contains(&(id("A"), id("L"))), "{g} {d}");
+            assert!(!found.subsumers.contains(&(id("T"), id("E"))), "{g} {d}");
+        }
     }
 
     #[test]

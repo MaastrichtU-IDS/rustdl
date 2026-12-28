@@ -30,12 +30,17 @@ conjunctions of classes, and the rule with inverses is
 
 ## Rules, compiled once (`inverse.rs`, `compile`)
 
+First `rewrite` turns what the lowering has no rule for into a form it has: an anonymous inverse
+into a (declared or new) name for it, `C ⊑ ∀R.D` with a complex `D` also into `∃R⁻.C ⊑ D`, and
+`DisjointClasses` of expressions into `Cᵢ ⊓ Cⱼ ⊑ ⊥`. Each is an equivalence but for the new names.
+
 Everything is a **signed trigger** `∃σ.G ⊑ H`, `σ` a role or an inverse, `G` a class or ⊤:
 
 - each existential trigger and domain as it is; `Range(R, C)` as `∃R⁻.⊤ ⊑ C`;
 - each key for `∀R.K` as `∃R⁻.Key ⊑ K`;
 - the key for `∃S⁻.E` (an anonymous inverse) as `∃S⁻.E ⊑ Key`, and the edge `Key ⊑ ∃S⁻.E`;
-- a role that can have no edge as `∃r.⊤ ⊑ ⊥`.
+- a role that can have no edge as `∃r.⊤ ⊑ ⊥`;
+- `C ⊑ ∃R.Self` as `C ⊓ G ⊑ H` for each trigger that `R` or `R⁻` matches.
 
 Role inclusions are the signed hierarchy (declared inverses, symmetry, inverse sub-roles).
 **Chains and transitivity**, in both directions and of any length, are compiled away, so contexts
@@ -47,15 +52,15 @@ only need the told edges. For a trigger `∃ρ.C ⊑ D` with chains below `ρ`:
 - `σ₁…σₙ₋₁∘ρ ⊑ ρ`: `∃σ₁…∃σₙ₋₁.E ⊑ E`; any other `σ₁…σₙ ⊑ ρ`: `∃σ₁…∃σₙ.L ⊑ E`;
 - for `τ ⊑ ρ` with own chains, the same for `τ`, and `E(τ,C) ⊑ E(ρ,C)`.
 
-The inner `∃σᵢ` are compiled the same way. A reflexive `r ⊑ σ` adds `G ⊑ H`. The new classes and
-triggers are also given to the present engine, whose rows are then complete for what the
-contexts look up in them.
+The inner `∃σᵢ` are compiled the same way. A reflexive `r ⊑ σ` adds `G ⊑ H`. The engine does not
+get the new classes and triggers: it has its own chain rules, and the copies would cost it more
+than the contexts themselves.
 
 ## Contexts (`run`)
 
 A context `(B, P)` stands for the class `B ⊓ ⨅P`. It stores `Δ`, its subsumers beyond the row
 `S(B)`. A class `X` of the engine is the context `(X, ∅)`. Its edges are the told edges of all its
-subsumers.
+subsumers. `(B, P)` also reads what `(B, ∅)` has gained in the same round (it is its *heir*).
 
 1. *Close.* `Δ` is closed under the engine's rows, conjunctions, disjointness and emptiness.
 2. *Push.* For an edge `(R, T)` of context `c`: `P = {H : ∃σ.G ⊑ H, R⁻ ⊑ σ, G ∈ c}` without
@@ -63,13 +68,17 @@ subsumers.
 3. *Return.* If `(T, P)` has `G` in `Δ`, or is empty: `H` for `∃σ.G ⊑ H`, `R ⊑ σ`, or ⊥, goes to
    `c`, for each `c` with that edge and no other.
 4. *Feed back.* What `(X, ∅)` gained is given to the engine as `X ⊑ H` or `X ⊑ ⊥`; the engine runs
-   on; the contexts are built again from the new rows, until nothing is new.
+   on; the contexts are built again from the new rows, until nothing is new, or until each class
+   only gained what its context had already (`settled`).
 
 If a parent learns more it moves to a context with a larger `P`. The old one stays true.
 
-Left out as they cannot change a result: heads that no rule reads (from `P` and `Δ`); an edge to
+Left out as they cannot change a result: heads that cannot lead to a clash, a new edge or a new
+result (`inverse/wanted.rs`, a backward search before each round, separately for what is pushed
+and for what a class gains; it only ever errs towards keeping more); an edge to
 `T` when another reaches a subclass of `T` over a sub-role; the edge of a marker `M = ∃R.C` that the
-class has only because of another edge.
+class has only because of another edge. Without the backward search Uberon's human view took 342
+CPU-s; with it 40.
 
 ## Soundness
 
@@ -103,7 +112,8 @@ user classes, which every caller already skips.
 then finds no trace and says so (or falls back to a justification).
 
 Not covered: functional and `≤n` merging in contexts, nominals in contexts beyond being fillers,
-role disjointness, `Self`.
+role disjointness, a trigger with guard ⊤ on a reflexive role (⊤ ⊑ H), and `∃R.F` with `F` a
+negation or a nested universal.
 
 ## Step 2
 
@@ -113,4 +123,12 @@ A union `c ⊑ D₁ ⊔ …` belongs to a context like any other fact. `Dᵢ` is
 ## Evidence
 
 Named negative tests (one parent's push must not reach another's successor), one sabotage per rule
-and side condition, random ontologies against HermiT, the Uberon sets against KM.
+and side condition, 11,000 random ontologies against HermiT (no wrong positive; HermiT misses a
+consequence in two, H15 in `docs/assurance/oracle-defects.md`), and Uberon against KM:
+
+| `--saturation-only` | flag off | flag on |
+|---|---|---|
+| full Uberon: missing of KM's subsumptions | 169 | 121 |
+| full Uberon: missing of KM's 495 empty classes | 495 | 143 |
+| anything KM does not have | 0 | 0 |
+| random Horn ontologies with the full answer | 2,703 of 5,384 | 4,864 of 5,384 |

@@ -63,6 +63,7 @@ A claim marked *unverified* has no record behind it.
 | H12 | HermiT | universal over the inverse of a declared inverse (#815) | misses three unsatisfiable classes | reproduced locally |
 | H13 | HermiT | a nested chain role also used inversely in another inclusion (#823) | misses one unsatisfiable class | reproduced locally |
 | H14 | HermiT | a chain into one of two equivalent roles, plus a second chain into the other | under-report | reproduced locally |
+| H15 | HermiT | a chain or transitive role that goes through an inverse | misses a subsumption, or an unsatisfiable class | reproduced locally |
 | KM1 | KM v170 | a range axiom beside a recursive chain `r0 ∘ r0 ∘ r3 ⊑ r3` | false subsumption | reproduced locally |
 
 Not defects, but often mistaken for one: see *Limits that are not defects* at the end.
@@ -693,6 +694,39 @@ finds it too.
 - **Guard.** As H12: exclude the answer by hand. Do not read HermiT's silence as a non-entailment.
 - **Found.** PR #841 review, generated file `g1659` (20 axioms), shrunk to 6 on 2026-12-26.
   Status: reproduced locally; not reported from here.
+
+### H15. A chain or transitive role that goes through an inverse
+
+- **Example A** (`scripts/gen/fixtures/hermit-h15-chain-through-inverse.ofn`):
+  ```
+  InverseObjectProperties(:r1 :r0) TransitiveObjectProperty(:r2)
+  SubObjectPropertyOf(ObjectPropertyChain(:r2 ObjectInverseOf(:r2)) :r1)
+  SubClassOf(ObjectSomeValuesFrom(ObjectInverseOf(:r0) ObjectIntersectionOf(:C3 :C7)) :C3)
+  SubClassOf(:C3 :C0)
+  EquivalentClasses(:C7 ObjectIntersectionOf(:C3 ObjectSomeValuesFrom(:r2 :C1)))
+  EquivalentClasses(:C3 ObjectIntersectionOf(:C6 ObjectSomeValuesFrom(ObjectInverseOf(:r2) :C2)))
+  DisjointClasses(:C0 ObjectSomeValuesFrom(:r2 ObjectSomeValuesFrom(:r0 :C7)))
+  ```
+- **Wrong vs right.** `C7` is empty. Let `x ∈ C7`. It has an `r2`-successor `y`, and as `C7 ⊑ C3`
+  an `r2`-predecessor `z`. From `x r2 y r2⁻ x` the chain gives `r1(x, x)`, so `r0(x, x)`. By
+  transitivity `r2(z, y)`, so `z r2 y r2⁻ x` gives `r1(z, x)`. So `z ∈ ∃r0⁻.(C3 ⊓ C7) ⊑ C3 ⊑ C0`,
+  and `z ∈ ∃r2.∃r0.C7`, which is disjoint with `C0`. HermiT says `C7` is satisfiable.
+- **Example B** (`scripts/gen/fixtures/hermit-h15-transitive-through-inverse.ofn`): HermiT does not
+  report `C7 ⊑ C4` and `C7 ⊑ C8`.
+  ```
+  InverseObjectProperties(:r0 :r2) InverseObjectProperties(:r1 :r3)
+  SubObjectPropertyOf(:r1 :r2) TransitiveObjectProperty(:r1)
+  SubClassOf(:C7 ObjectSomeValuesFrom(:r0 ObjectSomeValuesFrom(:r1 :C7)))
+  SubClassOf(:C7 ObjectAllValuesFrom(:r0 :C4)) SubClassOf(ObjectSomeValuesFrom(:r0 :C7) :C4)
+  SubClassOf(:C4 :C8) SubClassOf(:C8 ObjectAllValuesFrom(:r3 :C7))
+  SubClassOf(:C8 ObjectSomeValuesFrom(:r3 :C5))
+  ```
+  Let `x ∈ C7`, `r0(x, y)`, `r1(y, z)`, `z ∈ C7`. Then `y ∈ C4 ⊑ C8`, so `r3(y, w)` with `w ∈ C7`,
+  so `r1(w, y)`, and `r1(w, z)` by transitivity. `r1 ⊑ r2 = r0⁻` gives `r0(z, w)`, so `z ∈ C4 ⊑ C8`.
+  From `r3(z, y)`, `y ∈ C7`. So `x ∈ ∃r0.C7 ⊑ C4 ⊑ C8`.
+- **Peers.** rustdl (the full search) reports all three. KM v170 reports A, and misses B in this
+  form, but reports it in the unshrunk file.
+- **Found** by random ontologies against `RUSTDL_SAT_INVERSE=1`. **Status:** reproduced locally.
 
 ## KM
 

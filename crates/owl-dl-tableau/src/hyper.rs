@@ -6851,7 +6851,7 @@ impl<'c> HyperEngine<'c> {
         let node = &self.nodes[n.index()];
         if near {
             for &(er, p) in &node.preds {
-                let p = self.read_node(p);
+                let p = self.resolve(p);
                 for r in readers.clone() {
                     if !r.deep && role_matches(er, r.role, hier) {
                         out.push((r.ci as usize, p));
@@ -6867,7 +6867,7 @@ impl<'c> HyperEngine<'c> {
                 }
                 for r in readers.clone() {
                     if !r.deep && (any || r.turns) && role_matches(er.flip(), r.role, hier) {
-                        push_new(&mut out, (r.ci as usize, self.read_node(t)));
+                        push_new(&mut out, (r.ci as usize, self.resolve(t)));
                     }
                 }
             }
@@ -6943,7 +6943,12 @@ impl<'c> HyperEngine<'c> {
                 let back = node.edges.iter().map(|&(er, t)| (er.flip(), t));
                 for (er, m) in into.chain(back) {
                     if role_matches(er, role, hier) {
-                        let m = self.read_node(m);
+                        // A root is always the survivor of a merge.
+                        let m = if u == X {
+                            self.resolve(m)
+                        } else {
+                            self.read_node(m)
+                        };
                         if carries(m) {
                             next.push(m);
                         }

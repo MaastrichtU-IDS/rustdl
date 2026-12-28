@@ -459,6 +459,24 @@ mod tests {
     }
 
     #[test]
+    fn every_clash_has_its_own_axioms() {
+        let one = |i: u32| {
+            format!(
+                "SubClassOf(:A{i} ObjectSomeValuesFrom(:r :B{i})) DisjointClasses(:A{i} :C{i})
+                 SubClassOf(:B{i} ObjectAllValuesFrom(ObjectInverseOf(:r) :C{i}))"
+            )
+        };
+        let (report, internal) = report(&(one(1) + &one(2)));
+        let all = clashes(&report, &internal);
+        let sizes: Vec<usize> = all.iter().map(|z| z.1.len()).collect();
+        assert_eq!(sizes, [3, 3]);
+        assert!(all[0].1.iter().all(|i| !all[1].1.contains(i)));
+        for clash in all {
+            assert_eq!(unsatisfiable_by(&internal, &[clash], None), [clash.0]);
+        }
+    }
+
+    #[test]
     fn a_certificate_against_the_closure_is_not_used() {
         let (mut report, internal) = report(BODY);
         report.contradictions.push((0, 1));

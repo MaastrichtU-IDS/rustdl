@@ -120,10 +120,10 @@ pub(super) struct Reach {
     parts: HashMap<usize, BTreeSet<usize>>,
 }
 
-struct Union(Vec<usize>);
+pub(super) struct Union(pub(super) Vec<usize>);
 
 impl Union {
-    fn find(&mut self, x: usize) -> usize {
+    pub(super) fn find(&mut self, x: usize) -> usize {
         let mut r = x;
         while self.0[r] != r {
             r = self.0[r];
@@ -135,7 +135,7 @@ impl Union {
         r
     }
 
-    fn join(&mut self, a: usize, b: usize) -> bool {
+    pub(super) fn join(&mut self, a: usize, b: usize) -> bool {
         let (a, b) = (self.find(a), self.find(b));
         self.0[a.max(b)] = a.min(b);
         a != b

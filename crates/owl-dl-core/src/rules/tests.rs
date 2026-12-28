@@ -455,9 +455,10 @@ fn the_instances_written_are_those_some_model_needs() {
 #[test]
 fn a_cycle_through_a_grounded_variable_is_cut_there() {
     let count = |n: usize| {
-        let names: String = (0..n)
-            .map(|i| format!("ClassAssertion(ObjectOneOf(:i{i}) :i{i}) "))
-            .collect();
+        let mut names = String::new();
+        for i in 0..n {
+            let _ = write!(names, "ClassAssertion(ObjectOneOf(:i{i}) :i{i}) ");
+        }
         let l = lowered(&format!(
             "{names} DLSafeRule(Body(ObjectPropertyAtom(:p ?x ?y) ObjectPropertyAtom(:q ?y ?z) \
              ObjectPropertyAtom(:r ?x ?w) ObjectPropertyAtom(:s ?w ?z)) \
@@ -502,7 +503,14 @@ fn a_listing_of_individuals_is_no_nominal() {
         convert_ontology(&src).unwrap()
     };
     assert!(convert("").beside_rules().is_some());
+    // As the superclass of a query `:C` occurs negated only.
+    assert!(
+        convert("EquivalentClasses(<urn:rustdl-ce-probe:q2> :C)")
+            .beside_rules()
+            .is_some()
+    );
     for more in [
+        "EquivalentClasses(<urn:rustdl-ce-probe:q> :C)",
         "SubClassOf(:E :C)",
         "SubClassOf(:E ObjectSomeValuesFrom(:r :C))",
         "SubClassOf(ObjectComplementOf(:C) :E)",
@@ -519,9 +527,10 @@ fn a_listing_of_individuals_is_no_nominal() {
         "ObjectPropertyAssertion(:r :x :a)",
         "ObjectPropertyAssertion(:s :a :x)",
         "SameIndividual(:a :x)",
-        "DLSafeRule(Body(ClassAtom(:B ?v)) Head(ClassAtom(:E ?v)))",
         "DLSafeRule(Body(ObjectPropertyAtom(:r ?u ?v)) Head(ObjectPropertyAtom(:s ?u :a)))",
-        "SubClassOf(:E ObjectHasSelf(:s))",
+        "SubClassOf(:E ObjectHasSelf(:s)) HasKey(:B () (:d))",
+        "SubClassOf(:E ObjectHasSelf(:s)) DLSafeRule(Body(ClassAtom(:B ?u) ClassAtom(:D ?v)) \
+         Head(ClassAtom(:E ?v)))",
         "DLSafeRule(Body(ObjectPropertyAtom(:r ?u ?v)) Head(SameIndividualAtom(?u :a)))",
     ] {
         let o = convert(more);
@@ -530,6 +539,25 @@ fn a_listing_of_individuals_is_no_nominal() {
         assert!(o.beside_rules_for(id("C")).is_none(), "{more}");
         assert!(o.beside_rules_for(id("B")).is_some(), "{more}");
         assert!(o.beside_rules_for(None).is_some(), "{more}");
+    }
+    // Rules that meet the listed individuals, which nothing connects to the others: their
+    // instances there are kept, and only those.
+    for more in [
+        "SubClassOf(:E ObjectHasSelf(:s))",
+        "DLSafeRule(Body(ObjectPropertyAtom(:r ?u ?v)) Head(ObjectPropertyAtom(:s ?u ?v)))",
+    ] {
+        let more = format!("{more} DLSafeRule(Body(ClassAtom(:D ?v)) Head(ClassAtom(:E ?v)))");
+        let o = convert(&more);
+        let near = o.beside_rules().expect(&more);
+        let named = |o: &crate::InternalOntology| {
+            let is = |a: &&crate::Axiom| !matches!(a, crate::Axiom::DeclareClass(_));
+            o.axioms.iter().filter(is).count()
+        };
+        assert!(named(near) <= named(&o), "{more}");
+        assert!(
+            near.vocabulary.classes().any(|(_, c)| is_rule_iri(c)),
+            "{more}"
+        );
     }
 }
 

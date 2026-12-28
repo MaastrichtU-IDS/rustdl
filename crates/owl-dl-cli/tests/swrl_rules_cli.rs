@@ -696,3 +696,23 @@ fn instances_with_coinciding_individuals_are_applied() {
          ObjectPropertyAtom(:s ?y ?z) ObjectPropertyAtom(:r :a ?x)) Head(ClassAtom(owl:Nothing ?y)))"
     ));
 }
+
+/// `L ≡ {k}`: what is above `L` is what every model says of `k`, rules included, also when
+/// `classify` leaves out the instances away from `k`.
+#[test]
+fn a_listed_individual_keeps_its_rules_in_the_class_hierarchy() {
+    let f = onto(
+        "Declaration(Class(:L)) EquivalentClasses(:L ObjectOneOf(:k)) ClassAssertion(:A :k)
+         SubClassOf(:D ObjectHasSelf(:s)) ObjectPropertyAssertion(:r :a :b)
+         ObjectPropertyAssertion(:r :b :c) DLSafeRule(Body(ClassAtom(:A ?x)) Head(ClassAtom(:B ?x)))
+         DLSafeRule(Body(ObjectPropertyAtom(:r ?x ?y)) Head(ClassAtom(:C ?y)))",
+    );
+    let c = ask("classify", &f, &[]);
+    let rows = c["direct_subsumptions"].as_array().unwrap();
+    let above: Vec<&str> = rows
+        .iter()
+        .filter(|r| r[0] == "http://e/L")
+        .map(|r| r[1].as_str().unwrap())
+        .collect();
+    assert_eq!(above, ["http://e/A", "http://e/B"], "{c}");
+}

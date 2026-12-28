@@ -1504,7 +1504,7 @@ fn warn_consistency_undetermined(command: &str, undetermined: bool) {
         eprintln!(
             "warning: {command}: the KB's consistency could not be determined (the \
              consistency wedge or the bounded main-tableau check stalled or was cut), so \
-             this positive answer may be the vacuous one of an inconsistent KB. \
+             this answer may be wrong or vacuous: an inconsistent KB entails everything. \
              `rustdl consistent` decides it directly, but can take much longer (on a KB \
              with no individual it runs the main tableau with no deadline). On a KB with \
              individuals, RUSTDL_QUERY_LAZY_CONSISTENCY_TAIL=1 also runs a bounded \

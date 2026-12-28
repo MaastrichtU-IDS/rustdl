@@ -17,7 +17,7 @@ use owl_dl_core::dropped::DroppedAxioms;
 // Under `owl_dl_core::rules::QUERY_IRI_PREFIX`: a name that only the query has is no value of a
 // rule's variables.
 const PROBE_IRI: &str = "urn:rustdl-ce-probe:q";
-const PROBE_IRI_2: &str = "urn:rustdl-ce-probe:q2";
+const PROBE_IRI_2: &str = owl_dl_core::rules::QUERY_SUPERCLASS_IRI;
 
 /// Verdict for a complex-class-expression satisfiability/subsumption query.
 // #540: not `Copy` any more; it carries the probed conversion's `dropped`.

@@ -126,8 +126,13 @@ the listed individuals: the other axioms with `C` hold of a smaller `C` too, so 
 of the axiom. Only `C ⊑ D` can then depend on the rules, through the types of `a, …`. So
 `subclass` and `sat` leave the rules out for every other class, and the ontology is classified without its rules only if no role edge, possible equality or rule
 instance meets a listed individual (`Reach::apart`): their parts of a model can then be taken
-from a model without the rules. RO has one such axiom and 25 rules; its `Self` leaves the second
-part open, so only the queries gain.
+from a model without the rules. Where that fails (`Self` turns the bound off, and RO has it), let
+`P` be the individuals that assertions connect to a listed one. If every rule connects its terms
+by role atoms and has no constant, no nominal, and there is no key, then a counter-model `J` of
+`C ⊑ D` for the ontology plus the rule instances over `P`, joined with a model of the whole that
+interprets the other individuals, is a counter-model for the whole: no instance across the two
+parts has a true body. So conversion provides the ontology with those instances instead. RO:
+nine individuals of 91.
 
 **Rules cut at a grounded variable.** The fold of a body normally goes on from a grounded
 variable to all its neighbours. In a cycle through that variable this needs a second grounded

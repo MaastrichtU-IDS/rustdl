@@ -84,8 +84,9 @@ pub struct RuleSummary {
 pub struct Lowered<A: ForIRI> {
     /// The source without its rules, plus the axioms that stand for them.
     pub ontology: SetOntology<A>,
-    /// The source without its rules, when it has the same class subsumptions as the source
-    /// provided the source is consistent, and some rule was applied.
+    /// The source without its rules, or with a few of their instances, when that has the same
+    /// class subsumptions as the source provided the source is consistent, and some rule was
+    /// applied.
     pub beside: Option<SetOntology<A>>,
     /// Classes whose own superclasses may differ in `beside`.
     pub beside_except: Vec<Class<A>>,
@@ -199,6 +200,9 @@ fn is_annotation<A: ForIRI>(c: &C<A>) -> bool {
 /// The class that stands for the expression of a query starts with this.
 pub const QUERY_IRI_PREFIX: &str = "urn:rustdl-ce-probe";
 
+/// The class that stands for the superclass of a subsumption query.
+pub const QUERY_SUPERCLASS_IRI: &str = "urn:rustdl-ce-probe:q2";
+
 /// Whether `c` is the axiom that adds the expression of a query to the ontology.
 fn is_query<A: ForIRI>(c: &C<A>) -> bool {
     let query = |ce: &CE<A>| matches!(ce, CE::Class(c) if c.0.starts_with(QUERY_IRI_PREFIX));
@@ -260,6 +264,13 @@ fn listings<A: ForIRI>(src: &SetOntology<A>) -> HashMap<Class<A>, HashSet<Indivi
                 CE::Class(c) => found.get(c).is_none_or(|is| is.contains(&a.i)),
                 _ => false,
             },
+            // The superclass of a query is asked for its complement: a smaller `C` helps.
+            C::EquivalentClasses(e)
+                if matches!(e.0.as_slice(),
+                [CE::Class(q), CE::Class(_)] if q.0.as_ref() == QUERY_SUPERCLASS_IRI) =>
+            {
+                true
+            }
             c => as_listing(c).is_some(),
         };
         if harmless {
@@ -452,38 +463,23 @@ pub fn lower<A: ForIRI>(src: &SetOntology<A>) -> Option<Lowered<A>> {
     out.axioms.retain(|(_, r)| applied.contains(r));
     plans.retain(|(_, c, _)| applied.contains(&c.rule));
     dropped.extend(lost.values().map(|why| format!("Rule: {why}")));
-    let mut ontology = plain.clone();
-    for (component, _) in &out.axioms {
-        ontology.insert(component.clone());
-    }
-    for a in &facts.individuals[..facts.named] {
-        if out.uses_named {
-            ontology.insert(ClassAssertion::new(
-                CE::Class(names.named.clone()),
-                a.clone(),
-            ));
+    let ontology = with_axioms(&plain, &out);
+    // Without rules, or, where `C ⊑ D` with `C ≡ {a, …}` can depend on the types that rules
+    // give `a, …`, with their instances near `a, …`.
+    let (mut beside, mut beside_except) = (None, Vec::new());
+    if !applied.is_empty() && !facts.nominal_in_tbox && !facts.universal_role {
+        let apart = facts.listed.is_empty()
+            || reach.is_some_and(|r| r.apart(&facts.listed, plans.iter().map(|(_, c, _)| c)));
+        let near = if apart {
+            None
+        } else {
+            near_listed(&plain, &facts, &names, &plans)
+        };
+        if !apart && near.is_none() {
+            beside_except.clone_from(&facts.listed_classes);
         }
+        beside = near.or(Some(plain));
     }
-    if out.uses_link {
-        for a in &facts.individuals {
-            ontology.insert(ObjectPropertyAssertion::new(
-                OPE::ObjectProperty(names.link.clone()),
-                a.clone(),
-                facts.individuals[0].clone(),
-            ));
-        }
-    }
-    let beside =
-        (!applied.is_empty() && !facts.nominal_in_tbox && !facts.universal_role).then_some(plain);
-    // `C ⊑ D` with `C ≡ {a, …}` depends on the types of `a, …`, which a rule that meets them
-    // can change.
-    let apart = facts.listed.is_empty()
-        || reach.is_some_and(|r| r.apart(&facts.listed, plans.iter().map(|(_, c, _)| c)));
-    let beside_except = if apart {
-        Vec::new()
-    } else {
-        facts.listed_classes.clone()
-    };
     let summary = RuleSummary {
         total: rules.len(),
         applied: applied.len(),
@@ -502,6 +498,120 @@ pub fn lower<A: ForIRI>(src: &SetOntology<A>) -> Option<Lowered<A>> {
         dropped,
         summary,
     })
+}
+
+/// `plain` with the axioms of `out` and the assertions they share.
+fn with_axioms<A: ForIRI>(plain: &SetOntology<A>, out: &Emit<'_, A>) -> SetOntology<A> {
+    let (facts, names) = (out.facts, out.names);
+    let mut ontology = plain.clone();
+    for (component, _) in &out.axioms {
+        ontology.insert(component.clone());
+    }
+    if out.uses_named {
+        for a in &facts.individuals[..facts.named] {
+            ontology.insert(ClassAssertion::new(
+                CE::Class(names.named.clone()),
+                a.clone(),
+            ));
+        }
+    }
+    if out.uses_link {
+        for a in &facts.individuals {
+            ontology.insert(ObjectPropertyAssertion::new(
+                OPE::ObjectProperty(names.link.clone()),
+                a.clone(),
+                facts.individuals[0].clone(),
+            ));
+        }
+    }
+    ontology
+}
+
+/// `plain` with the rule instances over the individuals that assertions connect to a listed
+/// one. If the ontology with its rules is consistent, this has the same class subsumptions:
+/// interpret those individuals in a counter-model of it, and all others in another model, that
+/// of the whole. Rules whose atoms connect all their terms hold across the two parts.
+///
+/// `None` where that fails (a key, a constant or a nominal in a rule, a rule in two parts) and
+/// where it saves too little.
+fn near_listed<A: ForIRI>(
+    plain: &SetOntology<A>,
+    facts: &Facts<A>,
+    names: &Names<A>,
+    plans: &[(usize, Clause<A>, Plan)],
+) -> Option<SetOntology<A>> {
+    let nominal = |ce: &CE<A>| {
+        let mut walk = Walk::new(Scan::default());
+        walk.class_expression(ce);
+        walk.into_visit().nominal
+    };
+    for (_, c, _) in plans {
+        let head = matches!(&c.head, Head::Class(ce, _) if nominal(ce));
+        if head || !is_connected(c) || c.classes.iter().any(|(ce, _)| nominal(ce)) {
+            return None;
+        }
+    }
+    let mut joined = reach::Union((0..facts.individuals.len()).collect());
+    for ac in plain {
+        match &ac.component {
+            C::HasKey(_) => return None,
+            C::ObjectPropertyAssertion(a) => {
+                joined.join(facts.index[&a.from], facts.index[&a.to]);
+            }
+            C::SameIndividual(a) => {
+                for i in &a.0 {
+                    joined.join(facts.index[&a.0[0]], facts.index[i]);
+                }
+            }
+            C::ClassAssertion(a) => {
+                let mut walk = Walk::new(Scan::default());
+                walk.class_expression(&a.ce);
+                let seen = walk.into_visit();
+                for i in seen.named.iter().chain(&seen.anonymous) {
+                    joined.join(facts.index[&a.i], facts.index[i]);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut parts: BTreeMap<usize, Vec<usize>> = facts
+        .listed
+        .iter()
+        .map(|&i| (joined.find(i), Vec::new()))
+        .collect();
+    for i in 0..facts.named {
+        if let Some(part) = parts.get_mut(&joined.find(i)) {
+            part.push(i);
+        }
+    }
+    if 2 * parts.values().map(Vec::len).sum::<usize>() > facts.named {
+        return None;
+    }
+    let mut left = grounding_max();
+    let mut out = Emit::new(facts, names);
+    for (_, c, p) in plans {
+        let mut bindings = BTreeSet::new();
+        for part in parts.values() {
+            let mut some: Vec<Vec<usize>> = vec![Vec::new()];
+            for _ in &p.ground {
+                left = left.checked_sub(some.len().saturating_mul(part.len()))?;
+                some = some
+                    .iter()
+                    .flat_map(|v| part.iter().map(|&i| [v.as_slice(), &[i]].concat()))
+                    .collect();
+            }
+            bindings.extend(some);
+        }
+        if let Some(needed) = &p.bindings {
+            bindings.retain(|b| needed.contains(b));
+        }
+        let p = Plan {
+            bindings: Some(bindings),
+            ..p.clone()
+        };
+        out.ground(c, &p);
+    }
+    out.unwritten.is_empty().then(|| with_axioms(plain, &out))
 }
 
 /// The IRIs a rule names: its classes, properties and individuals.

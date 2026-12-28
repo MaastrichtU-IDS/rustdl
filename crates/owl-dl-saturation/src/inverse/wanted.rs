@@ -43,8 +43,10 @@ struct Analysis {
     conjunctions: Vec<Vec<usize>>,
     /// `(role, source)` of the edges into a class.
     into: Vec<Vec<(Signed, u32)>>,
-    /// Edges that any context may get with a class it is given.
-    extra: Vec<(Signed, u32)>,
+    /// `(target, role)` of the edges that any context may get with a class it is given.
+    extra: Vec<(u32, Signed)>,
+    /// Classes `d` for which `extra` has been searched, see `hand_back`.
+    extra_done: FixedBitSet,
     /// What the contexts of a base want, and what the class itself does.
     pushed: Wanted,
     class: Wanted,
@@ -69,6 +71,10 @@ impl Analysis {
         if set.at.insert((base, g)) {
             set.somewhere.insert(g as usize);
             self.todo.push((base, g, class));
+            // The contexts of a base use what its class has.
+            if !class {
+                self.want(base, g, true);
+            }
         }
     }
 
@@ -109,8 +115,9 @@ impl Round<'_> {
             extra: told
                 .iter()
                 .flat_map(|&g| &self.told[g as usize])
-                .copied()
+                .map(|&(r, t)| (t, r))
                 .collect(),
+            extra_done: set(),
             pushed: wanted(),
             class: wanted(),
             todo: Vec::new(),
@@ -186,7 +193,10 @@ impl Round<'_> {
                 break;
             }
         }
+        // What is wanted everywhere is wanted by the classes.
+        a.class.all.union_with(&a.pushed.all);
         self.wanted = a.pushed;
+        self.wanted_by_class = a.class;
         Some(())
     }
 
@@ -362,7 +372,7 @@ impl Round<'_> {
             }
             a.into[t] = into;
         }
-        for (r, target) in a.extra.clone() {
+        for (target, r) in a.extra.clone() {
             for &(g, _) in &by_role[r as usize] {
                 if !self.below(target, g) {
                     a.want(target, g, false);
@@ -375,6 +385,8 @@ impl Round<'_> {
     #[allow(clippy::many_single_char_names)]
     fn hand_back(&mut self, a: &mut Analysis, base: u32, d: u32, class: bool) {
         let edges = self.edges(base);
+        // The source of an extra edge can be any class, so where `d` is wanted does not matter.
+        let extra = !a.extra_done.put(d as usize);
         for i in 0..a.triggers[d as usize].len() {
             let (s, g) = a.triggers[d as usize][i];
             if a.pushed.all.contains(g as usize) {
@@ -389,9 +401,11 @@ impl Round<'_> {
                         a.want(x, g, false);
                     }
                 }
-                if a.extra
+                let at = a.extra.partition_point(|&(t, _)| t < base);
+                if a.extra[at..]
                     .iter()
-                    .any(|&(r, t)| t == base && self.is_sub(flip(r), s))
+                    .take_while(|&&(t, _)| t == base)
+                    .any(|&(_, r)| self.is_sub(flip(r), s))
                 {
                     a.want_everywhere(g);
                 }
@@ -402,8 +416,9 @@ impl Round<'_> {
                     a.want(e.target, g, false);
                 }
             }
-            for k in 0..a.extra.len() {
-                let (r, t) = a.extra[k];
+            let extras = if extra { a.extra.len() } else { 0 };
+            for k in 0..extras {
+                let (t, r) = a.extra[k];
                 if self.is_sub(r, s) && !self.below(t, g) {
                     a.want(t, g, false);
                 }

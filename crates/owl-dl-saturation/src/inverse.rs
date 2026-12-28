@@ -283,6 +283,10 @@ pub(crate) struct Inverse {
     triggers: Vec<Trigger>,
     /// Classes that stand for `∃R.C` and have that edge.
     markers: HashSet<u32>,
+    /// `(G, σ, H)`, sorted: the triggers the compilation adds. The engine does without them.
+    added: Vec<(u32, Signed, u32)>,
+    /// The classes made for them.
+    internal: Range<u32>,
     /// The classes that the lowering made up.
     auxiliary: Range<usize>,
     /// A bound cut the compilation short.
@@ -305,6 +309,7 @@ struct Compiler<'a> {
     /// Roles with chains, ascending.
     tops: Vec<Signed>,
     triggers: Vec<Trigger>,
+    added: Vec<(u32, Signed, u32)>,
     /// `(σ, C) ↦ E`, the class `∃σ.C`.
     states: HashMap<(Signed, Option<u32>), u32>,
     cut: bool,
@@ -330,10 +335,14 @@ impl Compiler<'_> {
         }
     }
 
-    /// Add `∃σ.G ⊑ H` here, and to the engine for the named roles below `σ`.
+    /// Add `∃σ.G ⊑ H`.
     fn trigger(&mut self, role: Signed, guard: Option<u32>, head: u32) {
         self.triggers.push(Trigger { role, guard, head });
-        self.engine_trigger(role, guard, head);
+        if let Some(g) = guard {
+            self.added.push((g, role, head));
+        } else {
+            self.engine_trigger(role, guard, head);
+        }
     }
 
     fn engine_trigger(&mut self, role: Signed, guard: Option<u32>, head: u32) {
@@ -591,6 +600,7 @@ pub(crate) fn compile(
         .map(|f| f.sub.index())
         .collect();
 
+    let first = tseitin.next_id;
     let mut compiler = Compiler {
         rules,
         tseitin,
@@ -599,6 +609,7 @@ pub(crate) fn compile(
         chains: by_top,
         tops,
         triggers: Vec::new(),
+        added: Vec::new(),
         states: HashMap::new(),
         cut: false,
     };
@@ -615,6 +626,8 @@ pub(crate) fn compile(
     }
     compiler.triggers.sort_unstable();
     compiler.triggers.dedup();
+    compiler.added.sort_unstable();
+    compiler.added.dedup();
     // `r` reflexive, `r ⊑ σ`: every element is its own σ-successor.
     for i in 0..compiler.triggers.len() {
         let t = compiler.triggers[i];
@@ -671,6 +684,8 @@ pub(crate) fn compile(
         supers: compiler.supers,
         triggers: compiler.triggers,
         markers,
+        added: compiler.added,
+        internal: first..made,
         auxiliary: internal.vocabulary.num_classes()..made as usize,
         cut: compiler.cut,
     })
@@ -693,26 +708,28 @@ struct Parents {
     given: HashSet<u32>,
 }
 
-/// The context `(base, P)`. `P` itself is only in the lookup key.
+/// The context `(base, P)`, or the class `base` itself, for which `P` is empty.
+#[derive(Default)]
 #[allow(clippy::struct_excessive_bools)]
 struct Context {
     base: u32,
-    /// Subsumers beyond the row of `base` that some rule reads, sorted.
+    class: bool,
+    /// Wanted subsumers beyond the row of `base` and, for `(base, P)`, beyond the context of
+    /// the class `base`; sorted.
     delta: Vec<u32>,
-    /// Members of `delta` whose rules have not fired.
-    pending: Vec<u32>,
+    /// Members whose rules have not fired, and whether they are from the context of `base`.
+    pending: Vec<(u32, bool)>,
     /// Edges beyond those of `base`, and the classes they come from.
     edges: Vec<Edge>,
     sources: Vec<u32>,
-    /// Contexts with an edge to this one, by the edge's role.
     parents: Vec<Parents>,
     /// `(role, child)`.
     children: Vec<(Signed, u32)>,
-    /// Stands for the class `base` of the engine, so what it gains is a result.
-    class: bool,
+    /// For a class, the contexts `(base, P)`. They have all it has.
+    heirs: Vec<u32>,
     empty: bool,
     queued: bool,
-    /// The pushes have to be computed (again).
+    /// The edges have to be looked at (again).
     expand: bool,
 }
 
@@ -740,15 +757,22 @@ struct Round<'a> {
     pushes: FixedBitSet,
     returns: FixedBitSet,
     wanted: Wanted,
+    wanted_by_class: Wanted,
     /// By base and class: whether a context of the base wants the class or one above it.
     useful: HashMap<(u32, u32), bool>,
     useful_somewhere: HashMap<u32, bool>,
     edges_of: HashMap<u32, Rc<[Edge]>>,
     heads_of: HashMap<(u32, Signed), Rc<[u32]>>,
+    returned_of: HashMap<(u32, Signed), Rc<[u32]>>,
     markers_of: HashMap<(Signed, u32), Rc<[u32]>>,
     contexts: Vec<Context>,
+    /// The contexts of classes.
+    class_of: HashMap<u32, u32>,
     by_key: HashMap<(u32, Box<[u32]>), u32>,
     todo: Vec<u32>,
+    /// Whether contexts push. Before, the classes get what the added triggers say of them.
+    pushing: bool,
+    reported: HashSet<(u32, u32)>,
     found: Found,
     max_contexts: usize,
 }
@@ -799,14 +823,19 @@ impl<'a> Round<'a> {
             pushes,
             returns,
             wanted: Wanted::default(),
+            wanted_by_class: Wanted::default(),
             useful: HashMap::new(),
             useful_somewhere: HashMap::new(),
             edges_of: HashMap::new(),
             heads_of: HashMap::new(),
+            returned_of: HashMap::new(),
             markers_of: HashMap::new(),
             contexts: Vec::new(),
+            class_of: HashMap::new(),
             by_key: HashMap::new(),
             todo: Vec::new(),
+            pushing: false,
+            reported: HashSet::new(),
             found: Found::default(),
             max_contexts,
         }
@@ -858,9 +887,20 @@ impl<'a> Round<'a> {
         if let Some(&u) = self.useful_somewhere.get(&h) {
             return u;
         }
-        let u = self.is_empty(h) || self.row(h).into_iter().any(|g| self.wanted.anywhere(g));
+        let u = self.is_empty(h)
+            || self
+                .row(h)
+                .into_iter()
+                .any(|g| self.wanted.anywhere(g) || self.wanted_by_class.anywhere(g));
         self.useful_somewhere.insert(h, u);
         u
+    }
+
+    fn finish_heads(&mut self, mut out: Vec<u32>) -> Rc<[u32]> {
+        out.sort_unstable();
+        out.dedup();
+        out.retain(|&h| self.is_useful_somewhere(h));
+        out.into()
     }
 
     /// What a member of `x` pushes onto its `r`-successor by the engine's row of `x`, sorted.
@@ -872,24 +912,46 @@ impl<'a> Round<'a> {
         for g in self.row(x) {
             self.pushed_by(g, r, &mut out);
         }
-        for i in 0..self.unguarded.len() {
-            let (s, h) = self.unguarded[i];
+        for &(s, h) in &self.unguarded {
             if self.is_sub(flip(r), s) {
                 out.push(h);
             }
         }
-        out.sort_unstable();
-        out.dedup();
-        out.retain(|&h| self.is_useful_somewhere(h));
-        let out: Rc<[u32]> = out.into();
+        let out = self.finish_heads(out);
         self.heads_of.insert((x, r), out.clone());
+        out
+    }
+
+    /// What a member of `x` says about the source of an `r`-edge to it by the engine's row of
+    /// `x`, as far as the engine does not see to it.
+    fn returned(&mut self, x: u32, r: Signed) -> Rc<[u32]> {
+        if let Some(h) = self.returned_of.get(&(x, r)) {
+            return h.clone();
+        }
+        let mut out: Vec<u32> = Vec::new();
+        for g in self.row(x) {
+            let of_g = &self.inverse.added;
+            let at = of_g.partition_point(|t| t.0 < g);
+            for &(_, s, h) in of_g[at..].iter().take_while(|t| t.0 == g) {
+                if self.is_sub(r, s) {
+                    out.push(h);
+                }
+            }
+        }
+        let out = self.finish_heads(out);
+        self.returned_of.insert((x, r), out.clone());
         out
     }
 
     /// The heads of the triggers `∃σ.g ⊑ H` with `r⁻ ⊑ σ`.
     fn pushed_by(&self, g: u32, r: Signed, out: &mut Vec<u32>) {
+        self.returned_by(g, flip(r), out);
+    }
+
+    /// The heads of the triggers `∃σ.g ⊑ H` with `r ⊑ σ`.
+    fn returned_by(&self, g: u32, r: Signed, out: &mut Vec<u32>) {
         for &(s, h) in &self.by_guard[g as usize] {
-            if self.is_sub(flip(r), s) {
+            if self.is_sub(r, s) {
                 out.push(h);
             }
         }
@@ -957,35 +1019,54 @@ impl<'a> Round<'a> {
         out
     }
 
+    /// The context of the class that `c` is the heir of.
+    fn heir_of(&self, c: u32) -> Option<&Context> {
+        let ctx = &self.contexts[c as usize];
+        if ctx.class {
+            return None;
+        }
+        let class = self.class_of.get(&ctx.base)?;
+        Some(&self.contexts[*class as usize])
+    }
+
     fn holds(&self, c: u32, d: u32) -> bool {
         let ctx = &self.contexts[c as usize];
-        self.below(ctx.base, d) || ctx.delta.binary_search(&d).is_ok()
+        self.below(ctx.base, d)
+            || ctx.delta.binary_search(&d).is_ok()
+            || self
+                .heir_of(c)
+                .is_some_and(|k| k.delta.binary_search(&d).is_ok())
+    }
+
+    /// Whether every `t` is known to be in `d`.
+    fn class_holds(&self, t: u32, d: u32) -> bool {
+        self.below(t, d)
+            || self
+                .class_of
+                .get(&t)
+                .is_some_and(|&c| self.contexts[c as usize].delta.binary_search(&d).is_ok())
     }
 
     fn queue(&mut self, c: u32) {
         let ctx = &mut self.contexts[c as usize];
-        if !ctx.queued {
+        if !ctx.queued && !ctx.empty {
             ctx.queued = true;
             self.todo.push(c);
         }
     }
 
-    fn new_context(&mut self, base: u32, class: bool) -> u32 {
-        let id = u32::try_from(self.contexts.len()).expect("bounded by max_contexts");
+    fn new_context(&mut self, base: u32, class: bool) -> Option<u32> {
+        if self.contexts.len() >= self.max_contexts {
+            self.found.cut = true;
+            return None;
+        }
+        let id = u32::try_from(self.contexts.len()).ok()?;
         self.contexts.push(Context {
             base,
-            delta: Vec::new(),
-            pending: Vec::new(),
-            edges: Vec::new(),
-            sources: Vec::new(),
-            parents: Vec::new(),
-            children: Vec::new(),
             class,
-            empty: false,
-            queued: false,
-            expand: false,
+            ..Context::default()
         });
-        id
+        Some(id)
     }
 
     /// The context `(base, pushed)`, or `None` at the bound.
@@ -994,13 +1075,15 @@ impl<'a> Round<'a> {
         if let Some(&c) = self.by_key.get(&key) {
             return Some(c);
         }
-        if self.contexts.len() >= self.max_contexts {
-            self.found.cut = true;
-            return None;
-        }
-        let c = self.new_context(base, false);
+        let c = self.new_context(base, false)?;
         let pushed = key.1.clone();
         self.by_key.insert(key, c);
+        if let Some(&class) = self.class_of.get(&base) {
+            self.contexts[class as usize].heirs.push(c);
+            if self.contexts[class as usize].empty {
+                self.set_empty(c);
+            }
+        }
         for &h in &pushed {
             self.add(c, h, true);
         }
@@ -1011,15 +1094,15 @@ impl<'a> Round<'a> {
     fn add(&mut self, c: u32, h: u32, by_edge: bool) {
         let ctx = &self.contexts[c as usize];
         let (base, class) = (ctx.base, ctx.class);
-        if ctx.empty || self.below(base, h) {
+        if ctx.empty || self.holds(c, h) {
             return;
         }
         if self.is_empty(h) {
             self.set_empty(c);
             return;
         }
-        if ctx.class && ctx.delta.binary_search(&h).is_err() {
-            self.found.subsumers.push((base, h));
+        if class {
+            self.report(base, h);
         }
         for g in self.row(h) {
             if self.below(base, g) {
@@ -1028,7 +1111,8 @@ impl<'a> Round<'a> {
             // A marker `∃R.C` that holds because of an edge says nothing new about edges.
             if !(self.told[g as usize].is_empty()
                 || by_edge && g == h && self.inverse.markers.contains(&g)
-                || self.contexts[c as usize].sources.contains(&g))
+                || self.contexts[c as usize].sources.contains(&g)
+                || self.heir_of(c).is_some_and(|k| k.sources.contains(&g)))
             {
                 let ctx = &mut self.contexts[c as usize];
                 ctx.sources.push(g);
@@ -1042,14 +1126,38 @@ impl<'a> Round<'a> {
                 }
                 self.queue(c);
             }
-            if !(self.read(g) && (class || self.wanted.at(base, g))) {
+            let wanted = if class {
+                &self.wanted_by_class
+            } else {
+                &self.wanted
+            };
+            if !self.read(g) || !wanted.at(base, g) || self.holds(c, g) {
                 continue;
             }
             let ctx = &mut self.contexts[c as usize];
             if let Err(at) = ctx.delta.binary_search(&g) {
                 ctx.delta.insert(at, g);
-                ctx.pending.push(g);
+                ctx.pending.push((g, false));
                 self.queue(c);
+            }
+        }
+    }
+
+    /// Note `x ⊑ h` for the engine, which does without the classes of [`Compiler::exists`].
+    fn report(&mut self, x: u32, h: u32) {
+        let internal = |g: u32| self.inverse.internal.contains(&g);
+        if !internal(h) {
+            if self.reported.insert((x, h)) {
+                self.found.subsumers.push((x, h));
+            }
+            return;
+        }
+        for g in self.row(h) {
+            if !self.inverse.internal.contains(&g)
+                && !self.below(x, g)
+                && self.reported.insert((x, g))
+            {
+                self.found.subsumers.push((x, g));
             }
         }
     }
@@ -1065,17 +1173,9 @@ impl<'a> Round<'a> {
             ctx.pending.clear();
             ctx.expand = false;
             stack.extend(ctx.parents.iter().flat_map(|p| &p.ids));
+            stack.extend(&ctx.heirs);
             if ctx.class {
                 self.found.empty.push(ctx.base);
-            }
-        }
-    }
-
-    /// The heads of the triggers `∃σ.g ⊑ H` with `r ⊑ σ`.
-    fn returned_by(&self, g: u32, r: Signed, out: &mut Vec<u32>) {
-        for &(s, h) in &self.by_guard[g as usize] {
-            if self.is_sub(r, s) {
-                out.push(h);
             }
         }
     }
@@ -1104,7 +1204,7 @@ impl<'a> Round<'a> {
     fn step(&mut self, c: u32) {
         self.contexts[c as usize].queued = false;
         let engine = self.engine;
-        while let Some(g) = self.contexts[c as usize].pending.pop() {
+        while let Some((g, inherited)) = self.contexts[c as usize].pending.pop() {
             let gi = g as usize;
             let clash = engine.disjoints_by_class[gi]
                 .iter()
@@ -1130,67 +1230,86 @@ impl<'a> Round<'a> {
                 up |= self.returns.contains(s as usize);
                 down |= self.pushes.contains(s as usize);
             }
-            if up {
+            // The parents get it from the class itself too.
+            if up && !inherited {
                 self.give_back(c, g);
             }
-            if down {
+            if down && self.pushing {
                 self.contexts[c as usize].expand = true;
+            }
+            for k in 0..self.contexts[c as usize].heirs.len() {
+                let heir = self.contexts[c as usize].heirs[k];
+                self.contexts[heir as usize].pending.push((g, true));
+                self.queue(heir);
             }
         }
         if std::mem::take(&mut self.contexts[c as usize].expand) {
+            for k in 0..self.contexts[c as usize].heirs.len() {
+                let heir = self.contexts[c as usize].heirs[k];
+                self.contexts[heir as usize].expand = true;
+                self.queue(heir);
+            }
             self.expand(c);
         }
     }
 
-    /// Make or find the successors of `c` that differ from the engine's node for the filler.
+    /// Link `c` to its successors: to the classes themselves, and if `c` can tell them
+    /// anything, to the contexts that stand for its own ones.
     fn expand(&mut self, c: u32) {
         let ctx = &self.contexts[c as usize];
-        let (base, class, delta) = (ctx.base, ctx.class, ctx.delta.clone());
-        let mut edges: Vec<(Edge, bool)> = self.edges(base).iter().map(|&e| (e, false)).collect();
-        edges.extend(self.contexts[c as usize].edges.iter().map(|&e| (e, true)));
-        edges.sort_by_key(|(e, _)| e.role);
-        let mut more: (Option<Signed>, Vec<u32>) = (None, Vec::new());
-        for (e, own) in edges {
-            if more.0 != Some(e.role) {
-                let mut out = Vec::new();
-                for &g in &delta {
-                    self.pushed_by(g, e.role, &mut out);
-                }
-                out.sort_unstable();
-                out.dedup();
-                out.retain(|&h| self.is_useful_somewhere(h));
-                more = (Some(e.role), out);
+        let (base, class) = (ctx.base, ctx.class);
+        let of_base = self.edges(base);
+        let mut own = self.contexts[c as usize].edges.clone();
+        if class {
+            own.extend(of_base.iter());
+        }
+        for e in &own {
+            for &h in self.returned(e.target, e.role).iter() {
+                self.add(c, h, true);
             }
-            let from_base = self.heads(base, e.role);
-            // The class `source` has this edge too. If `c` pushes nothing more along it, then
-            // what comes back is found there, and `c` gets it with the engine's next run.
-            let known: Option<Rc<[u32]>> = if own || (class && e.source != base) {
-                Some(self.heads(e.source, e.role))
-            } else if class {
-                None
-            } else {
-                Some(from_base.clone())
-            };
-            let mut pushed: Vec<u32> = from_base
-                .iter()
-                .chain(&more.1)
-                .copied()
-                .filter(|&h| !self.below(e.target, h) && self.is_useful(e.target, h))
-                .collect();
-            if pushed
-                .iter()
-                .all(|h| known.as_ref().is_some_and(|k| k.binary_search(h).is_ok()))
-            {
-                continue;
-            }
-            pushed.sort_unstable();
-            pushed.dedup();
-            let pushed = self.reduced(pushed);
-            if let Some(child) = self.context(e.target, pushed) {
+            if let Some(&child) = self.class_of.get(&e.target) {
                 self.link(c, e.role, child);
             }
-            if self.contexts[c as usize].empty {
-                return;
+        }
+        if !self.pushing || self.contexts[c as usize].empty {
+            return;
+        }
+        let mut delta = self.contexts[c as usize].delta.clone();
+        let mut edges = own;
+        if !class {
+            edges.extend(of_base.iter());
+            if let Some(k) = self.heir_of(c) {
+                edges.extend(&k.edges);
+                delta.extend(&k.delta);
+            }
+        }
+        edges.sort_unstable_by_key(|e| (e.role, e.target));
+        edges.dedup_by_key(|e| (e.role, e.target));
+        for same in edges.chunk_by(|a, b| a.role == b.role) {
+            let role = same[0].role;
+            let mut more = Vec::new();
+            for &g in &delta {
+                self.pushed_by(g, role, &mut more);
+            }
+            more.extend(self.heads(base, role).iter());
+            let more = self.finish_heads(more);
+            for e in same {
+                let mut pushed: Vec<u32> = Vec::new();
+                for &h in more.iter() {
+                    if self.is_useful(e.target, h) && !self.class_holds(e.target, h) {
+                        pushed.push(h);
+                    }
+                }
+                if pushed.is_empty() {
+                    continue;
+                }
+                let pushed = self.reduced(pushed);
+                if let Some(child) = self.context(e.target, pushed) {
+                    self.link(c, role, child);
+                }
+                if self.contexts[c as usize].empty {
+                    return;
+                }
             }
         }
     }
@@ -1237,45 +1356,50 @@ impl<'a> Round<'a> {
             ctx.parents.len() - 1
         };
         self.contexts[child as usize].parents[at].ids.push(c);
-        // `c` may be its own child, so the list can grow meanwhile.
         for k in 0..self.contexts[child as usize].parents[at].gives.len() {
             let h = self.contexts[child as usize].parents[at].gives[k];
             self.add(c, h, true);
         }
     }
 
-    fn run(&mut self, deadline: Option<Instant>) {
+    /// Work off the queue. False if the deadline passed.
+    fn drain(&mut self, deadline: Option<Instant>) -> bool {
         let mut ticks = 0u32;
-        let mut late = move || {
+        while let Some(c) = self.todo.pop() {
+            self.step(c);
             ticks += 1;
-            ticks % 256 == 1 && deadline.is_some_and(|d| Instant::now() >= d)
-        };
-        for x in 0..u32::try_from(self.engine.num_total_classes).expect("fits") {
-            if self.is_empty(x) || self.edges(x).is_empty() {
-                continue;
-            }
-            if self.contexts.len() >= self.max_contexts {
-                self.found.cut = true;
-                break;
-            }
-            let c = self.new_context(x, true);
-            self.expand(c);
-            if self.contexts[c as usize].children.is_empty() {
-                self.contexts.pop();
-                continue;
-            }
-            while let Some(c) = self.todo.pop() {
-                self.step(c);
-                if late() {
-                    self.found.late = true;
-                    return;
-                }
-            }
-            if late() {
-                self.found.late = true;
-                return;
+            if ticks.is_multiple_of(256) && deadline.is_some_and(|d| Instant::now() >= d) {
+                return false;
             }
         }
+        true
+    }
+
+    fn run(&mut self, deadline: Option<Instant>) -> bool {
+        for x in 0..u32::try_from(self.engine.num_total_classes).expect("fits") {
+            if !self.is_empty(x)
+                && !self.edges(x).is_empty()
+                && let Some(c) = self.new_context(x, true)
+            {
+                self.class_of.insert(x, c);
+                self.contexts[c as usize].expand = true;
+                self.queue(c);
+            }
+        }
+        if !self.drain(deadline) {
+            return false;
+        }
+        self.pushing = true;
+        for c in 0..u32::try_from(self.contexts.len()).expect("fits") {
+            if !self.contexts[c as usize].empty {
+                self.contexts[c as usize].expand = true;
+                self.queue(c);
+                if !self.drain(deadline) || deadline.is_some_and(|d| Instant::now() >= d) {
+                    return false;
+                }
+            }
+        }
+        true
     }
 }
 
@@ -1287,15 +1411,10 @@ pub(crate) fn round(
     deadline: Option<Instant>,
 ) -> Found {
     let mut r = Round::new(engine, inverse, max_contexts);
-    if r.find_wanted(deadline).is_some() {
-        r.run(deadline);
-    } else {
-        r.found.late = true;
-    }
+    r.found.late = r.find_wanted(deadline).is_none() || !r.run(deadline);
     r.found.contexts = r.contexts.len();
     r.found.cut |= inverse.cut;
     r.found.subsumers.sort_unstable();
-    r.found.subsumers.dedup();
     r.found
 }
 

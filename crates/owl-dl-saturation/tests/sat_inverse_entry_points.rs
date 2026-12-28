@@ -6,8 +6,49 @@ use horned_owl::io::ofn::reader::read as read_ofn;
 use horned_owl::model::RcStr;
 use horned_owl::ontology::set::SetOntology;
 use owl_dl_core::convert::convert_ontology;
-use owl_dl_saturation::{saturate_for_realize, saturate_with_exists_facts};
+use owl_dl_core::ontology::InternalOntology;
+use owl_dl_saturation::{
+    saturate, saturate_for_realize, saturate_with_deadline, saturate_with_exists_facts,
+};
+use std::fmt::Write as _;
 use std::io::Cursor;
+use std::time::Instant;
+
+fn parse(src: &str) -> InternalOntology {
+    let (onto, _): (SetOntology<RcStr>, _) =
+        read_ofn(&mut Cursor::new(src), ParserConfiguration::default()).expect("parses");
+    convert_ontology(&onto).expect("converts")
+}
+
+/// A deadline that passes while the engine draws its conclusions from `A ⊑ F` is no abort: all
+/// that follows without inverse roles was there before.
+fn a_late_result_is_no_abort(src: &str) {
+    let mut src = String::from(src.trim_end().strip_suffix(')').expect("the end"));
+    for i in 0..600 {
+        writeln!(src, "SubClassOf(:A{i} :A)").expect("a string");
+    }
+    for i in 0..40 {
+        writeln!(src, "SubClassOf(:F :F{i})").expect("a string");
+    }
+    let input = parse(&(src + ")"));
+    let id = |c: &str| {
+        let c = input.vocabulary.class_id(&format!("http://t/{c}"));
+        c.expect("declared")
+    };
+    let start = Instant::now();
+    assert!(saturate(&input).contains(id("A599"), id("F39")));
+    let whole = start.elapsed();
+    for part in 1..25 {
+        let (closure, aborted) =
+            saturate_with_deadline(&input, Some(Instant::now() + whole * part / 12));
+        if closure.contains(id("A"), id("F")) {
+            assert!(!aborted, "{part}");
+            assert!(closure.contains(id("A599"), id("A")));
+            let all = closure.contains(id("A599"), id("F39"));
+            assert!(all || closure.inverse_late(), "{part}");
+        }
+    }
+}
 
 #[test]
 fn the_other_entry_points_use_it_too() {
@@ -20,9 +61,7 @@ fn the_other_entry_points_use_it_too() {
          SubClassOf(ObjectIntersectionOf(:T :D) :E)\n\
          SubClassOf(ObjectSomeValuesFrom(:r :E) :F)\n\
          SubClassOf(:E ObjectSomeValuesFrom(ObjectInverseOf(:r) :A))\n)\n";
-    let (onto, _): (SetOntology<RcStr>, _) =
-        read_ofn(&mut Cursor::new(src), ParserConfiguration::default()).expect("parses");
-    let input = convert_ontology(&onto).expect("converts");
+    let input = parse(src);
     let id = |c: &str| {
         let c = input.vocabulary.class_id(&format!("http://t/{c}"));
         c.expect("declared")
@@ -40,4 +79,5 @@ fn the_other_entry_points_use_it_too() {
     let roles = input.vocabulary.num_roles();
     assert!(facts.iter().any(|&(s, _, _)| s == a));
     assert!(facts.iter().all(|&(_, r, _)| (r.index() as usize) < roles));
+    a_late_result_is_no_abort(src);
 }

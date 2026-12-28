@@ -44,16 +44,17 @@
 //! ([`SharedModel::read`]), and so does a reported class that the checker does not know.
 
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use horned_owl::model::ForIRI;
 use horned_owl::ontology::set::SetOntology;
 use owl_dl_core::ClassId;
-use owl_dl_core::ontology::InternalOntology;
+use owl_dl_core::ir::{ConceptExpr, ConceptId, IndividualId, Role, RoleId};
+use owl_dl_core::ontology::{Axiom, InternalOntology, SubRolePath};
 use owl_dl_saturation::Subsumers;
 use owl_dl_verify::shared_model::checker::{Checker, Refusal};
-use owl_dl_verify::shared_model::{Limits, Report, run_on};
+use owl_dl_verify::shared_model::{Attempt, Limits, Report, run_on};
 
 use crate::{LabelOracle, LabelOrigin, PreparedOntology};
 
@@ -133,7 +134,8 @@ impl<'a> Source<'a> {
                 });
             let mut out = match made {
                 Ok(report) => {
-                    SharedModel::read(&report, internal).prove(&report, internal, limits.deadline)
+                    let until = proofs_until(started, limits.deadline);
+                    SharedModel::read(&report, internal).prove(&report, internal, until)
                 }
                 Err(why) => SharedModel::unused(&why),
             };
@@ -153,28 +155,218 @@ impl<'a> Source<'a> {
 
 /// Longest search for one class in [`unsatisfiable_by`], for each engine.
 const PROOF_BUDGET: Duration = Duration::from_secs(5);
+/// The same for the first search, with the axioms behind all clashes together.
+const TOGETHER_BUDGET: Duration = Duration::from_secs(1);
+/// All proofs together may take as long as the construction did, but at least this.
+const ALL_PROOFS_BUDGET: Duration = Duration::from_secs(10);
 
-/// The axioms at `positions` (sorted) of `internal` by themselves, ready for a search.
-fn part(
-    internal: &InternalOntology,
-    positions: &[u32],
-    deadline: Option<Instant>,
-) -> Option<PreparedOntology> {
-    let all = std::iter::zip(0u32.., &internal.axioms);
-    let used = all.filter(|(i, _)| positions.binary_search(i).is_ok());
-    let part = InternalOntology {
-        axioms: used.map(|(_, axiom)| axiom.clone()).collect(),
-        ..internal.clone()
-    };
-    let prepared = PreparedOntology::from_internal_with_deadline(part, deadline, None);
-    prepared.ok().flatten()
+/// Until when to look for proofs after a construction that began at `started`.
+#[must_use]
+pub fn proofs_until(started: Instant, deadline: Option<Instant>) -> Instant {
+    let now = Instant::now();
+    let latest = now + now.duration_since(started).max(ALL_PROOFS_BUDGET);
+    deadline.map_or(latest, |d| d.min(latest))
 }
 
-/// Which of the classes in `clashes` the wedge or the tableau proves unsatisfiable from the
-/// axioms given with them (sorted positions in `internal.axioms`) alone. What follows from
-/// some of the axioms follows from all of them, so each class returned is unsatisfiable in
-/// `internal`. Nothing is said about the others: a model of some of the axioms need not be
-/// one of the rest.
+/// Copies axioms to an ontology that has only the names and concepts they use, so that the
+/// cost of a search does not depend on the size of the rest.
+struct Part<'a> {
+    from: &'a InternalOntology,
+    to: InternalOntology,
+    concepts: HashMap<ConceptId, ConceptId>,
+}
+
+impl<'a> Part<'a> {
+    /// The axioms at `positions`. Positions past the end are ignored.
+    fn new(from: &'a InternalOntology, positions: &[u32]) -> Self {
+        let to = InternalOntology {
+            complex_disjoint: from.complex_disjoint,
+            ..InternalOntology::new()
+        };
+        let mut part = Self {
+            from,
+            to,
+            concepts: HashMap::new(),
+        };
+        for &i in positions {
+            if let Some(axiom) = from.axioms.get(i as usize) {
+                let axiom = part.axiom(axiom);
+                part.to.axioms.push(axiom);
+            }
+        }
+        part
+    }
+
+    fn class(&mut self, c: ClassId) -> ClassId {
+        let iri = self.from.vocabulary.class_iri(c);
+        self.to.vocabulary.intern_class(iri)
+    }
+
+    fn individual(&mut self, i: IndividualId) -> IndividualId {
+        let iri = self.from.vocabulary.individual_iri(i);
+        self.to.vocabulary.intern_individual(iri)
+    }
+
+    fn role_id(&mut self, r: RoleId) -> RoleId {
+        let iri = self.from.vocabulary.role_iri(r);
+        self.to.vocabulary.intern_role(iri)
+    }
+
+    fn role(&mut self, r: Role) -> Role {
+        match r {
+            Role::Named(r) => Role::Named(self.role_id(r)),
+            Role::Inverse(r) => Role::Inverse(self.role_id(r)),
+        }
+    }
+
+    fn concept(&mut self, c: ConceptId) -> ConceptId {
+        if let Some(&known) = self.concepts.get(&c) {
+            return known;
+        }
+        let from = self.from;
+        let new = match from.concepts.get(c) {
+            ConceptExpr::Top => self.to.concepts.top(),
+            ConceptExpr::Bot => self.to.concepts.bot(),
+            ConceptExpr::Atomic(a) => {
+                let a = self.class(*a);
+                self.to.concepts.atomic(a)
+            }
+            ConceptExpr::Nominal(i) => {
+                let i = self.individual(*i);
+                self.to.concepts.nominal(i)
+            }
+            ConceptExpr::SelfRestriction(r) => {
+                let r = self.role(*r);
+                self.to.concepts.self_restriction(r)
+            }
+            ConceptExpr::Not(x) => {
+                let x = self.concept(*x);
+                self.to.concepts.not(x)
+            }
+            ConceptExpr::And(v) => {
+                let v = self.concepts(v);
+                self.to.concepts.and(v)
+            }
+            ConceptExpr::Or(v) => {
+                let v = self.concepts(v);
+                self.to.concepts.or(v)
+            }
+            ConceptExpr::Some(r, x) => {
+                let (r, x) = (self.role(*r), self.concept(*x));
+                self.to.concepts.some(r, x)
+            }
+            ConceptExpr::All(r, x) => {
+                let (r, x) = (self.role(*r), self.concept(*x));
+                self.to.concepts.all(r, x)
+            }
+            ConceptExpr::Min(n, r, x) => {
+                let (r, x) = (self.role(*r), self.concept(*x));
+                self.to.concepts.min(*n, r, x)
+            }
+            ConceptExpr::Max(n, r, x) => {
+                let (r, x) = (self.role(*r), self.concept(*x));
+                self.to.concepts.max(*n, r, x)
+            }
+        };
+        self.concepts.insert(c, new);
+        new
+    }
+
+    fn concepts(&mut self, v: &[ConceptId]) -> Vec<ConceptId> {
+        v.iter().map(|&c| self.concept(c)).collect()
+    }
+
+    fn roles(&mut self, v: &[Role]) -> Vec<Role> {
+        v.iter().map(|&r| self.role(r)).collect()
+    }
+
+    fn individuals(&mut self, v: &[IndividualId]) -> Vec<IndividualId> {
+        v.iter().map(|&i| self.individual(i)).collect()
+    }
+
+    fn axiom(&mut self, axiom: &Axiom) -> Axiom {
+        match axiom {
+            Axiom::SubClassOf { sub, sup } => Axiom::SubClassOf {
+                sub: self.concept(*sub),
+                sup: self.concept(*sup),
+            },
+            Axiom::EquivalentClasses(v) => Axiom::EquivalentClasses(self.concepts(v)),
+            Axiom::DisjointClasses(v) => Axiom::DisjointClasses(self.concepts(v)),
+            Axiom::DisjointUnion { class, members } => Axiom::DisjointUnion {
+                class: self.class(*class),
+                members: self.concepts(members),
+            },
+            Axiom::SubObjectPropertyOf { sub, sup } => Axiom::SubObjectPropertyOf {
+                sub: match sub {
+                    SubRolePath::Role(r) => SubRolePath::Role(self.role(*r)),
+                    SubRolePath::Chain(v) => SubRolePath::Chain(self.roles(v)),
+                },
+                sup: self.role(*sup),
+            },
+            Axiom::EquivalentObjectProperties(v) => {
+                Axiom::EquivalentObjectProperties(self.roles(v))
+            }
+            Axiom::DisjointObjectProperties(v) => Axiom::DisjointObjectProperties(self.roles(v)),
+            Axiom::InverseObjectProperties(r, s) => {
+                Axiom::InverseObjectProperties(self.role(*r), self.role(*s))
+            }
+            Axiom::ObjectPropertyDomain { role, domain } => Axiom::ObjectPropertyDomain {
+                role: self.role(*role),
+                domain: self.concept(*domain),
+            },
+            Axiom::ObjectPropertyRange { role, range } => Axiom::ObjectPropertyRange {
+                role: self.role(*role),
+                range: self.concept(*range),
+            },
+            Axiom::TransitiveRole(r) => Axiom::TransitiveRole(self.role(*r)),
+            Axiom::SymmetricRole(r) => Axiom::SymmetricRole(self.role(*r)),
+            Axiom::AsymmetricRole(r) => Axiom::AsymmetricRole(self.role(*r)),
+            Axiom::ReflexiveRole(r) => Axiom::ReflexiveRole(self.role(*r)),
+            Axiom::IrreflexiveRole(r) => Axiom::IrreflexiveRole(self.role(*r)),
+            Axiom::FunctionalRole(r) => Axiom::FunctionalRole(self.role(*r)),
+            Axiom::InverseFunctionalRole(r) => Axiom::InverseFunctionalRole(self.role(*r)),
+            Axiom::ClassAssertion { class, individual } => Axiom::ClassAssertion {
+                class: self.concept(*class),
+                individual: self.individual(*individual),
+            },
+            Axiom::ObjectPropertyAssertion {
+                role,
+                subject,
+                object,
+            } => Axiom::ObjectPropertyAssertion {
+                role: self.role(*role),
+                subject: self.individual(*subject),
+                object: self.individual(*object),
+            },
+            Axiom::NegativeObjectPropertyAssertion {
+                role,
+                subject,
+                object,
+            } => Axiom::NegativeObjectPropertyAssertion {
+                role: self.role(*role),
+                subject: self.individual(*subject),
+                object: self.individual(*object),
+            },
+            Axiom::SameIndividual(v) => Axiom::SameIndividual(self.individuals(v)),
+            Axiom::DifferentIndividuals(v) => Axiom::DifferentIndividuals(self.individuals(v)),
+            Axiom::DeclareClass(c) => Axiom::DeclareClass(self.class(*c)),
+            Axiom::DeclareObjectProperty(r) => Axiom::DeclareObjectProperty(self.role_id(*r)),
+            Axiom::DeclareNamedIndividual(i) => Axiom::DeclareNamedIndividual(self.individual(*i)),
+        }
+    }
+
+    fn prepare(self, until: Instant) -> Option<PreparedOntology> {
+        let prepared = PreparedOntology::from_internal_with_deadline(self.to, Some(until), None);
+        prepared.ok().flatten()
+    }
+}
+
+/// Which of the classes in `clashes` the wedge or the tableau proves unsatisfiable, by
+/// `until`, from the axioms given with them (positions in `internal.axioms`) alone. What
+/// follows from some of the axioms follows from all of them, so each class returned is
+/// unsatisfiable in `internal`. Nothing is said about the others: a model of some of the
+/// axioms need not be one of the rest, and a search may end without a verdict. A class
+/// without axioms is not tried.
 ///
 /// The wedge first tries every class with the axioms of all; the classes that are left are
 /// tried with their own.
@@ -182,30 +374,60 @@ fn part(
 pub fn unsatisfiable_by(
     internal: &InternalOntology,
     clashes: &[(ClassId, &[u32])],
-    deadline: Option<Instant>,
+    until: Instant,
 ) -> Vec<ClassId> {
-    let stop = || {
-        let latest = Instant::now() + PROOF_BUDGET;
-        deadline.map_or(latest, |d| d.min(latest))
-    };
-    let wedge = |prepared: &PreparedOntology, c| {
-        let labels = prepared.classify_labels(c, Some(stop()));
+    proved(internal, clashes, until, [TOGETHER_BUDGET, PROOF_BUDGET])
+}
+
+/// [`unsatisfiable_by`] with the time for one search with the axioms of all, and with a
+/// class's own.
+fn proved(
+    internal: &InternalOntology,
+    clashes: &[(ClassId, &[u32])],
+    until: Instant,
+    [together, own]: [Duration; 2],
+) -> Vec<ClassId> {
+    let over = || Instant::now() >= until;
+    let stop = |longest| until.min(Instant::now() + longest);
+    let wedge = |prepared: &PreparedOntology, c, longest| {
+        let labels = prepared.classify_labels(c, Some(stop(longest)));
         matches!(labels, LabelOracle::Unsat { .. })
     };
-    let mut union: Vec<u32> = clashes.iter().flat_map(|z| z.1).copied().collect();
+    let known = clashes.iter().filter(|z| !z.1.is_empty());
+    let known: Vec<(ClassId, &[u32])> = known.copied().collect();
+    if known.is_empty() || over() {
+        return Vec::new();
+    }
+    let mut union: Vec<u32> = known.iter().flat_map(|z| z.1).copied().collect();
     union.sort_unstable();
     union.dedup();
-    let together = part(internal, &union, deadline);
-    let empty = |&&(c, axioms): &&(ClassId, &[u32])| {
-        together.as_ref().is_some_and(|all| wedge(all, c))
-            || part(internal, axioms, deadline).is_some_and(|own| {
-                let search = |own: &PreparedOntology| {
-                    own.decide_classify_with_deadline(stop(), |pool| pool.atomic(c))
-                };
-                wedge(&own, c) || matches!(search(&own), Ok(Some(false)))
-            })
-    };
-    clashes.iter().filter(empty).map(|z| z.0).collect()
+    let mut all = Part::new(internal, &union);
+    let ids: Vec<ClassId> = known.iter().map(|z| all.class(z.0)).collect();
+    let all = all.prepare(until);
+    let mut empty = vec![false; known.len()];
+    for (found, &c) in empty.iter_mut().zip(&ids) {
+        if over() {
+            break;
+        }
+        *found = all.as_ref().is_some_and(|all| wedge(all, c, together));
+    }
+    for (found, &(c, axioms)) in empty.iter_mut().zip(&known) {
+        if over() {
+            break;
+        }
+        if *found {
+            continue;
+        }
+        let mut part = Part::new(internal, axioms);
+        let c = part.class(c);
+        *found = part.prepare(until).is_some_and(|part| {
+            let search = || part.decide_classify_with_deadline(stop(own), |pool| pool.atomic(c));
+            // `Ok(None)` and an error are no verdict.
+            wedge(&part, c, own) || matches!(search(), Ok(Some(false)))
+        });
+    }
+    let found = std::iter::zip(&known, empty).filter(|z| z.1);
+    found.map(|z| z.0.0).collect()
 }
 
 /// The clash candidates of a report with the axioms behind each.
@@ -267,21 +489,18 @@ impl SharedModel {
         out.stats.certified = out.labels.len();
         out.stats.clash_candidates = out.clashing.len();
         if out.labels.is_empty() {
-            out.stats.not_used = Some("no class has an element in a checked model".to_owned());
+            let failed = report.attempts.iter().filter(|&&a| a != Attempt::Checked);
+            let why = failed.fold("no model:".to_owned(), |why, a| format!("{why} {a};"));
+            out.stats.not_used = Some(why);
         }
         out
     }
 
     /// Prove clash candidates unsatisfiable from the axioms that the construction used on the
     /// way to the clash.
-    fn prove(
-        mut self,
-        report: &Report,
-        internal: &InternalOntology,
-        deadline: Option<Instant>,
-    ) -> Self {
+    fn prove(mut self, report: &Report, internal: &InternalOntology, until: Instant) -> Self {
         if !self.clashing.is_empty() {
-            let empty = unsatisfiable_by(internal, &clashes(report, internal), deadline);
+            let empty = unsatisfiable_by(internal, &clashes(report, internal), until);
             self.empty = empty.into_iter().collect();
             self.clashing.retain(|c| !self.empty.contains(c));
             self.stats.clash_candidates = self.clashing.len();
@@ -316,7 +535,11 @@ mod tests {
     use horned_owl::model::RcStr;
     use owl_dl_core::convert::convert_ontology;
 
-    fn report(body: &str) -> (Report, InternalOntology) {
+    fn later() -> Instant {
+        Instant::now() + Duration::from_secs(600)
+    }
+
+    fn read(body: &str) -> (SetOntology<RcStr>, InternalOntology) {
         let text = format!(
             "Prefix(:=<urn:t#>)\nPrefix(owl:=<http://www.w3.org/2002/07/owl#>)\n\
              Ontology(<urn:t>\n{body}\n)"
@@ -326,6 +549,11 @@ mod tests {
             horned_owl::io::ofn::reader::read(&mut reader, ParserConfiguration::default())
                 .expect("the fixture parses");
         let internal = convert_ontology(&onto).expect("converts");
+        (onto, internal)
+    }
+
+    fn report(body: &str) -> (Report, InternalOntology) {
+        let (onto, internal) = read(body);
         let closure = owl_dl_saturation::saturate(&internal);
         let checker = Checker::new(&onto).expect("supported");
         let made = run_on(checker, &internal, &closure, &Limits::default());
@@ -394,7 +622,8 @@ mod tests {
             "{axioms:?} of {:?}",
             internal.axioms
         );
-        let prove = |axioms: &[u32]| unsatisfiable_by(&internal, &[(a, axioms), (b, axioms)], None);
+        let prove =
+            |axioms: &[u32]| unsatisfiable_by(&internal, &[(a, axioms), (b, axioms)], later());
         assert_eq!(prove(axioms), [a]);
         for left_out in axioms {
             let rest: Vec<u32> = axioms.iter().copied().filter(|i| i != left_out).collect();
@@ -402,16 +631,21 @@ mod tests {
         }
         // The other class's axioms count too.
         let halves = [(a, &axioms[..1]), (b, &axioms[1..])];
-        assert_eq!(unsatisfiable_by(&internal, &halves, None), [a]);
-        let proved = SharedModel::read(&report, &internal).prove(&report, &internal, None);
+        assert_eq!(unsatisfiable_by(&internal, &halves, later()), [a]);
+        let proved = SharedModel::read(&report, &internal).prove(&report, &internal, later());
         assert!(proved.clashing.is_empty() && proved.stats.proved_empty == 1);
-        assert!(matches!(proved.oracle(a), Some(LabelOracle::Unsat { .. })));
+        // Classes that need `A` may still have to be emptied.
+        let verdict = proved.oracle(a);
+        let guard_refused = true;
+        assert!(
+            matches!(verdict, Some(LabelOracle::Unsat { guard_refused: g }) if g == guard_refused)
+        );
         assert!(matches!(proved.oracle(b), Some(LabelOracle::Sat { .. })));
         let mut less = report.clone();
         for axioms in less.clash_axioms.values_mut() {
             axioms.pop();
         }
-        let open = SharedModel::read(&less, &internal).prove(&less, &internal, None);
+        let open = SharedModel::read(&less, &internal).prove(&less, &internal, later());
         assert_eq!((&open.clashing[..], open.stats.proved_empty), (&[a][..], 0));
         assert!(open.oracle(a).is_none());
     }
@@ -456,7 +690,7 @@ mod tests {
             assert_eq!(report.closure_unsatisfiable, [], "{body}");
             let all = clashes(&report, &internal);
             assert_eq!((all.len(), all[0].1.len()), (1, used), "{body}");
-            assert_eq!(unsatisfiable_by(&internal, &all, None), [a]);
+            assert_eq!(unsatisfiable_by(&internal, &all, later()), [a]);
         }
     }
 
@@ -474,8 +708,101 @@ mod tests {
         assert_eq!(sizes, [3, 3]);
         assert!(all[0].1.iter().all(|i| !all[1].1.contains(i)));
         for clash in all {
-            assert_eq!(unsatisfiable_by(&internal, &[clash], None), [clash.0]);
+            assert_eq!(unsatisfiable_by(&internal, &[clash], later()), [clash.0]);
         }
+    }
+
+    /// Fault 1 of the review: a search that ends without a verdict proves nothing.
+    #[test]
+    fn an_undecided_search_is_no_proof() {
+        // Unsatisfiable or not: with no time for a search, neither is known to be.
+        let (_, internal) = report(
+            "SubClassOf(:A ObjectSomeValuesFrom(:r :B)) DisjointClasses(:A :C)
+             SubClassOf(:B ObjectAllValuesFrom(ObjectInverseOf(:r) :C))",
+        );
+        let every: Vec<u32> = (0u32..).zip(&internal.axioms).map(|z| z.0).collect();
+        let classes = internal.vocabulary.classes();
+        let clashes: Vec<(ClassId, &[u32])> = classes.map(|z| (z.0, &every[..])).collect();
+        assert_eq!(clashes.len(), 3);
+        let search = |time| proved(&internal, &clashes, later(), [time; 2]);
+        assert_eq!(search(Duration::ZERO), []);
+        assert_eq!(search(PROOF_BUDGET), [clashes[0].0]);
+    }
+
+    #[test]
+    fn nothing_is_tried_after_the_deadline_or_without_axioms() {
+        let (_, internal) = report("SubClassOf(:A :B)");
+        let mut internal = internal;
+        // Contradicting axioms: a search that is made proves everything.
+        let top = internal.concepts.top();
+        let bot = internal.concepts.bot();
+        internal
+            .axioms
+            .push(Axiom::SubClassOf { sub: top, sup: bot });
+        let last = u32::try_from(internal.axioms.len() - 1).expect("few");
+        let a = internal.vocabulary.class_id("urn:t#A").expect("known");
+        assert_eq!(unsatisfiable_by(&internal, &[(a, &[last])], later()), [a]);
+        assert_eq!(
+            unsatisfiable_by(&internal, &[(a, &[last])], Instant::now()),
+            []
+        );
+        assert_eq!(unsatisfiable_by(&internal, &[(a, &[])], later()), []);
+        let b = internal.vocabulary.class_id("urn:t#B").expect("known");
+        let both: [(ClassId, &[u32]); 2] = [(a, &[last]), (b, &[])];
+        assert_eq!(unsatisfiable_by(&internal, &both, later()), [a]);
+        // The time for all proofs ends with the deadline, and without one in any case.
+        let now = Instant::now();
+        assert_eq!(proofs_until(now, Some(now)), now);
+        assert!(proofs_until(now, None) <= Instant::now() + ALL_PROOFS_BUDGET);
+    }
+
+    /// Fault 2 of the review: a report counts the classes of the source, not those of the
+    /// conversion.
+    #[test]
+    fn clashes_have_the_class_ids_of_the_conversion() {
+        let (mut report, internal) = report(
+            "SubClassOf(:Z :Y) SubClassOf(:X ObjectSomeValuesFrom(:r :B)) DisjointClasses(:X :C)
+             SubClassOf(:B ObjectAllValuesFrom(ObjectInverseOf(:r) :C)) SubClassOf(:W :Z)",
+        );
+        let x = internal.vocabulary.class_id("urn:t#X").expect("known");
+        // Often both count alike, but nothing says so.
+        report.classes.reverse();
+        let last = u32::try_from(report.classes.len()).expect("few") - 1;
+        let turned = report.clash_axioms.into_iter().map(|(i, v)| (last - i, v));
+        report.clash_axioms = turned.collect();
+        assert!(!report.clash_axioms.contains_key(&x.index()));
+        let all = clashes(&report, &internal);
+        assert_eq!(all.iter().map(|z| z.0).collect::<Vec<_>>(), [x]);
+    }
+
+    /// A part says what the axioms say in the whole, whatever they are.
+    #[test]
+    fn a_part_has_the_axioms_unchanged() {
+        let (_, internal) = read(
+            "SubClassOf(:X ObjectIntersectionOf(:A ObjectComplementOf(ObjectHasSelf(:r))))
+             SubClassOf(:A ObjectUnionOf(ObjectSomeValuesFrom(:r :B)
+                 ObjectAllValuesFrom(ObjectInverseOf(:s) ObjectOneOf(:i :j))))
+             SubClassOf(:B ObjectMinCardinality(2 :t :A)) SubClassOf(ObjectMaxCardinality(3 :t :B) :X)
+             EquivalentClasses(:C :D owl:Nothing) DisjointClasses(:A :B :C) DisjointUnion(:U :A :B)
+             SubObjectPropertyOf(:t :s) SubObjectPropertyOf(ObjectPropertyChain(:p :q) :q)
+             EquivalentObjectProperties(:p :p2) DisjointObjectProperties(:t :u)
+             InverseObjectProperties(:p :pi) ObjectPropertyDomain(:p :A) ObjectPropertyRange(:p :B)
+             TransitiveObjectProperty(:p) SymmetricObjectProperty(:u) AsymmetricObjectProperty(:t)
+             ReflexiveObjectProperty(:v) IrreflexiveObjectProperty(:t) FunctionalObjectProperty(:t)
+             InverseFunctionalObjectProperty(:t) ClassAssertion(:A :i)
+             ObjectPropertyAssertion(:p :i :j) NegativeObjectPropertyAssertion(:u :j :i)
+             DifferentIndividuals(:i :j)",
+        );
+        let every: Vec<u32> = (0u32..).zip(&internal.axioms).map(|z| z.0).collect();
+        let kinds: HashSet<_> = internal.axioms.iter().map(std::mem::discriminant).collect();
+        assert_eq!(
+            kinds.len(),
+            21,
+            "every kind but the declarations and `SameIndividual`"
+        );
+        let back = owl_dl_core::convert_back::convert_back;
+        assert_eq!(back(&Part::new(&internal, &every).to), back(&internal));
+        assert_ne!(back(&Part::new(&internal, &every[1..]).to), back(&internal));
     }
 
     #[test]

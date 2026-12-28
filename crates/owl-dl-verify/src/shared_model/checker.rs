@@ -247,7 +247,7 @@ pub fn individual_name<A: ForIRI>(i: &Individual<A>) -> String {
 }
 
 /// What one or more checked models show. See the module documentation for the claim.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Certificate {
     /// Per class of the checker: the possible superclasses, sorted, itself included.
     supers: Vec<Option<Vec<u32>>>,

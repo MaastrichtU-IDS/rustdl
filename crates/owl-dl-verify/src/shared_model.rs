@@ -205,7 +205,8 @@ impl fmt::Display for Attempt {
 pub struct Report {
     /// The class names; the numbers below are positions in it.
     pub classes: Vec<String>,
-    /// What is proved about each class (see [`checker`]).
+    /// What is proved about each class (see [`checker`]). Without any class if no candidate
+    /// passed: then the report is about the clashes only.
     pub certificate: Certificate,
     /// Per certified class, the possible superclasses that the closure does not have: the
     /// pairs left to decide. Empty: the closure's row is proved complete.
@@ -252,6 +253,8 @@ fn unaccounted(checker: &Checker, internal: &InternalOntology) -> Vec<(String, u
 const LARGE_BATCH: usize = 1000;
 /// A batch this small is not divided any more.
 const SMALL_BATCH: usize = 10;
+/// Stop after this many of those in a row that are still too large.
+const MAX_HOPELESS: usize = 3;
 
 /// What the batches of a run share.
 struct Run<'a> {
@@ -266,6 +269,8 @@ struct Run<'a> {
     cost: Cost,
     /// Nothing more can be decided.
     over: bool,
+    /// Batches in a row that were too large although no batch is smaller.
+    hopeless: usize,
 }
 
 impl Run<'_> {
@@ -299,7 +304,8 @@ impl Run<'_> {
         let mut cost = self.cost;
         let mut tried = false;
         for &reverse in orders {
-            if self.over || roots.iter().all(|&root| self.decided(root)) {
+            let done = !roots.is_empty() && roots.iter().all(|&root| self.decided(root));
+            if self.over || done {
                 break;
             }
             let mut first = true;
@@ -315,6 +321,18 @@ impl Run<'_> {
         }
         self.cost = cost;
         Ok(())
+    }
+
+    /// Whether a structure for the individuals alone stays within the bounds.
+    fn individuals_fit(&mut self) -> bool {
+        if self.rules.individuals.is_empty() {
+            return true;
+        }
+        let made = self.batch(&[], &[true]);
+        if let Err(reason) = made {
+            self.attempts.push(Attempt::GaveUp(reason));
+        }
+        made.is_ok() && !self.over
     }
 
     /// Check a candidate and keep what it certifies. The elements that failed at first, if
@@ -403,6 +421,7 @@ pub fn run_on(
         clashing: BTreeMap::new(),
         cost: Cost::default(),
         over: false,
+        hopeless: 0,
     };
     // Every batch gives models of the whole ontology, so what they certify can be united.
     if limits.batch == 0 {
@@ -410,14 +429,17 @@ pub fn run_on(
             Ok(()) => roots.clear(),
             Err(reason) => {
                 run.attempts.push(Attempt::GaveUp(reason));
-                if !reason.by_size() {
+                // Every batch has all individuals. If these are too many, no batch is small
+                // enough.
+                let alone = reason.by_size() && run.individuals_fit();
+                if !alone {
                     roots.clear();
                 }
             }
         }
     }
-    // In batches, the second order of choices is for the classes that the first leaves open:
-    // most need one only.
+    // In batches, the second order of choices is for the classes that the first certifies
+    // nothing about. To decide more pairs of the others takes longer than it saves.
     let size = if limits.batch == 0 {
         LARGE_BATCH
     } else {
@@ -438,13 +460,19 @@ pub fn run_on(
                 } else if batch.len() > SMALL_BATCH {
                     let half = batch.len().div_ceil(2);
                     batches.extend(batch.chunks(half).rev().map(<[_]>::to_vec));
+                } else {
+                    run.hopeless += 1;
+                    run.over = run.hopeless == MAX_HOPELESS;
                 }
+            } else {
+                run.hopeless = 0;
             }
         }
-        roots.retain(|&root| !run.decided(root) && !run.clashing.contains_key(&root.1));
-        // Next, before the open pairs of certified classes, the classes without a certificate.
         let certificate = run.certificate.as_ref();
-        roots.sort_by_key(|root| certificate.is_some_and(|c| c.supers(root.0).is_some()));
+        roots.retain(|&(i, id)| {
+            let certified = certificate.is_some_and(|c| c.supers(i).is_some());
+            !certified && !run.clashing.contains_key(&id)
+        });
     }
     let Run {
         certificate,
@@ -453,8 +481,11 @@ pub fn run_on(
         cost,
         ..
     } = run;
-    let Some(certificate) = certificate else {
-        return Err(Nothing::NoModel(attempts));
+    let certificate = match certificate {
+        Some(certificate) => certificate,
+        // The clashes may still be proved.
+        None if clashing.values().any(|axioms| !axioms.is_empty()) => Certificate::default(),
+        None => return Err(Nothing::NoModel(attempts)),
     };
     let known = u32::try_from(internal.vocabulary.num_classes()).unwrap_or(u32::MAX);
     let position = |c: u32| checker.class(internal.vocabulary.class_iri(ClassId::new(c)));

@@ -58,7 +58,7 @@ fn mentioned(onto: &SetOntology<RcStr>) -> BTreeSet<String> {
     let mut names: BTreeSet<String> = all.iter().map(individual_name).collect();
     // Inside class expressions, by their spelling.
     let text = format!("{onto:?}");
-    let named = ["urn:t#i0", "urn:t#i1"];
+    let named = ["urn:t#i0", "urn:t#i1", "urn:t#i3", "urn:t#i4"];
     names.extend(
         named
             .iter()

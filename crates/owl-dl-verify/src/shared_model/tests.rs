@@ -96,6 +96,7 @@ impl Rng {
     }
 
     fn expression(&mut self, depth: usize) -> String {
+        const INDIVIDUALS: [&str; 4] = [":i0", ":i1", ":i3", ":i4"];
         if depth == 0 || self.chance(25) {
             return self.class();
         }
@@ -109,9 +110,10 @@ impl Rng {
             4 | 5 => format!("ObjectSomeValuesFrom({r} {c})"),
             6 => format!("ObjectAllValuesFrom({r} {c})"),
             7 => format!("ObjectHasSelf({r})"),
-            10 => self
-                .pick(&["ObjectOneOf(:i0)", "ObjectOneOf(:i0 :i1)"])
-                .into(),
+            10 => {
+                let some = &INDIVIDUALS[..=self.below(INDIVIDUALS.len())];
+                format!("ObjectOneOf({})", some.join(" "))
+            }
             8 => format!("ObjectMinCardinality({n} {r} {c})"),
             9 => format!("ObjectMaxCardinality({n} {r} {c})"),
             _ => format!("ObjectExactCardinality({n} {r} {c})"),
@@ -240,7 +242,7 @@ impl Rng {
             roles: (0..4).map(|r| format!("urn:t#r{r}")).collect(),
             labels,
             edges,
-            individuals: ["urn:t#i0", "urn:t#i1", "_:i2"]
+            individuals: ["urn:t#i0", "urn:t#i1", "urn:t#i3", "urn:t#i4", "_:i2"]
                 .map(|i| (i.to_owned(), self.below(n) as u32))
                 .to_vec(),
         }

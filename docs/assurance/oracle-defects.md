@@ -64,7 +64,13 @@ A claim marked *unverified* has no record behind it.
 | H13 | HermiT | a nested chain role also used inversely in another inclusion (#823) | misses one unsatisfiable class | reproduced locally |
 | H14 | HermiT | a chain into one of two equivalent roles, plus a second chain into the other | under-report | reproduced locally |
 | H15 | HermiT | an individual asserted to be one of two others (#902) | false types | reproduced locally |
+| H17 | HermiT | DL-safe rules beside an inconsistent TBox and ABox | wrong `consistent`, not on every run | reproduced locally |
+| H18 | HermiT | `≥2 r {i}` plus a DL-safe rule on other properties | wrong `consistent` | reproduced locally |
 | KM1 | KM v170 | a range axiom beside a recursive chain `r0 ∘ r0 ∘ r3 ⊑ r3` | false subsumption | reproduced locally |
+| KM2 | KM v1.7.0 | converse, symmetric and sub-roles with two chains | false subsumption | reproduced locally |
+| KM3 | KM v1.7.0 | `DisjointUnion` with `owl:Thing`, inverses and a chain | wrong `inconsistent` | reproduced locally |
+
+H16 is not listed: the open branch `feature/saturation-inverse` uses that number.
 
 Not defects, but often mistaken for one: see *Limits that are not defects* at the end.
 
@@ -712,9 +718,58 @@ ClassAssertion(ObjectOneOf(:a :b) :c)
 - The type query can also under-report, without a `ObjectOneOf`. In one fuzz case HermiT
   gives `c : C` and `C ⊑ B`, but not `c : B`. With `c : ¬B` added it says inconsistent.
 
+### H17. DL-safe rules: an inconsistency missed on some runs
+
+- **Example** (`scripts/gen/fixtures/hermit-h17-rules-missed-inconsistency.ofn`, three rules). The
+  axioms that make it inconsistent:
+  ```
+  EquivalentClasses(:A5 :A3)          EquivalentClasses(:A1 :A5)
+  SubClassOf(:A1 :A2)
+  SubClassOf(ObjectIntersectionOf(:A5 :A2) :A3)
+  DisjointClasses(:A2 :A3)
+  SubClassOf(ObjectAllValuesFrom(:r1 ObjectMaxCardinality(2 :r1 :A5)) :A3)
+  ```
+- **Wrong vs right.** The ontology is inconsistent.
+  - `A5 ≡ A1 ⊑ A2`, so `A5 = A5 ⊓ A2 ⊑ A3`. `A2` and `A3` are disjoint, so `A5` is empty. So
+    `A3` is empty.
+  - With `A5` empty, `≤2 r1.A5` holds everywhere, so `∀r1.≤2 r1.A5` does too. Then every element
+    is in `A3`.
+  - A domain is never empty. Contradiction.
+
+  The rules are not needed for this. Rules only add constraints, so they cannot restore a model.
+- **HermiT.** 1.4.5.456 is not stable on this file. On 2026-12-28 one `-c` run wrote a class
+  hierarchy (`A1 ≡ A3 ≡ A5`, `A3 ⊑ A2`, so consistent). The next 87 `-c` runs and 4 `-k` runs said
+  inconsistent. The cause is not established.
+- **Controls.** Without the rules, and with any one or two of them, HermiT said inconsistent (at
+  most two runs each). With an intermittent defect, that does not show which rules are needed.
+- **Peers.** KM v1.7.0 reports it inconsistent. So does rustdl (binaries that skip the rules and
+  one that reads them).
+- **Guard.** Do not take a HermiT `consistent` on an ontology with rules from one run.
+- **Found.** Review of the SWRL branch, 2026-12-28. Status: reproduced locally; not reported from
+  here.
+
+### H18. A DL-safe rule hides an impossible minimum over a nominal
+
+- **Example** (`scripts/gen/fixtures/hermit-h18-rule-min-nominal.ofn`):
+  ```
+  ClassAssertion(ObjectMinCardinality(2 :r2 ObjectOneOf(:i1)) :i0)
+  DLSafeRule(Body(ClassAtom(:A7 Variable(<urn:swrl:var#x>))
+                  ObjectPropertyAtom(:r0 Variable(<urn:swrl:var#x>) Variable(<urn:swrl:var#y>)))
+             Head(ObjectPropertyAtom(:r1 :i1 Variable(<urn:swrl:var#x>))))
+  ```
+- **Wrong vs right.** `{i1}` has one element, so `i0` cannot have two different `r2`-successors in
+  it. The ontology is inconsistent. HermiT 1.4.5.456 says consistent (12 of 12 `-c` runs). The rule
+  cannot change the verdict, since it only adds a constraint.
+- **Controls.** HermiT says inconsistent without the rule, and with the rule replaced by
+  `A7(x) → A7(x)`.
+- **Peers.** KM v1.7.0 and rustdl report it inconsistent. KM v0.23.2 (`44d86fa`) reports it
+  inconsistent with the rule and consistent without it.
+- **Guard.** Check a minimum over `ObjectOneOf` by counting the individuals.
+- **Found.** 2026-12-28. Status: reproduced locally; not reported from here.
+
 ## KM
 
-KM `v170` (commit `b576a3a`, `~/rustdl/peers/km/km-v170-b576a3a/km classify --route auto`).
+KM `v170`, also written v1.7.0 (commit `b576a3a`, `~/rustdl/peers/km/km-v170-b576a3a/km classify --route auto`).
 
 ### KM1. A range axiom beside a recursive chain: false subsumption
 
@@ -735,6 +790,55 @@ KM `v170` (commit `b576a3a`, `~/rustdl/peers/km/km-v170-b576a3a/km classify --ro
 - **Guard.** Do not take KM `v170` as the only judge on recursive chains.
 - **Found.** PR #841 review, generated file `g2985`, shrunk on 2026-12-26. Status: reproduced
   locally; not reported from here.
+
+### KM2. Converse, symmetric and sub-roles: false subsumption
+
+- **Example** (`scripts/gen/fixtures/km-converse-roles-false-subsumption.ofn`):
+  ```
+  SubObjectPropertyOf(ObjectPropertyChain(:r2 ObjectInverseOf(:r3)) ObjectInverseOf(:r3))
+  SubClassOf(:A5 ObjectUnionOf(:A1 ObjectAllValuesFrom(:r3 :A0)))
+  InverseObjectProperties(:r1 :r0)
+  SymmetricObjectProperty(:r3)
+  SubClassOf(ObjectSomeValuesFrom(:r1 :A0) owl:Nothing)
+  SubObjectPropertyOf(:r1 ObjectInverseOf(:r2))
+  SubClassOf(ObjectAllValuesFrom(:r0 :A5) ObjectSomeValuesFrom(:r0 ObjectSomeValuesFrom(ObjectInverseOf(:r2) :A3)))
+  SubObjectPropertyOf(ObjectPropertyChain(:r3 :r0) :r3)
+  ```
+- **Wrong vs right.** KM reports `A5 ⊑ A1`. It is not entailed. Take two elements `x`, `y` with
+  `r0 = r2 = {(x, y), (y, y)}`, `r1` the converse of `r0`, `r3` empty, `A5 = {x}` and every other
+  class empty.
+  - Both chains and the symmetry hold, since `r3` is empty.
+  - `x` satisfies `A5 ⊑ A1 ⊔ ∀r3.A0` through the second disjunct.
+  - `∃r1.A0` is empty, since `A0` is. `r1 ⊑ r2⁻` holds, since `r2 = r0`.
+  - The only `r0`-successor of `x` and of `y` is `y`, which is not in `A5`. So `∀r0.A5` is empty.
+  - `x` is in `A5` and not in `A1`.
+- **Peers.** HermiT, Konclude and rustdl do not report it. KM v0.23.2 rejects the file
+  (`unsupported`).
+- **Guard.** Do not take KM v1.7.0 as the only judge.
+- **Found.** 2026-12-27, while testing the shared model. Status: reproduced locally; not reported
+  from here.
+
+### KM3. `DisjointUnion` with `owl:Thing`: wrong `inconsistent`
+
+- **Example** (`scripts/gen/fixtures/km-disjoint-union-false-inconsistency.ofn`):
+  ```
+  DisjointUnion(:A2 ObjectComplementOf(:A1) owl:Thing)
+  SubClassOf(ObjectComplementOf(:A0) ObjectAllValuesFrom(:r1 ObjectSomeValuesFrom(:r1 ObjectComplementOf(:A1))))
+  SubObjectPropertyOf(ObjectPropertyChain(:r0 :r0 :r1) :r1)
+  InverseObjectProperties(:r0 :r2)
+  SubClassOf(:A1 ObjectSomeValuesFrom(ObjectInverseOf(:r0) :A0))
+  SubClassOf(:A1 ObjectAllValuesFrom(:r1 ObjectComplementOf(:A0)))
+  ```
+- **Wrong vs right.** KM answers `CONSISTENT 0`. The ontology is consistent. Take one element `e`
+  in `A0`, `A1` and `A2`, with `r0 = r2 = {(e, e)}` and `r1` empty.
+  - `¬A1` and `⊤` are disjoint because `¬A1` is empty, and their union is `{e} = A2`.
+  - `¬A0` is empty, so the second axiom holds. The chain holds, since `r1` is empty.
+  - `r0` is its own converse here, so `r2` is its inverse.
+  - `e` has the `r0`-predecessor `e` in `A0`, and no `r1`-successor.
+- **Peers.** HermiT, Konclude, KM v0.23.2 and rustdl say consistent.
+- **Guard.** As KM2.
+- **Found.** 2026-12-27, while testing the shared model. Status: reproduced locally; not reported
+  from here.
 
 ## Limits that are not defects
 

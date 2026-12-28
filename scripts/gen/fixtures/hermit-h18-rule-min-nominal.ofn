@@ -1,0 +1,12 @@
+# Known HermiT defect (H18 in docs/assurance/oracle-defects.md). The ontology is inconsistent.
+# HermiT 1.4.5.456 reports it consistent.
+Prefix(:=<urn:g#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Ontology(<urn:g>
+Declaration(Class(:A7))
+Declaration(ObjectProperty(:r0))
+Declaration(ObjectProperty(:r1))
+Declaration(ObjectProperty(:r2))
+ClassAssertion(ObjectMinCardinality(2 :r2 ObjectOneOf(:i1)) :i0)
+DLSafeRule(Body(ClassAtom(:A7 Variable(<urn:swrl:var#x>)) ObjectPropertyAtom(:r0 Variable(<urn:swrl:var#x>) Variable(<urn:swrl:var#y>))) Head(ObjectPropertyAtom(:r1 :i1 Variable(<urn:swrl:var#x>))))
+)

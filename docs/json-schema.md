@@ -41,7 +41,8 @@ A decision-depth cut in that check is plain `consistency_undetermined`.
 
 ## `saturation_inverse_cuts`
 
-With `RUSTDL_SAT_INVERSE=1`, and only then, the output of every command below has this field:
+With `RUSTDL_SAT_INVERSE=1`, and only then, the output of every command below except
+`verify-el --json` has this field:
 
 ```
 "saturation_inverse_cuts": { "bound": u64, "deadline": u64 }

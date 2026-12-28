@@ -118,7 +118,21 @@ exponentially many. What is derived before a stop stays, and it is always told:
 | memory of a round, by an estimate, 1 kB for each context allowed | 4 GB | `bound` |
 | classes made from chains (full Uberon: 141,440) | 500,000 | `bound` |
 | a role that comes up again inside its own chains (irregular role boxes only) | once | `bound` |
+| rules made by the compilation | 5,000,000 | `bound` |
+| what is written for pairs of members of one axiom (disjoint and not all named, or equivalent to a universal) | 1,000,000 | `bound`; none is written then |
+| object properties, since their hierarchy is a table with a bit for each pair | 30,000 | `bound`; the module does nothing |
 | the time limit of the caller | none | `deadline` |
+
+`consistent` allows a sixteenth of the contexts and of the memory (250,000 and 250 MB), since the
+closure only helps it: its answer comes from the other engines. `RUSTDL_SAT_INVERSE_MAX`, if set,
+holds there too. With a time limit it keeps the full bounds.
+
+No step of the compilation is a product of two sizes of the input any more. A class of its own for each role, "has a
+loop on r", stands between `C ⊑ ∃r.Self` and the triggers on `r`: `C ⊑ L_r`, `L_r ⊑ L_s` for the
+roles `s` above, `L_s ⊓ G ⊑ H`. What is left (rules for each pair of a trigger and a name below an
+inverse role, chains nested in chains) counts against the bound on rules or on classes, and looks
+at the clock. The edges of a class are thinned out through an index over their targets if there are
+more than 64.
 
 `deadline` and `bound` are counted per process (`saturation_inverse_cuts` in every JSON output, a
 note on stderr, a function in Python). For `classify`, a deadline cut also sets `incomplete`.
@@ -127,9 +141,12 @@ The time limit is an `InverseDeadline`, a value of the thread, since most satura
 inside calls that have no limit for them. The contexts of a saturation take at most half of the
 time left, and what the engine then draws from their results half of the rest, so that the tableau
 keeps some. With `--saturation-only` these are nine tenths, and all. After a cut the later saturations of the
-same scope do not try again, since the compiled classes alone make the engine's own run on Uberon
+same scope do not try again. (The end of a shorter time set inside a longer one does not count
+for the longer one.) The reason: the compiled classes alone make the engine's own run on Uberon
 twice as long. A cut here does not count as a cut
-preparation: the closure under all other rules is complete, and the command goes on with it.
+preparation: the closure under all other rules is complete, and the command goes on with it. Only if
+the engine's run after the contexts was stopped, its rows may not be transitive, so `classify`
+then reads the direct supers off without relying on that.
 Not covered: a saturation on another thread, and the time that the engine itself needs with
 `--saturation-only`, which has no limit without the flag either.
 
@@ -187,23 +204,62 @@ context is a context: `x ∈ c` is in one of the `Dᵢ`, and not in one whose co
 - The one-round argument must be made again. `L` stays monotone, but the engine's own unions
   (`beyond_contexts` today) could then be dropped from the list.
 
-*How contexts multiply.* A context with one open union of `n` members gets up to `n` more. With `k`
-open unions, a case context has `k - 1` of them open again, so up to `nᵏ` in the worst case, and a
-member that brings a union of its own adds to that. So: only wanted unions, rule 1 before rule 2, no
-cases for a union with a member that the context has, and at first no cases inside a case. This
-last limit makes it at most `1 + Σ nᵢ` for each context of step 1.
+*Out by what it tells the parent.* `A ⊑ ∃r.B`, `B ⊑ D₁ ⊔ D₂`, `∃r.D₁ ⊑ E`, `Disjoint(A E)`,
+`∃r.D₂ ⊑ F` entails `A ⊑ F`: `(B, {D₁})` is not empty, but no `A` can have it as successor. Neither
+1 nor 2 sees this, and `(B, ∅)` is shared with parents for which `D₁` is possible. So it is a fact
+about the edge, and the parent has to push it:
 
-*Bound and signal.* Case contexts count for `RUSTDL_SAT_INVERSE_MAX`, the memory estimate and the
-deadline, with the same signals. A union that the nesting limit leaves unsplit loses something in
-the same way, so it must count as `bound` too, or have its own count. After a cut, a case context
-that is not finished is taken as not empty, so its member stays open.
+3. Let `x` be a context with an `r`-edge to `d = (B, P)`, and `Dᵢ` a member of an open union of `d`.
+   If `x` together with all that the case `(B, P ∪ {Dᵢ})` gives back over `r` is empty, `x` pushes
+   `Nᵢ` onto that edge, a new class with `Nᵢ ⊓ Dᵢ ⊑ ⊥`. The edge then leads to `(B, P ∪ {Nᵢ})`, where
+   rule 1 excludes `Dᵢ`, `D₂` is left, and `F` comes back.
+
+It is sound: an `r`-successor in `Dᵢ` would put `x` into an empty class, so the successors
+of `x` that the edge stands for are not in `Dᵢ`, which is what `Nᵢ` says. `Nᵢ` belongs to `Dᵢ`, not to
+`B`, so that parents share these contexts as well. "Empty" is first tested by the
+clashes of what comes back with the members of `x`, without a context for it; the full test is
+the case `x ∪ {what comes back}`. `find_wanted` must know that a head is wanted at a base
+if it clashes there with something, for the sake of an open union of a child. This shape needs no
+inverse role at all, so the module must also run for ontologies that have unions and no inverse role.
+
+*How contexts multiply.* A context with one open union of `n` members gets up to `n` cases. A case
+has more than its context, so it pushes more, and its successors are new contexts too, with successors
+and open unions of their own. So there is no bound like `1 + Σ nᵢ` for each context, not even
+without cases inside cases: one case can lead to a copy of all that is reachable from it. The
+only true bound is the one on all contexts of a round. To keep the numbers low: only wanted
+unions, rule 1 before 3 before 2, no cases for a union with a member that the context has, and
+a limit on the depth of cases, at first 1.
+
+*A case that is an ordinary context as well.* `(B, P ∪ {Dᵢ})` can also be what some parent pushes. Both
+stand for the same class, but the limit on the depth does not treat them alike, and whichever
+came first would decide. So the depth is part of the key, `(B, P, k)`: classes have `k = 0`, a successor
+has the `k` of its parent, a case that of its context plus 1, and with `k` at the limit no
+union is split. Neither wins; they are two contexts, and what each derives depends on its key alone,
+not on the order. A context at the limit must not take over what its twin with a smaller `k` has
+found, since that would bring the order back. The price is that such twins are worked out twice,
+and the experiment should count them. (After a cut by a bound or the time, what is found does depend
+on the order, as it does today.)
+
+*Bound and signal.* All contexts of any `k` count for `RUSTDL_SAT_INVERSE_MAX`, the memory
+estimate and the deadline, with the same signals. A union that the limit on the depth leaves unsplit
+loses something in the same way, so it must count as `bound` too, or have its own count. After a cut,
+a case that is not finished is taken as not empty, so its member stays open.
 
 *Expected cost on Uberon.* Not measured. 118 lines of the file have a union, and 89 axioms an `∃`
 over `RO_0002207`, its sub-role `RO_0002495` or its inverse; their subclasses inherit it. Per case context the cost is known: step 1 needs about 0.4 ms and 3 kB for each of its
 730,434 contexts. If a tenth of them had one open, wanted union of two members, that is 146,000 more
 contexts, a fifth more time and memory for the round. If `find_wanted` lets most unions through, it
-is a multiple and the bound cuts it. So the first step is an experiment that only counts the
-contexts with an open, wanted union, before any rule is written.
+is a multiple and the bound cuts it. This also leaves out the successors of the cases.
+
+*The experiment.* The first step only counts, before any rule is written, on full Uberon:
+
+- the contexts with an open, wanted union, and the members of those unions that are not out by
+  rule 1;
+- of these, the cases that are new keys, the contexts that are reached from cases only, and the twins
+  `(B, P, 0)` and `(B, P, 1)`, by making the contexts without using what they find;
+- for rule 3, the edges `x → d` where `d` has an open union and a trigger `∃σ.G ⊑ H`, with `r ⊑ σ` and
+  `Dᵢ ⊑ G`, has a head `H` that clashes with a member of `x`; how many `(x, Dᵢ)` this excludes, how many
+  unions have one member left then, and how many contexts `(B, P ∪ {Nᵢ})` that makes.
 
 The 143 empty classes still missing have not been traced to unions one by one.
 

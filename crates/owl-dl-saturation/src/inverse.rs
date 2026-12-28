@@ -120,9 +120,11 @@ pub(crate) fn rewrite(internal: &InternalOntology) -> Option<InternalOntology> {
     }
     let mut more = Vec::new();
     let bot = out.concepts.bot();
+    // `compile` tells of it.
+    let pairs = !too_many_pairs(&axioms, &out.concepts);
     for ax in &axioms {
         match ax {
-            Axiom::DisjointClasses(members) => {
+            Axiom::DisjointClasses(members) if pairs => {
                 let atomic = |c: ConceptId| matches!(out.concepts.get(c), ConceptExpr::Atomic(_));
                 let mut pairs = Vec::new();
                 for (i, &a) in members.iter().enumerate() {
@@ -142,9 +144,15 @@ pub(crate) fn rewrite(internal: &InternalOntology) -> Option<InternalOntology> {
             Axiom::SubClassOf { sub, sup } => {
                 names.universals(*sub, *sup, &mut out.concepts, &mut more);
             }
-            Axiom::EquivalentClasses(members) => {
-                for &a in members {
-                    for &b in members.iter().filter(|&&b| b != a) {
+            Axiom::EquivalentClasses(members) if pairs => {
+                let universal = |c: ConceptId| {
+                    let mut ops = self_or_conjuncts(c, &out.concepts).into_iter();
+                    ops.any(|op| matches!(out.concepts.get(op), ConceptExpr::All(..)))
+                };
+                let sups: Vec<ConceptId> =
+                    members.iter().copied().filter(|&c| universal(c)).collect();
+                for &b in &sups {
+                    for &a in members.iter().filter(|&&a| a != b) {
                         names.universals(a, b, &mut out.concepts, &mut more);
                     }
                 }
@@ -311,6 +319,43 @@ const MAX_STATES: usize = 500_000;
 /// How often a role may come up again while its own chains are compiled. In a regular role box
 /// it never does; in others this could go on without end.
 const MAX_REPEATS: usize = 1;
+/// Rules the compilation may add.
+const MAX_RULES: usize = 5_000_000;
+/// More roles than this are not looked at: their hierarchy is a table with a bit for each pair.
+const MAX_ROLES: usize = 30_000;
+/// Size of the axioms that [`rewrite`] may write for pairs of members of one axiom.
+const MAX_PAIRS: usize = 1_000_000;
+
+/// How much [`rewrite`] writes for pairs of members: of `DisjointClasses` that are not both
+/// atomic, and of `EquivalentClasses` with a universal. Beyond [`MAX_PAIRS`] it leaves them out.
+fn too_many_pairs(axioms: &[Axiom], pool: &ConceptPool) -> bool {
+    let atomic = |c: &&ConceptId| matches!(pool.get(**c), ConceptExpr::Atomic(_));
+    let mut all = 0usize;
+    for ax in axioms {
+        all = all.saturating_add(match ax {
+            Axiom::DisjointClasses(members) => {
+                let size = |&c: &ConceptId| self_or_conjuncts(c, pool).len();
+                let named = members.iter().filter(atomic).count();
+                if named == members.len() {
+                    continue;
+                }
+                let sizes: usize = members.iter().map(size).sum();
+                sizes.saturating_mul(members.len() - 1) - named * named.saturating_sub(1)
+            }
+            Axiom::EquivalentClasses(members) => {
+                let universals = |&c: &ConceptId| {
+                    let ops = self_or_conjuncts(c, pool).into_iter();
+                    ops.filter(|&op| matches!(pool.get(op), ConceptExpr::All(..)))
+                        .count()
+                };
+                let all: usize = members.iter().map(universals).sum();
+                all.saturating_mul(members.len())
+            }
+            _ => 0,
+        });
+    }
+    all > MAX_PAIRS
+}
 
 struct Compiler<'a> {
     rules: &'a mut ElRules,
@@ -319,9 +364,16 @@ struct Compiler<'a> {
     /// The least signed role equivalent to each one.
     canon: Vec<Signed>,
     /// Chains `(σ₁…σₙ, τ)` over canonical roles, by `τ`.
-    chains: HashMap<Signed, Vec<Vec<Signed>>>,
+    chains: HashMap<Signed, Rc<[Vec<Signed>]>>,
     /// Roles with chains, ascending.
     tops: Vec<Signed>,
+    /// The roles with one of `tops` below them, and which, when asked for.
+    above_tops: FixedBitSet,
+    tops_below: HashMap<Signed, Rc<[Signed]>>,
+    /// By inverse role, the greatest names below it.
+    names_below: HashMap<Signed, Rc<[Signed]>>,
+    /// What is in `rules.role_domains`.
+    domains: HashSet<(RoleId, ClassId)>,
     triggers: Vec<Trigger>,
     added: Vec<(u32, Signed, u32)>,
     /// `E ⊑ E'` where a path for `E` is one for `E'`.
@@ -331,10 +383,18 @@ struct Compiler<'a> {
     /// The roles that `exists` is at work on.
     within: Vec<Signed>,
     clock: Clock,
+    made: usize,
     cut: bool,
 }
 
 impl Compiler<'_> {
+    /// Whether one more rule may be added.
+    fn room(&mut self) -> bool {
+        self.made += 1;
+        self.cut |= self.made > MAX_RULES;
+        !self.clock.tick() && self.made <= MAX_RULES
+    }
+
     fn is_sub(&self, r: Signed, s: Signed) -> bool {
         self.supers[r as usize].contains(s as usize)
     }
@@ -346,7 +406,7 @@ impl Compiler<'_> {
     }
 
     fn sub(&mut self, sub: u32, sup: u32) {
-        if sub != sup {
+        if sub != sup && self.room() {
             self.rules.atomic_subsumptions.push(AtomicSubsumption {
                 sub: ClassId::new(sub),
                 sup: ClassId::new(sup),
@@ -356,6 +416,9 @@ impl Compiler<'_> {
 
     /// Add `∃σ.G ⊑ H`.
     fn trigger(&mut self, role: Signed, guard: Option<u32>, head: u32) {
+        if !self.room() {
+            return;
+        }
         self.triggers.push(Trigger { role, guard, head });
         if let Some(g) = guard {
             self.added.push((g, role, head));
@@ -365,25 +428,12 @@ impl Compiler<'_> {
     }
 
     fn engine_trigger(&mut self, role: Signed, guard: Option<u32>, head: u32) {
-        let named: Vec<Signed> = if role & 1 == 0 {
-            vec![role]
-        } else {
-            let below: Vec<Signed> = (0..u32::try_from(self.supers.len()).expect("fits"))
-                .step_by(2)
-                .filter(|&s| self.is_sub(s, role))
-                .collect();
-            // The engine goes up the named hierarchy itself: the greatest ones are enough.
-            below
-                .iter()
-                .copied()
-                .filter(|&s| {
-                    !below
-                        .iter()
-                        .any(|&t| t != s && self.is_sub(s, t) && (!self.is_sub(t, s) || t < s))
-                })
-                .collect()
-        };
-        for s in named {
+        let one = [role];
+        let names = (role & 1 == 1).then(|| self.names_below(role));
+        for &s in names.as_deref().unwrap_or(&one) {
+            if !self.room() {
+                return;
+            }
             let (role, head) = (RoleId::new(s / 2), ClassId::new(head));
             if let Some(g) = guard {
                 self.rules.existential_triggers.push(ExistentialTrigger {
@@ -391,18 +441,36 @@ impl Compiler<'_> {
                     body: ClassId::new(g),
                     head,
                 });
-                continue;
-            }
-            let heads = self.rules.role_domains.entry(role).or_default();
-            if !heads.contains(&head) {
-                heads.push(head);
+            } else if self.domains.insert((role, head)) {
+                self.rules.role_domains.entry(role).or_default().push(head);
             }
         }
     }
 
+    /// The engine goes up the named hierarchy itself: the greatest ones are enough.
+    fn names_below(&mut self, role: Signed) -> Rc<[Signed]> {
+        if let Some(names) = self.names_below.get(&role) {
+            return names.clone();
+        }
+        let below = |s: Signed| s & 1 == 0 && self.is_sub(s, role);
+        let mut names = Vec::new();
+        for s in (0..size(self.supers.len())).filter(|&s| below(s)) {
+            if self.clock.tick() {
+                break;
+            }
+            let mut above = self.supers[s as usize].ones().map(size);
+            if !above.any(|t| t != s && below(t) && (!self.is_sub(t, s) || t < s)) {
+                names.push(s);
+            }
+        }
+        let names: Rc<[Signed]> = names.into();
+        self.names_below.insert(role, names.clone());
+        names
+    }
+
     /// Whether some chain ends in a role below `σ`.
     fn has_chains(&self, s: Signed) -> bool {
-        self.tops.iter().any(|&t| self.is_sub(t, s))
+        self.above_tops.contains(s as usize)
     }
 
     /// The class `E = ∃σ.C`, with triggers that put into it every element with a path to `C`
@@ -441,16 +509,24 @@ impl Compiler<'_> {
         } else {
             self.trigger(s, body, e);
         }
-        for t in self.tops.clone() {
-            if t != s
-                && self.is_sub(t, s)
-                && let Some(below) = self.exists(t, body)
-            {
+        let tops = if let Some(tops) = self.tops_below.get(&s) {
+            tops.clone()
+        } else {
+            let below = |t: &Signed| *t != s && self.is_sub(*t, s);
+            let tops: Rc<[Signed]> = self.tops.iter().copied().filter(below).collect();
+            self.tops_below.insert(s, tops.clone());
+            tops
+        };
+        for &t in tops.iter() {
+            if self.clock.tick() {
+                break;
+            }
+            if let Some(below) = self.exists(t, body) {
                 self.sub(below, e);
                 self.by_path.push((below, e));
             }
         }
-        let chains = self.chains.get(&s).cloned().unwrap_or_default();
+        let chains = self.chains.get(&s).cloned().unwrap_or_else(|| Rc::new([]));
         let transitive = |c: &[Signed]| c.len() == 2 && c[0] == s && c[1] == s;
         // `L = ∀σ⁻.E`: where a σ-edge can be followed by what the chains `σ∘… ⊑ σ` allow.
         // Without such chains `C` and, if transitive, `E` do; then a chain that does not end
@@ -471,13 +547,19 @@ impl Compiler<'_> {
             self.sub(b, l);
             self.trigger(s, Some(l), e);
             for c in left {
+                if self.clock.tick() {
+                    break;
+                }
                 if let Some(x) = self.path(&c[1..], Some(l)) {
                     self.sub(x, l);
                 }
             }
             from = Some(l);
         }
-        for c in &chains {
+        for c in chains.iter() {
+            if self.clock.tick() {
+                break;
+            }
             if transitive(c) {
                 match (from, body) {
                     (Some(l), Some(b)) if l != b => self.sub(e, l),
@@ -535,6 +617,17 @@ pub(crate) fn compile(
             ..Inverse::default()
         });
     }
+    let stopped = |cut: bool, late: bool| {
+        Some(Inverse {
+            cut,
+            late,
+            ..Inverse::default()
+        })
+    };
+    if internal.vocabulary.num_roles() > MAX_ROLES {
+        return stopped(true, false);
+    }
+    let clock = Clock::until(InverseDeadline::limit());
     let hierarchy = build_signed_role_hierarchy(internal);
     let n = 2 * internal.vocabulary.num_roles();
     let ids = || 0..u32::try_from(n).expect("role count fits in u32");
@@ -543,17 +636,22 @@ pub(crate) fn compile(
         for r in hierarchy.signed_sub_roles(role(s)) {
             supers[signed(r) as usize].insert(s as usize);
         }
+        if clock.tick() {
+            return stopped(false, true);
+        }
     }
-    let canon: Vec<Signed> = ids()
-        .map(|s| {
-            ids()
-                .find(|&t| {
-                    supers[s as usize].contains(t as usize)
-                        && supers[t as usize].contains(s as usize)
-                })
-                .unwrap_or(s)
-        })
-        .collect();
+    let least = |s: Signed| {
+        let mut above = supers[s as usize].ones();
+        let t = above.find(|&t| supers[t].contains(s as usize));
+        t.map_or(s, size)
+    };
+    let mut canon: Vec<Signed> = Vec::with_capacity(n);
+    for s in ids() {
+        if clock.tick() {
+            return stopped(false, true);
+        }
+        canon.push(least(s));
+    }
 
     let mut chains: BTreeSet<(Signed, Vec<Signed>)> = BTreeSet::new();
     let mut add_chain = |parts: Vec<Signed>, sup: Signed| {
@@ -582,6 +680,15 @@ pub(crate) fn compile(
     }
     let mut tops: Vec<Signed> = by_top.keys().copied().collect();
     tops.sort_unstable();
+    let mut above_tops = FixedBitSet::with_capacity(n);
+    for &t in &tops {
+        above_tops.union_with(&supers[t as usize]);
+    }
+    // `r` reflexive, `r ⊑ σ`: every element is its own σ-successor.
+    let mut own = FixedBitSet::with_capacity(n);
+    for &r in &reflexive {
+        own.union_with(&supers[r as usize]);
+    }
 
     // The rules as written. `true`: the engine has the trigger already.
     let mut told: Vec<(Trigger, bool)> = Vec::new();
@@ -644,20 +751,28 @@ pub(crate) fn compile(
         .map(|(&(r, c), m)| ((named(r), c.index()), m.index()))
         .collect();
     let first = tseitin.next_id;
+    let domains = rules.role_domains.iter();
+    let domains = domains.flat_map(|(&r, heads)| heads.iter().map(move |&h| (r, h)));
+    let domains = domains.collect();
     let mut compiler = Compiler {
         rules,
         tseitin,
         supers,
         canon,
-        chains: by_top,
+        chains: by_top.into_iter().map(|(t, c)| (t, c.into())).collect(),
         tops,
+        above_tops,
+        tops_below: HashMap::new(),
+        names_below: HashMap::new(),
+        domains,
         triggers: Vec::new(),
         added: Vec::new(),
         by_path: Vec::new(),
         states: HashMap::new(),
         within: Vec::new(),
-        clock: Clock::until(InverseDeadline::limit()),
-        cut: false,
+        clock,
+        made: 0,
+        cut: too_many_pairs(&internal.axioms, &internal.concepts),
     };
     let mut asserted: HashSet<u32> = HashSet::new();
     let stands: HashMap<u32, (Signed, u32)> = marker_of.iter().map(|(&k, &m)| (m, k)).collect();
@@ -681,57 +796,15 @@ pub(crate) fn compile(
     compiler.triggers.dedup();
     compiler.added.sort_unstable();
     compiler.added.dedup();
-    // `r` reflexive, `r ⊑ σ`: every element is its own σ-successor.
     for i in 0..compiler.triggers.len() {
         let t = compiler.triggers[i];
         if let Some(g) = t.guard
-            && reflexive.iter().any(|&r| compiler.is_sub(r, t.role))
+            && own.contains(t.role as usize)
         {
             compiler.sub(g, t.head);
         }
     }
-    // `C ⊑ ∃r.Self`, `r ⊑ σ`: a member of `C` is its own σ-successor.
-    let mut selves: Vec<(ClassId, RoleId)> = Vec::new();
-    let mut told_self = |sub: ConceptId, sup: ConceptId| {
-        if let ConceptExpr::Atomic(c) = internal.concepts.get(sub) {
-            let roles = self_restriction_roles_on_right(sup, &internal.concepts);
-            selves.extend(roles.into_iter().map(|r| (*c, r)));
-        }
-    };
-    for ax in &internal.axioms {
-        match ax {
-            Axiom::SubClassOf { sub, sup } => told_self(*sub, *sup),
-            Axiom::EquivalentClasses(members) => {
-                for &a in members {
-                    for &b in members.iter().filter(|&&b| b != a) {
-                        told_self(a, b);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    selves.sort_unstable_by_key(|(c, r)| (c.index(), r.index()));
-    selves.dedup();
-    for (class, self_role) in selves {
-        let on = named(self_role);
-        for i in 0..compiler.triggers.len() {
-            let t = compiler.triggers[i];
-            if !compiler.is_sub(on, t.role) && !compiler.is_sub(flip(on), t.role) {
-                continue;
-            }
-            match t.guard {
-                Some(g) => compiler
-                    .rules
-                    .conjunctive_triggers
-                    .push(ConjunctiveTrigger {
-                        bodies: vec![class, ClassId::new(g)],
-                        head: ClassId::new(t.head),
-                    }),
-                None => compiler.sub(class.index(), t.head),
-            }
-        }
-    }
+    self_loops(&mut compiler, internal);
     let made = compiler.tseitin.next_id;
     let states = compiler.states.iter();
     let stands_for: HashMap<u32, (Signed, u32)> = states
@@ -743,18 +816,22 @@ pub(crate) fn compile(
     for &(e, up) in &compiler.by_path {
         ups.entry(e).or_default().push(up);
     }
+    // Without the rest of a list some edge is kept that is not needed.
+    let mut room = MAX_RULES;
     let exists_of = stands_for.keys().map(|&e| {
-        let mut seen = vec![e];
+        let mut path = vec![e];
+        let mut seen: HashSet<u32> = HashSet::from([e]);
         let mut at = 0;
-        while let Some(x) = seen.get(at) {
-            for &up in ups.get(x).into_iter().flatten() {
-                if !seen.contains(&up) {
-                    seen.push(up);
-                }
-            }
+        while let Some(x) = path.get(at)
+            && room > 0
+            && !compiler.clock.tick()
+        {
+            let ups = ups.get(x).into_iter().flatten();
+            path.extend(ups.filter(|&&up| seen.insert(up)));
             at += 1;
+            room -= 1;
         }
-        let all = seen.iter().filter_map(|x| stands_for.get(x).copied());
+        let all = path.iter().filter_map(|x| stands_for.get(x).copied());
         (e, all.collect())
     });
     let exists_of = exists_of.collect();
@@ -770,6 +847,78 @@ pub(crate) fn compile(
         cut: compiler.cut,
         late: compiler.clock.late.get(),
     })
+}
+
+/// `C ⊑ ∃r.Self`, `r ⊑ σ`: a member of `C` is its own σ-successor. One class for each role
+/// holds what has a loop, which is one of the inverse too: `C ⊑ Lᵣ ⊑ L_σ` and `L_σ ⊓ G ⊑ H`.
+fn self_loops(compiler: &mut Compiler<'_>, internal: &InternalOntology) {
+    let pool = &internal.concepts;
+    let mut told: Vec<(ClassId, RoleId)> = Vec::new();
+    let mut add = |subs: &[ConceptId], sups: &[ConceptId], room: &mut Compiler<'_>| {
+        let mut roles: Vec<RoleId> = Vec::new();
+        for &sup in sups {
+            roles.extend(self_restriction_roles_on_right(sup, pool));
+        }
+        roles.sort_unstable_by_key(|r| r.index());
+        roles.dedup();
+        for &sub in subs.iter().filter(|_| !roles.is_empty()) {
+            if let ConceptExpr::Atomic(c) = pool.get(sub) {
+                for &r in &roles {
+                    if room.room() {
+                        told.push((*c, r));
+                    }
+                }
+            }
+        }
+    };
+    for ax in &internal.axioms {
+        match ax {
+            Axiom::SubClassOf { sub, sup } => add(&[*sub], &[*sup], compiler),
+            Axiom::EquivalentClasses(members) => add(members, members, compiler),
+            _ => {}
+        }
+    }
+    if told.is_empty() {
+        return;
+    }
+    told.sort_unstable_by_key(|(c, r)| (r.index(), c.index()));
+    told.dedup();
+    let read: HashSet<u32> = compiler.triggers.iter().map(|t| t.role / 2).collect();
+    let mut loops: HashMap<u32, u32> = HashMap::new();
+    for of_role in told.chunk_by(|a, b| a.1 == b.1) {
+        let r = of_role[0].1.index();
+        let on_r = *loops.entry(r).or_insert_with(|| compiler.fresh());
+        for (class, _) in of_role {
+            compiler.sub(class.index(), on_r);
+        }
+        let mut above: Vec<u32> = [2 * r, 2 * r + 1]
+            .iter()
+            .flat_map(|&s| compiler.supers[s as usize].ones())
+            .map(|s| size(s / 2))
+            .collect();
+        above.sort_unstable();
+        above.dedup();
+        for s in above.into_iter().filter(|s| read.contains(s)) {
+            let on_s = *loops.entry(s).or_insert_with(|| compiler.fresh());
+            compiler.sub(on_r, on_s);
+        }
+    }
+    for i in 0..compiler.triggers.len() {
+        let t = compiler.triggers[i];
+        let Some(&on) = loops.get(&(t.role / 2)) else {
+            continue;
+        };
+        match t.guard {
+            Some(g) if compiler.room() => {
+                let bodies = vec![ClassId::new(on), ClassId::new(g)];
+                let head = ClassId::new(t.head);
+                let rules = &mut compiler.rules.conjunctive_triggers;
+                rules.push(ConjunctiveTrigger { bodies, head });
+            }
+            Some(_) => return,
+            None => compiler.sub(on, t.head),
+        }
+    }
 }
 
 /// An edge `⊑ ∃role.target` that a class has because it is below `source`.
@@ -824,6 +973,30 @@ fn union(a: &[u32], b: &[u32]) -> Vec<u32> {
     all
 }
 
+/// The `(role, child)` of a context.
+#[derive(Default)]
+struct Children {
+    few: Vec<(Signed, u32)>,
+    many: HashSet<(Signed, u32)>,
+}
+
+impl Children {
+    /// Whether it is new.
+    fn insert(&mut self, child: (Signed, u32)) -> bool {
+        if !self.many.is_empty() {
+            return self.many.insert(child);
+        }
+        if self.few.contains(&child) {
+            return false;
+        }
+        self.few.push(child);
+        if self.few.len() > 64 {
+            self.many = std::mem::take(&mut self.few).into_iter().collect();
+        }
+        true
+    }
+}
+
 /// The contexts with a `role`-edge to a context.
 struct Parents {
     role: Signed,
@@ -840,6 +1013,8 @@ fn size(n: usize) -> u32 {
 
 /// How far `Round::edges` follows edges.
 const MAX_WAITING: usize = 200;
+/// Up to so many edges of a class are compared pair by pair.
+const FEW_EDGES: usize = 64;
 
 /// What a context says about its `role`-successors beyond what its class says.
 #[derive(Default)]
@@ -878,8 +1053,7 @@ struct Context {
     edges: Vec<Edge>,
     sources: Vec<u32>,
     parents: Vec<Parents>,
-    /// `(role, child)`.
-    children: Vec<(Signed, u32)>,
+    children: Children,
     /// For a class, the contexts `(base, P)`. They have all it has.
     heirs: Vec<u32>,
     empty: bool,
@@ -1240,31 +1414,22 @@ impl<'a> Round<'a> {
         let inverse = self.inverse;
         let markers = &inverse.markers;
         all.sort_by_key(|e| (e.source != x, markers.contains(&e.source)));
-        let mut kept: Vec<Edge> = Vec::new();
-        for e in all {
-            // Another edge reaches a subclass over a sub-role.
-            if kept
-                .iter()
-                .any(|f| self.is_sub(f.role, e.role) && self.below(f.target, e.target))
-            {
-                continue;
-            }
-            kept.retain(|f| !(self.is_sub(e.role, f.role) && self.below(e.target, f.target)));
-            kept.push(e);
-        }
+        let mut kept = self.greatest(all);
         // `x r t r u` puts `x` under the marker of `u`, whose own edge it does not need if `t`
         // has that one or another instead. This is known once `t` is done: if `t` waits for
         // `x`, each could rely on the other.
         let own = |e: &Edge| e.source == x || !markers.contains(&e.source);
         if !kept.iter().all(own) {
             let mut marked: HashSet<u32> = HashSet::new();
-            for i in 0..kept.len() {
-                let e = kept[i];
+            let by_marker: HashSet<u32> =
+                kept.iter().filter(|e| !own(e)).map(|e| e.source).collect();
+            for &e in &kept {
+                if self.clock.tick() {
+                    break;
+                }
                 let of_e = self.markers_of(e.role, e.target);
                 if (own(&e) || !marked.contains(&e.source))
-                    && of_e
-                        .iter()
-                        .any(|m| kept.iter().any(|f| !own(f) && f.source == *m))
+                    && of_e.iter().any(|m| by_marker.contains(m))
                     && self.has_edges_worked_out(e.target)
                 {
                     marked.extend(of_e.iter().filter(|&&m| m != e.source));
@@ -1278,6 +1443,51 @@ impl<'a> Round<'a> {
         self.edges_of.insert(x, kept.clone());
         self.edges_todo.pop();
         kept
+    }
+
+    /// `all` without the edges for which another one reaches a subclass over a sub-role. Of
+    /// edges that say the same, the first stays.
+    fn greatest(&self, mut all: Vec<Edge>) -> Vec<Edge> {
+        let covers =
+            |f: &Edge, e: &Edge| self.is_sub(f.role, e.role) && self.below(f.target, e.target);
+        if all.len() <= FEW_EDGES {
+            let mut kept: Vec<Edge> = Vec::new();
+            for e in all {
+                if kept.iter().any(|f| covers(f, &e)) {
+                    continue;
+                }
+                kept.retain(|f| !covers(&e, f));
+                kept.push(e);
+            }
+            return kept;
+        }
+        let mut seen: HashSet<(Signed, u32)> = HashSet::new();
+        all.retain(|e| seen.insert((e.role, e.target)));
+        let mut by_target: HashMap<u32, Vec<usize>> = HashMap::new();
+        for (i, e) in all.iter().enumerate() {
+            by_target.entry(e.target).or_default().push(i);
+        }
+        let mut covered = FixedBitSet::with_capacity(all.len());
+        for (i, f) in all.iter().enumerate() {
+            for t in self.row(f.target) {
+                for &j in by_target.get(&t).into_iter().flatten() {
+                    // What is late is left out as a whole.
+                    if self.clock.tick() {
+                        return Vec::new();
+                    }
+                    let e = &all[j];
+                    if i != j && covers(f, e) && (i < j || !covers(e, f)) {
+                        covered.insert(j);
+                    }
+                }
+            }
+        }
+        let mut i = 0;
+        all.retain(|_| {
+            i += 1;
+            !covered.contains(i - 1)
+        });
+        all
     }
 
     fn has_edges_worked_out(&mut self, x: u32) -> bool {
@@ -1641,6 +1851,9 @@ impl<'a> Round<'a> {
             own.extend(of_base.iter());
         }
         for e in &own {
+            if self.clock.tick() {
+                return;
+            }
             for &h in self.returned(e.target, e.role).iter() {
                 self.add(c, h, true);
             }
@@ -1683,6 +1896,9 @@ impl<'a> Round<'a> {
             let more = union(self.lists.get(ours), self.lists.get(theirs));
             let more = union(&more, &self.heads(base, role));
             for e in same {
+                if self.clock.tick() {
+                    return;
+                }
                 let pushed = self.useful_at(e.target, &more);
                 if pushed.is_empty() {
                     continue;
@@ -1756,10 +1972,9 @@ impl<'a> Round<'a> {
     }
 
     fn link(&mut self, c: u32, r: Signed, child: u32) {
-        if self.contexts[c as usize].children.contains(&(r, child)) {
+        if !self.contexts[c as usize].children.insert((r, child)) {
             return;
         }
-        self.contexts[c as usize].children.push((r, child));
         self.found.bytes += 32;
         if self.contexts[child as usize].empty {
             self.set_empty(c);
@@ -1809,6 +2024,9 @@ impl<'a> Round<'a> {
 
     fn run(&mut self) -> bool {
         for x in 0..u32::try_from(self.engine.num_total_classes).expect("fits") {
+            if self.clock.tick() {
+                return false;
+            }
             if !self.is_empty(x)
                 && !self.edges(x).is_empty()
                 && let Some(c) = self.new_context(x, true)
@@ -1843,9 +2061,9 @@ pub(crate) fn round(
     deadline: Option<Instant>,
 ) -> Found {
     let clock = Clock::until(deadline);
-    if clock.late() || inverse.late {
+    if clock.late() || inverse.late || inverse.supers.is_empty() {
         return Found {
-            late: true,
+            late: clock.late() || inverse.late,
             cut: inverse.cut,
             ..Found::default()
         };
@@ -1866,8 +2084,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        Subsumers, build_role_super, collect_el_rules_with, freeze_role_super,
-        tests::parse_internal,
+        INVERSE_DEADLINE, INVERSE_SPENT, Subsumers, build_role_super, collect_el_rules_with,
+        freeze_role_super, tests::parse_internal,
     };
     use owl_dl_core::vocab::Vocabulary;
 
@@ -2769,7 +2987,20 @@ mod tests {
         e.run();
         e.run_inverse();
         assert!(e.subsumers.inverse_late());
+        // The same deadline, set again by an inner call, is still over.
+        let same = InverseDeadline::enter(INVERSE_DEADLINE.get().map(|(d, _)| d));
+        drop(same);
+        assert!(!prepared());
+        // That a short time inside a longer one is over says nothing about the longer one.
         drop(over);
+        assert!(prepared());
+        let mut e = engine(&input);
+        e.run();
+        e.run_inverse();
+        assert!(!e.subsumers.inverse_late());
+        // Not so if the longer one was spent before.
+        INVERSE_SPENT.set(true);
+        drop(InverseDeadline::enter(Some(Instant::now())));
         assert!(!prepared());
         drop(outer);
         assert!(prepared());
@@ -2809,6 +3040,141 @@ mod tests {
         e.run_inverse();
         let c = Closure(input.vocabulary, e.subsumers);
         assert!(c.has("B", "F") && !c.has("A", "F"));
+    }
+
+    /// `C ⊑ ∃r.Self` and `∃σ.G ⊑ H` with `r ⊑ σ` or `r ⊑ σ⁻`.
+    #[test]
+    fn a_self_loop_is_an_edge_of_the_roles_above_it() {
+        let c = Closure::of(&format!(
+            "{INV}SubObjectPropertyOf(:q :r)\n\
+             SubClassOf(:A ObjectHasSelf(:q)) SubClassOf(:B ObjectHasSelf(:r))\n\
+             EquivalentClasses(:C ObjectHasSelf(:t)) SubClassOf(:A :T) SubClassOf(:B :T)\n\
+             SubClassOf(:C :T) SubClassOf(ObjectSomeValuesFrom(:s :T) :D)\n\
+             SubClassOf(ObjectSomeValuesFrom(:q :T) :E)\n\
+             SubClassOf(ObjectSomeValuesFrom(:r owl:Thing) :F)"
+        ));
+        assert!(!c.has("B", "E"), "a loop on r is none on q");
+        assert!(!c.has("C", "D") && !c.has("C", "E") && !c.has("C", "F"));
+        assert!(!c.has("T", "D") && !c.has("T", "F"));
+        for (sub, sup) in [("A", "D"), ("A", "E"), ("A", "F"), ("B", "D"), ("B", "F")] {
+            assert!(c.has(sub, sup), "{sub} {sup}");
+        }
+        // A context that is given such a class.
+        let c = Closure::of(&format!(
+            "{INV}{ROUND_TRIP}SubClassOf(:E ObjectHasSelf(:q))\n\
+             SubClassOf(ObjectSomeValuesFrom(:q :T) :K) SubClassOf(ObjectSomeValuesFrom(:r :K) :V)"
+        ));
+        assert!(c.has("A", "V") && !c.has("T", "K"));
+    }
+
+    /// Many of each: the rules made must not be their product.
+    #[test]
+    fn self_loops_take_a_rule_for_each_class_and_each_trigger() {
+        let rules = |n: usize| {
+            let mut body = String::from(INV);
+            for i in 0..n {
+                writeln!(body, "SubClassOf(:X{i} ObjectHasSelf(:r))").expect("a string");
+                writeln!(body, "SubClassOf(ObjectSomeValuesFrom(:r :Y{i}) :Z{i})").expect("fits");
+            }
+            let e = engine(&ontology(&body));
+            let inverse = e.rules.inverse.as_ref().expect("has one");
+            assert!(!inverse.cut && !inverse.late);
+            e.rules.conjunctive_triggers.len() + e.rules.atomic_subsumptions.len()
+        };
+        let (one, two) = (rules(50), rules(100));
+        assert!(two <= 2 * one + 10, "{one} {two}");
+    }
+
+    /// What is written for pairs of members has a bound, and it tells.
+    #[test]
+    fn pairs_of_members_are_bounded() {
+        let ontology = |n: usize| {
+            let members: String = (0..n)
+                .map(|i| format!("ObjectIntersectionOf(:X{i} :Y{i}) "))
+                .collect();
+            ontology(&format!("{INV}{ROUND_TRIP}DisjointClasses({members})"))
+        };
+        for (n, cut) in [(20, false), (1_000, true)] {
+            let source = ontology(n);
+            assert_eq!(too_many_pairs(&source.axioms, &source.concepts), cut);
+            let inverse = engine(&source).rules.inverse.expect("has one");
+            assert_eq!(inverse.cut, cut);
+        }
+    }
+
+    /// Both ways to thin out the edges of a class keep the same ones.
+    #[test]
+    fn many_edges_are_thinned_out_like_few() {
+        let mut body = format!("{INV}SubObjectPropertyOf(:q :r) SubObjectPropertyOf(:r :u)\n");
+        body.push_str("EquivalentObjectProperties(:t :u) EquivalentClasses(:X1 :X2)\n");
+        for i in 3..40 {
+            writeln!(body, "SubClassOf(:X{i} :X{})", i / 3).expect("a string");
+        }
+        for i in 1..40 {
+            for (k, r) in "rqut".chars().enumerate() {
+                if (i * 7 + k * 5) % 3 != 0 {
+                    writeln!(body, "SubClassOf(:A ObjectSomeValuesFrom(:{r} :X{i}))")
+                        .expect("a string");
+                }
+            }
+        }
+        let input = ontology(&body);
+        let mut e = engine(&input);
+        e.run();
+        let inverse = e.rules.inverse.clone().expect("has one");
+        let round = Round::new(&e, &inverse, 100, Clock::until(None));
+        let a = input
+            .vocabulary
+            .class_id("http://rustdl.test/A")
+            .expect("declared");
+        let mut all: Vec<Edge> = Vec::new();
+        for turn in 0..3 {
+            let told = round.told[a.index() as usize].iter();
+            all.extend(told.map(|&(role, target)| Edge {
+                role,
+                target,
+                source: turn,
+            }));
+        }
+        assert!(all.len() > 2 * FEW_EDGES);
+        let mut kept: Vec<Edge> = Vec::new();
+        for &e in &all {
+            let covers = |f: &Edge, e: &Edge| {
+                round.is_sub(f.role, e.role) && round.below(f.target, e.target)
+            };
+            if !kept.iter().any(|f| covers(f, &e)) {
+                kept.retain(|f| !covers(&e, f));
+                kept.push(e);
+            }
+        }
+        let plain = |edges: &[Edge]| -> Vec<(u32, u32, u32)> {
+            edges.iter().map(|e| (e.role, e.target, e.source)).collect()
+        };
+        assert!(1 < kept.len() && kept.len() < 60);
+        assert_eq!(plain(&round.greatest(all)), plain(&kept));
+    }
+
+    /// The edges of one class are many small steps: they look at the time.
+    #[test]
+    fn the_edges_of_a_class_keep_to_the_deadline() {
+        let mut body = String::from(INV);
+        for i in 0..500 {
+            writeln!(body, "SubClassOf(:A ObjectSomeValuesFrom(:r :X{i}))").expect("a string");
+        }
+        let input = ontology(&body);
+        let mut e = engine(&input);
+        e.run();
+        let inverse = e.rules.inverse.clone().expect("has one");
+        let a = input
+            .vocabulary
+            .class_id("http://rustdl.test/A")
+            .expect("declared");
+        let edges = |deadline| {
+            let mut round = Round::new(&e, &inverse, 100, Clock::until(deadline));
+            (round.edges(a.index()).len(), round.clock.late.get())
+        };
+        assert_eq!(edges(None), (500, false));
+        assert_eq!(edges(Some(Instant::now())), (0, true));
     }
 
     #[test]

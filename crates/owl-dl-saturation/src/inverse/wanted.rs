@@ -388,6 +388,9 @@ impl Round<'_> {
                 continue;
             }
             for &(s, h) in list {
+                if self.clock.tick() {
+                    return None;
+                }
                 if self
                     .row(h)
                     .iter()
@@ -410,6 +413,9 @@ impl Round<'_> {
             into.sort_unstable();
             for same in into.chunk_by(|x, y| x.0 == y.0) {
                 for &(g, h) in &by_role[same[0].0 as usize] {
+                    if self.clock.tick() {
+                        return None;
+                    }
                     if !self.below(target, g) && same.iter().any(|&(_, x)| !self.below(x, h)) {
                         a.want(target, g, false);
                     }
@@ -422,6 +428,9 @@ impl Round<'_> {
                 return None;
             }
             for &(g, _) in &by_role[r as usize] {
+                if self.clock.tick() {
+                    return None;
+                }
                 if !self.below(target, g) {
                     a.want(target, g, false);
                 }
@@ -440,6 +449,9 @@ impl Round<'_> {
             let (s, g) = a.triggers[d as usize][i];
             if a.pushed.all.contains(g as usize) {
                 continue;
+            }
+            if self.clock.tick() {
+                return;
             }
             // Pushed by a parent. A class has none.
             if !class {

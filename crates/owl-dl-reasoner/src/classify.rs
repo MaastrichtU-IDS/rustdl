@@ -1529,6 +1529,13 @@ impl Classification {
         self.skip_covered_supers = fast_direct_skip_enabled();
     }
 
+    /// Whether the direct supers are read off in the way that needs transitive rows. For tests.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn skips_covered_supers(&self) -> bool {
+        self.skip_covered_supers
+    }
+
     fn finish_hierarchy(
         &mut self,
         internal: &InternalOntology,
@@ -2323,7 +2330,10 @@ fn classify_saturation_only_until(
     let pure_el = matches!(fragment, FragmentClassification::PureEl);
     let mut h = classify_pure_el(internal, &reported, &index, &closure, fragment);
     // #688: an unbounded saturation is a complete, transitive fixpoint.
-    h.mark_rows_transitive();
+    // Not if `RUSTDL_SAT_INVERSE` ran out of time.
+    if !closure.inverse_late() {
+        h.mark_rows_transitive();
+    }
     // #557: as the other classify entry points do; without it a dropped axiom (a
     // SWRL rule, `HasKey`) left `completeness_guaranteed` true on this path.
     h.stats.dropped = internal.dropped.clone();
@@ -2582,7 +2592,10 @@ fn classify_internal_with_timeout_impl(
             analyze_fragment(internal),
         );
         // #688: `saturate` ran unbounded, so its fixpoint is transitive.
-        h.mark_rows_transitive();
+        // Not if `RUSTDL_SAT_INVERSE` ran out of time.
+        if !closure.inverse_late() {
+            h.mark_rows_transitive();
+        }
         apply_fast_path_data_verify(&mut h, data_verify);
         return Ok(h);
     }
@@ -5691,7 +5704,10 @@ fn classify_top_down_internal_impl(
         );
         // #688: an aborted saturation returned through `classify_prep_timeout`
         // above, so this closure is a complete, transitive fixpoint.
-        h.mark_rows_transitive();
+        // Not if `RUSTDL_SAT_INVERSE` ran out of time.
+        if !closure.inverse_late() {
+            h.mark_rows_transitive();
+        }
         // The fast path runs only two of the phases, but it must still report
         // them: before this it printed an all-zero breakdown, so a pure-EL run
         // that spent 15 s in saturation looked like it spent nothing anywhere.

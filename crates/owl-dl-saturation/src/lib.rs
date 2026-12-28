@@ -403,14 +403,20 @@ fn sat_inverse_max() -> usize {
     std::env::var("RUSTDL_SAT_INVERSE_MAX")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(4_000_000)
+        .unwrap_or(if INVERSE_FEW.get() {
+            250_000
+        } else {
+            4_000_000
+        })
 }
 
 thread_local! {
     /// The deadline, and whether a saturation may take all the time up to it.
     static INVERSE_DEADLINE: std::cell::Cell<Option<(std::time::Instant, bool)>> =
         const { std::cell::Cell::new(None) };
-    /// Whether a saturation has run into it.
+    /// The contexts a round may make, if fewer than by default.
+    static INVERSE_FEW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Whether a saturation has run into the deadline.
     static INVERSE_SPENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 static INVERSE_BOUND_CUTS: AtomicU64 = AtomicU64::new(0);
@@ -419,9 +425,11 @@ static INVERSE_DEADLINE_CUTS: AtomicU64 = AtomicU64::new(0);
 /// While it lives, `RUSTDL_SAT_INVERSE` keeps to a deadline in the saturations of this thread.
 /// Unlike with [`saturate_with_deadline`], the rest of a saturation is not bounded. Once a
 /// saturation was cut, the later ones do not try again: they would pay for the preparation too.
+/// The end of an earlier deadline inside a later one says nothing about the later one.
 #[must_use]
 pub struct InverseDeadline {
     before: Option<(std::time::Instant, bool)>,
+    spent_before: bool,
     // Belongs to its thread.
     _local: std::marker::PhantomData<*const ()>,
 }
@@ -465,9 +473,11 @@ impl InverseDeadline {
         if before.is_none() {
             INVERSE_SPENT.set(false);
         }
+        let spent_before = INVERSE_SPENT.get();
         INVERSE_DEADLINE.set(before.into_iter().chain(deadline).min());
         Self {
             before,
+            spent_before,
             _local: std::marker::PhantomData,
         }
     }
@@ -475,7 +485,37 @@ impl InverseDeadline {
 
 impl Drop for InverseDeadline {
     fn drop(&mut self) {
+        let when = |d: Option<(std::time::Instant, bool)>| d.map(|(at, _)| at);
+        if when(INVERSE_DEADLINE.get()) != when(self.before) {
+            INVERSE_SPENT.set(self.spent_before);
+        }
         INVERSE_DEADLINE.set(self.before);
+    }
+}
+
+/// While it lives, the saturations of this thread may make only a sixteenth of the contexts
+/// (and take a sixteenth of the memory), unless `RUSTDL_SAT_INVERSE_MAX` says how many. For
+/// callers to which the closure is only a help.
+#[must_use]
+pub struct InverseAside {
+    before: bool,
+    // Belongs to its thread.
+    _local: std::marker::PhantomData<*const ()>,
+}
+
+impl InverseAside {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        Self {
+            before: INVERSE_FEW.replace(true),
+            _local: std::marker::PhantomData,
+        }
+    }
+}
+
+impl Drop for InverseAside {
+    fn drop(&mut self) {
+        INVERSE_FEW.set(self.before);
     }
 }
 

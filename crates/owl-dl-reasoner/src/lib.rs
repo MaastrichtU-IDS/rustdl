@@ -12941,6 +12941,8 @@ mod consistent_el_fastpath_tests {
 fn is_consistent_internal_full(
     internal: InternalOntology,
 ) -> Result<(bool, QueryStats), ReasonError> {
+    // The closure is only a help here.
+    let _inverse = owl_dl_saturation::InverseAside::new();
     // #552: stamped once here, so no early return can leave it at 0.
     let dropped = internal.dropped.total();
     let uro = owl_dl_core::top_bottom_roles::universal_role_ordinary(&internal);

@@ -1,0 +1,417 @@
+//! Which classes are worth keeping in the contexts of a base.
+//!
+//! Most of what a parent pushes only wanders: `∃partOf.C` goes on to every further part, and
+//! nothing there reads it but the rule that hands it on. A class is wanted at a base if it can
+//! take part in a clash, give a new edge or end up as a new subsumer of a class. This is
+//! computed backwards from those uses over the told edges, taking every rule to fire whose
+//! other premises are not excluded, so what is left out could not have added anything.
+
+use std::time::Instant;
+
+use fixedbitset::FixedBitSet;
+use hashbrown::HashSet;
+use owl_dl_core::ClassId;
+
+use super::{Round, Signed, flip};
+
+#[derive(Default)]
+pub(super) struct Wanted {
+    /// At every base.
+    all: FixedBitSet,
+    /// `(base, class)`.
+    at: HashSet<(u32, u32)>,
+    /// At some base.
+    somewhere: FixedBitSet,
+}
+
+impl Wanted {
+    pub(super) fn at(&self, base: u32, g: u32) -> bool {
+        self.all.contains(g as usize)
+            || self.somewhere.contains(g as usize) && self.at.contains(&(base, g))
+    }
+
+    pub(super) fn anywhere(&self, g: u32) -> bool {
+        self.all.contains(g as usize) || self.somewhere.contains(g as usize)
+    }
+}
+
+struct Analysis {
+    /// Classes that a context can have beyond the row of its base.
+    can: FixedBitSet,
+    /// By class `D`: `(σ, G)` of the triggers, and the conjunctions, with a head below `D`.
+    triggers: Vec<Vec<(Signed, u32)>>,
+    conjunctions: Vec<Vec<usize>>,
+    /// `(role, source)` of the edges into a class.
+    into: Vec<Vec<(Signed, u32)>>,
+    /// Edges that any context may get with a class it is given.
+    extra: Vec<(Signed, u32)>,
+    /// What the contexts of a base want, and what the class itself does.
+    pushed: Wanted,
+    class: Wanted,
+    /// `(base, class, whether the context is the class itself)`.
+    todo: Vec<(u32, u32, bool)>,
+    new_all: Vec<u32>,
+}
+
+impl Analysis {
+    fn want(&mut self, base: u32, g: u32, class: bool) {
+        if !self.can.contains(g as usize) || self.pushed.all.contains(g as usize) {
+            return;
+        }
+        let set = if class {
+            if self.class.all.contains(g as usize) {
+                return;
+            }
+            &mut self.class
+        } else {
+            &mut self.pushed
+        };
+        if set.at.insert((base, g)) {
+            set.somewhere.insert(g as usize);
+            self.todo.push((base, g, class));
+        }
+    }
+
+    fn want_everywhere(&mut self, g: u32) {
+        if self.can.contains(g as usize) && !self.pushed.all.contains(g as usize) {
+            self.pushed.all.insert(g as usize);
+            self.new_all.push(g);
+        }
+    }
+}
+
+#[derive(Clone)]
+struct LocalRule<'a> {
+    bodies: &'a [ClassId],
+    head: Option<ClassId>,
+    /// Whether contexts want the head, not only classes.
+    pushed: bool,
+}
+
+impl Round<'_> {
+    /// Fill `self.wanted`. `None` if the deadline passed.
+    pub(super) fn find_wanted(&mut self, deadline: Option<Instant>) -> Option<()> {
+        let n = self.engine.num_total_classes;
+        let classes = 0..u32::try_from(n).expect("fits");
+        let late = || deadline.is_some_and(|d| Instant::now() >= d);
+        let (can, told) = self.reachable();
+        let set = || FixedBitSet::with_capacity(n);
+        let wanted = || Wanted {
+            all: set(),
+            at: HashSet::new(),
+            somewhere: set(),
+        };
+        let mut a = Analysis {
+            can,
+            triggers: vec![Vec::new(); n],
+            conjunctions: vec![Vec::new(); n],
+            into: vec![Vec::new(); n],
+            extra: told
+                .iter()
+                .flat_map(|&g| &self.told[g as usize])
+                .copied()
+                .collect(),
+            pushed: wanted(),
+            class: wanted(),
+            todo: Vec::new(),
+            new_all: Vec::new(),
+        };
+        a.extra.sort_unstable();
+        a.extra.dedup();
+        let can_have: Vec<u32> = classes
+            .clone()
+            .filter(|&g| a.can.contains(g as usize))
+            .collect();
+        for x in classes.clone() {
+            for e in self.edges(x).iter() {
+                a.into[e.target as usize].push((e.role, x));
+            }
+            if x % 1024 == 0 && late() {
+                return None;
+            }
+        }
+        for g in can_have.iter().copied() {
+            for &(s, h) in &self.by_guard[g as usize] {
+                for d in self.row(h) {
+                    a.triggers[d as usize].push((s, g));
+                }
+                if self.is_empty(h) {
+                    a.want_everywhere(g);
+                }
+            }
+        }
+        for (i, t) in self.engine.rules.conjunctive_triggers.iter().enumerate() {
+            for d in self.row(t.head.index()) {
+                a.conjunctions[d as usize].push(i);
+            }
+            if self.is_empty(t.head.index()) {
+                for b in &t.bodies {
+                    a.want_everywhere(b.index());
+                }
+            }
+        }
+        for g in told {
+            a.want_everywhere(g);
+        }
+        for u in &self.engine.rules.conjunctive_unsat {
+            if u.bodies.iter().all(|b| a.can.contains(b.index() as usize)) {
+                u.bodies.iter().for_each(|b| a.want_everywhere(b.index()));
+            }
+        }
+        for g in can_have.iter().copied() {
+            let clash = &self.engine.disjoints_by_class[g as usize];
+            if clash.iter().any(|d| a.can.contains(d.index() as usize)) {
+                a.want_everywhere(g);
+            }
+        }
+        loop {
+            self.close_all(&mut a);
+            let rules = self.local_rules(&a);
+            for x in classes.clone() {
+                self.local_uses(&mut a, x, &rules);
+                if x % 256 == 0 && late() {
+                    return None;
+                }
+            }
+            self.results(&mut a);
+            let mut ticks = 0u32;
+            while let Some((base, d, class)) = a.todo.pop() {
+                self.hand_back(&mut a, base, d, class);
+                ticks += 1;
+                if ticks.is_multiple_of(1024) && late() {
+                    return None;
+                }
+            }
+            if a.new_all.is_empty() {
+                break;
+            }
+        }
+        self.wanted = a.pushed;
+        Some(())
+    }
+
+    /// The classes a context can have beyond the row of its base, and those of them that can
+    /// bring an edge with them.
+    fn reachable(&self) -> (FixedBitSet, Vec<u32>) {
+        let n = self.engine.num_total_classes;
+        let mut can = FixedBitSet::with_capacity(n);
+        let mut told: HashSet<u32> = HashSet::new();
+        // As in `add`: the head, and whether an edge is the reason.
+        let mut seen: HashSet<(u32, bool)> = HashSet::new();
+        let mut todo: Vec<(u32, bool)> = self
+            .by_guard
+            .iter()
+            .flatten()
+            .chain(&self.unguarded)
+            .map(|&(_, h)| (h, true))
+            .collect();
+        while let Some((h, by_edge)) = todo.pop() {
+            if !seen.insert((h, by_edge)) {
+                continue;
+            }
+            for g in self.row(h) {
+                if !(self.told[g as usize].is_empty()
+                    || by_edge && g == h && self.inverse.markers.contains(&g))
+                {
+                    told.insert(g);
+                }
+                if !can.put(g as usize) {
+                    for &t in &self.engine.conjunctive_by_body.by_body[g as usize] {
+                        let head = self.engine.rules.conjunctive_triggers[t].head;
+                        todo.push((head.index(), false));
+                    }
+                }
+            }
+        }
+        (can, told.into_iter().collect())
+    }
+
+    fn all_can(&self, a: &Analysis, t: usize) -> bool {
+        let bodies = &self.engine.rules.conjunctive_triggers[t].bodies;
+        bodies.iter().all(|b| a.can.contains(b.index() as usize))
+    }
+
+    /// Close `pushed.all` under the rules, and set `class.all`: what every class wants, the
+    /// classes of the source among it.
+    fn close_all(&self, a: &mut Analysis) {
+        while let Some(d) = a.new_all.pop() {
+            for (_, g) in a.triggers[d as usize].clone() {
+                a.want_everywhere(g);
+            }
+            for t in a.conjunctions[d as usize].clone() {
+                if self.all_can(a, t) {
+                    for b in &self.engine.rules.conjunctive_triggers[t].bodies {
+                        a.want_everywhere(b.index());
+                    }
+                }
+            }
+        }
+        let is_result = |g: &usize| !self.inverse.auxiliary.contains(g);
+        let mut todo: Vec<usize> = (0..self.engine.num_total_classes)
+            .filter(|g| is_result(g) || a.pushed.all.contains(*g))
+            .collect();
+        a.class.all.extend(todo.iter().copied());
+        while let Some(d) = todo.pop() {
+            for &t in &a.conjunctions[d] {
+                if self.all_can(a, t) {
+                    for b in &self.engine.rules.conjunctive_triggers[t].bodies {
+                        if !a.class.all.put(b.index() as usize) {
+                            todo.push(b.index() as usize);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The clashes and conjunctions that a context can complete only at bases with a certain
+    /// class, by one such class: the bodies, and whether a context or only a class wants it.
+    /// The others are settled by `close_all` and the start of `find_wanted`.
+    fn local_rules(&self, a: &Analysis) -> Vec<Vec<LocalRule<'_>>> {
+        let e = self.engine;
+        let can = |c: &ClassId| a.can.contains(c.index() as usize);
+        let hot = |set: &FixedBitSet, h: u32| self.row(h).iter().any(|&g| set.contains(g as usize));
+        let mut by_class = vec![Vec::new(); e.num_total_classes];
+        let clashes = e.rules.conjunctive_unsat.iter().map(|u| (&u.bodies, None));
+        let conjunctions = e.rules.conjunctive_triggers.iter();
+        for (bodies, head) in clashes.chain(conjunctions.map(|t| (&t.bodies, Some(t.head)))) {
+            let Some(at) = bodies.iter().find(|b| !can(b)) else {
+                continue;
+            };
+            if !bodies.iter().any(can) {
+                continue;
+            }
+            let pushed = head.is_none_or(|h| hot(&a.pushed.all, h.index()));
+            if pushed || head.is_some_and(|h| hot(&a.class.all, h.index())) {
+                by_class[at.index() as usize].push(LocalRule {
+                    bodies,
+                    head,
+                    pushed,
+                });
+            }
+        }
+        by_class
+    }
+
+    /// Clashes and wanted conjunctions of which `x` has a part itself.
+    fn local_uses(&self, a: &mut Analysis, x: u32, rules: &[Vec<LocalRule<'_>>]) {
+        for d in self.row(x) {
+            for g in &self.engine.disjoints_by_class[d as usize] {
+                if a.can.contains(g.index() as usize) && !self.below(x, g.index()) {
+                    a.want(x, g.index(), false);
+                    a.want(x, g.index(), true);
+                }
+            }
+            for rule in &rules[d as usize] {
+                if rule.head.is_some_and(|h| self.below(x, h.index())) {
+                    continue;
+                }
+                self.want_bodies(a, x, rule.bodies, true);
+                if rule.pushed {
+                    self.want_bodies(a, x, rule.bodies, false);
+                }
+            }
+        }
+    }
+
+    /// Want what `x` lacks of `bodies`, if it can get it all.
+    fn want_bodies(&self, a: &mut Analysis, x: u32, bodies: &[ClassId], class: bool) {
+        let has = |b: u32| self.below(x, b);
+        if bodies
+            .iter()
+            .all(|b| has(b.index()) || a.can.contains(b.index() as usize))
+        {
+            for b in bodies.iter().filter(|b| !has(b.index())) {
+                a.want(x, b.index(), class);
+            }
+        }
+    }
+
+    /// What a successor says about a class, if that is something every class wants.
+    fn results(&self, a: &mut Analysis) {
+        let roles = self.inverse.supers.len();
+        let mut by_role: Vec<Vec<(u32, u32)>> = vec![Vec::new(); roles];
+        for (g, list) in (0u32..).zip(&self.by_guard) {
+            if !a.can.contains(g as usize) || a.pushed.all.contains(g as usize) {
+                continue;
+            }
+            for &(s, h) in list {
+                if self
+                    .row(h)
+                    .iter()
+                    .any(|&d| a.class.all.contains(d as usize))
+                {
+                    for (r, out) in (0u32..).zip(&mut by_role) {
+                        if self.is_sub(r, s) {
+                            out.push((g, h));
+                        }
+                    }
+                }
+            }
+        }
+        for t in 0..a.into.len() {
+            let target = u32::try_from(t).expect("fits");
+            let mut into = std::mem::take(&mut a.into[t]);
+            into.sort_unstable();
+            for same in into.chunk_by(|x, y| x.0 == y.0) {
+                for &(g, h) in &by_role[same[0].0 as usize] {
+                    if !self.below(target, g) && same.iter().any(|&(_, x)| !self.below(x, h)) {
+                        a.want(target, g, false);
+                    }
+                }
+            }
+            a.into[t] = into;
+        }
+        for (r, target) in a.extra.clone() {
+            for &(g, _) in &by_role[r as usize] {
+                if !self.below(target, g) {
+                    a.want(target, g, false);
+                }
+            }
+        }
+    }
+
+    /// `d` is wanted at `base`: so are the premises of the rules that give it.
+    #[allow(clippy::many_single_char_names)]
+    fn hand_back(&mut self, a: &mut Analysis, base: u32, d: u32, class: bool) {
+        let edges = self.edges(base);
+        for i in 0..a.triggers[d as usize].len() {
+            let (s, g) = a.triggers[d as usize][i];
+            if a.pushed.all.contains(g as usize) {
+                continue;
+            }
+            // Pushed by a parent. A class has none.
+            if !class {
+                for k in 0..a.into[base as usize].len() {
+                    let (r, x) = a.into[base as usize][k];
+                    if self.is_sub(flip(r), s) && !self.below(x, g) {
+                        a.want(x, g, true);
+                        a.want(x, g, false);
+                    }
+                }
+                if a.extra
+                    .iter()
+                    .any(|&(r, t)| t == base && self.is_sub(flip(r), s))
+                {
+                    a.want_everywhere(g);
+                }
+            }
+            // Said by a successor.
+            for e in edges.iter() {
+                if self.is_sub(e.role, s) && !self.below(e.target, g) {
+                    a.want(e.target, g, false);
+                }
+            }
+            for k in 0..a.extra.len() {
+                let (r, t) = a.extra[k];
+                if self.is_sub(r, s) && !self.below(t, g) {
+                    a.want(t, g, false);
+                }
+            }
+        }
+        for i in 0..a.conjunctions[d as usize].len() {
+            let t = &self.engine.rules.conjunctive_triggers[a.conjunctions[d as usize][i]];
+            self.want_bodies(a, base, &t.bodies, class);
+        }
+    }
+}

@@ -11,7 +11,10 @@
 //! [`compile`] turns role axioms into signed triggers before the saturation, [`round`] builds
 //! the contexts over a finished one.
 
+mod wanted;
+
 use std::collections::BTreeSet;
+use std::ops::Range;
 use std::rc::Rc;
 use std::time::Instant;
 
@@ -20,6 +23,8 @@ use hashbrown::{HashMap, HashSet};
 use owl_dl_core::ir::{ConceptExpr, ConceptId, ConceptPool, Role};
 use owl_dl_core::ontology::{Axiom, InternalOntology, SubRolePath};
 use owl_dl_core::{ClassId, RoleId};
+
+use wanted::Wanted;
 
 use crate::{
     AtomicSubsumption, ConjunctiveTrigger, ElRules, ExistentialTrigger, TseitinAllocator,
@@ -278,6 +283,8 @@ pub(crate) struct Inverse {
     triggers: Vec<Trigger>,
     /// Classes that stand for `∃R.C` and have that edge.
     markers: HashSet<u32>,
+    /// The classes that the lowering made up.
+    auxiliary: Range<usize>,
     /// A bound cut the compilation short.
     cut: bool,
 }
@@ -659,10 +666,12 @@ pub(crate) fn compile(
             }
         }
     }
+    let made = compiler.tseitin.next_id;
     Some(Inverse {
         supers: compiler.supers,
         triggers: compiler.triggers,
         markers,
+        auxiliary: internal.vocabulary.num_classes()..made as usize,
         cut: compiler.cut,
     })
 }
@@ -673,6 +682,15 @@ struct Edge {
     role: Signed,
     target: u32,
     source: u32,
+}
+
+/// The contexts with a `role`-edge to a context.
+struct Parents {
+    role: Signed,
+    ids: Vec<u32>,
+    /// What the context says about them, in the order found.
+    gives: Vec<u32>,
+    given: HashSet<u32>,
 }
 
 /// The context `(base, P)`. `P` itself is only in the lookup key.
@@ -686,8 +704,8 @@ struct Context {
     /// Edges beyond those of `base`, and the classes they come from.
     edges: Vec<Edge>,
     sources: Vec<u32>,
-    /// `(parent, role)`: contexts with a `role`-edge to this one, and nothing else.
-    parents: Vec<(u32, Signed)>,
+    /// Contexts with an edge to this one, by the edge's role.
+    parents: Vec<Parents>,
     /// `(role, child)`.
     children: Vec<(Signed, u32)>,
     /// Stands for the class `base` of the engine, so what it gains is a result.
@@ -721,8 +739,10 @@ struct Round<'a> {
     /// Roles `σ` for which some edge role `R` has `R⁻ ⊑ σ`, and `R ⊑ σ`.
     pushes: FixedBitSet,
     returns: FixedBitSet,
-    /// Whether a class, or a class above it, is read by a rule.
-    useful: HashMap<u32, bool>,
+    wanted: Wanted,
+    /// By base and class: whether a context of the base wants the class or one above it.
+    useful: HashMap<(u32, u32), bool>,
+    useful_somewhere: HashMap<u32, bool>,
     edges_of: HashMap<u32, Rc<[Edge]>>,
     heads_of: HashMap<(u32, Signed), Rc<[u32]>>,
     markers_of: HashMap<(Signed, u32), Rc<[u32]>>,
@@ -778,7 +798,9 @@ impl<'a> Round<'a> {
             told,
             pushes,
             returns,
+            wanted: Wanted::default(),
             useful: HashMap::new(),
+            useful_somewhere: HashMap::new(),
             edges_of: HashMap::new(),
             heads_of: HashMap::new(),
             markers_of: HashMap::new(),
@@ -818,16 +840,26 @@ impl<'a> Round<'a> {
             || !e.conjunctive_unsat_by_body.by_body[i].is_empty()
     }
 
-    fn is_useful(&mut self, h: u32) -> bool {
-        if let Some(&u) = self.useful.get(&h) {
+    /// Whether pushing `h` onto a `base` can lead to anything.
+    fn is_useful(&mut self, base: u32, h: u32) -> bool {
+        if let Some(&u) = self.useful.get(&(base, h)) {
             return u;
         }
         let u = self.is_empty(h)
             || self
                 .row(h)
                 .into_iter()
-                .any(|g| self.read(g) || !self.told[g as usize].is_empty());
-        self.useful.insert(h, u);
+                .any(|g| self.wanted.at(base, g) && !self.below(base, g));
+        self.useful.insert((base, h), u);
+        u
+    }
+
+    fn is_useful_somewhere(&mut self, h: u32) -> bool {
+        if let Some(&u) = self.useful_somewhere.get(&h) {
+            return u;
+        }
+        let u = self.is_empty(h) || self.row(h).into_iter().any(|g| self.wanted.anywhere(g));
+        self.useful_somewhere.insert(h, u);
         u
     }
 
@@ -848,7 +880,7 @@ impl<'a> Round<'a> {
         }
         out.sort_unstable();
         out.dedup();
-        out.retain(|&h| self.is_useful(h));
+        out.retain(|&h| self.is_useful_somewhere(h));
         let out: Rc<[u32]> = out.into();
         self.heads_of.insert((x, r), out.clone());
         out
@@ -978,7 +1010,7 @@ impl<'a> Round<'a> {
     /// `c ⊑ h`. `by_edge`: some edge of `c`, or of its parent, is the reason.
     fn add(&mut self, c: u32, h: u32, by_edge: bool) {
         let ctx = &self.contexts[c as usize];
-        let base = ctx.base;
+        let (base, class) = (ctx.base, ctx.class);
         if ctx.empty || self.below(base, h) {
             return;
         }
@@ -1010,7 +1042,7 @@ impl<'a> Round<'a> {
                 }
                 self.queue(c);
             }
-            if !self.read(g) {
+            if !(self.read(g) && (class || self.wanted.at(base, g))) {
                 continue;
             }
             let ctx = &mut self.contexts[c as usize];
@@ -1032,19 +1064,38 @@ impl<'a> Round<'a> {
             ctx.empty = true;
             ctx.pending.clear();
             ctx.expand = false;
-            stack.extend(ctx.parents.iter().map(|&(p, _)| p));
+            stack.extend(ctx.parents.iter().flat_map(|p| &p.ids));
             if ctx.class {
                 self.found.empty.push(ctx.base);
             }
         }
     }
 
-    /// Give `parent` what a member `g` of its `r`-successor says about it.
-    fn give_back(&mut self, parent: u32, r: Signed, g: u32) {
-        for i in 0..self.by_guard[g as usize].len() {
-            let (s, h) = self.by_guard[g as usize][i];
+    /// The heads of the triggers `∃σ.g ⊑ H` with `r ⊑ σ`.
+    fn returned_by(&self, g: u32, r: Signed, out: &mut Vec<u32>) {
+        for &(s, h) in &self.by_guard[g as usize] {
             if self.is_sub(r, s) {
-                self.add(parent, h, true);
+                out.push(h);
+            }
+        }
+    }
+
+    /// Give the parents of `c` what its new member `g` says about them.
+    fn give_back(&mut self, c: u32, g: u32) {
+        let mut heads: Vec<u32> = Vec::new();
+        // The list can grow only by links made in `expand`.
+        for i in 0..self.contexts[c as usize].parents.len() {
+            heads.clear();
+            self.returned_by(g, self.contexts[c as usize].parents[i].role, &mut heads);
+            for &h in &heads {
+                let to = &mut self.contexts[c as usize].parents[i];
+                if to.given.insert(h) {
+                    to.gives.push(h);
+                    for k in 0..to.ids.len() {
+                        let parent = self.contexts[c as usize].parents[i].ids[k];
+                        self.add(parent, h, true);
+                    }
+                }
             }
         }
     }
@@ -1080,11 +1131,7 @@ impl<'a> Round<'a> {
                 down |= self.pushes.contains(s as usize);
             }
             if up {
-                // The list can grow only by links made in `expand`.
-                for i in 0..self.contexts[c as usize].parents.len() {
-                    let (p, r) = self.contexts[c as usize].parents[i];
-                    self.give_back(p, r, g);
-                }
+                self.give_back(c, g);
             }
             if down {
                 self.contexts[c as usize].expand = true;
@@ -1111,7 +1158,7 @@ impl<'a> Round<'a> {
                 }
                 out.sort_unstable();
                 out.dedup();
-                out.retain(|&h| self.is_useful(h));
+                out.retain(|&h| self.is_useful_somewhere(h));
                 more = (Some(e.role), out);
             }
             let from_base = self.heads(base, e.role);
@@ -1128,7 +1175,7 @@ impl<'a> Round<'a> {
                 .iter()
                 .chain(&more.1)
                 .copied()
-                .filter(|&h| !self.below(e.target, h))
+                .filter(|&h| !self.below(e.target, h) && self.is_useful(e.target, h))
                 .collect();
             if pushed
                 .iter()
@@ -1166,13 +1213,34 @@ impl<'a> Round<'a> {
             return;
         }
         self.contexts[c as usize].children.push((r, child));
-        self.contexts[child as usize].parents.push((c, r));
         if self.contexts[child as usize].empty {
             self.set_empty(c);
             return;
         }
-        for g in self.contexts[child as usize].delta.clone() {
-            self.give_back(c, r, g);
+        let ctx = &self.contexts[child as usize];
+        let at = if let Some(at) = ctx.parents.iter().position(|p| p.role == r) {
+            at
+        } else {
+            let mut gives = Vec::new();
+            for &g in &ctx.delta {
+                self.returned_by(g, r, &mut gives);
+            }
+            gives.sort_unstable();
+            gives.dedup();
+            let ctx = &mut self.contexts[child as usize];
+            ctx.parents.push(Parents {
+                role: r,
+                ids: Vec::new(),
+                given: gives.iter().copied().collect(),
+                gives,
+            });
+            ctx.parents.len() - 1
+        };
+        self.contexts[child as usize].parents[at].ids.push(c);
+        // `c` may be its own child, so the list can grow meanwhile.
+        for k in 0..self.contexts[child as usize].parents[at].gives.len() {
+            let h = self.contexts[child as usize].parents[at].gives[k];
+            self.add(c, h, true);
         }
     }
 
@@ -1219,7 +1287,11 @@ pub(crate) fn round(
     deadline: Option<Instant>,
 ) -> Found {
     let mut r = Round::new(engine, inverse, max_contexts);
-    r.run(deadline);
+    if r.find_wanted(deadline).is_some() {
+        r.run(deadline);
+    } else {
+        r.found.late = true;
+    }
     r.found.contexts = r.contexts.len();
     r.found.cut |= inverse.cut;
     r.found.subsumers.sort_unstable();

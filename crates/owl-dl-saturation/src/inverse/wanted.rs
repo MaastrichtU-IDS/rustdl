@@ -100,7 +100,7 @@ impl Round<'_> {
         let n = self.engine.num_total_classes;
         let classes = 0..u32::try_from(n).expect("fits");
         let late = || deadline.is_some_and(|d| Instant::now() >= d);
-        let (can, told) = self.reachable();
+        let (can, extra, told) = self.reachable();
         let set = || FixedBitSet::with_capacity(n);
         let wanted = || Wanted {
             all: set(),
@@ -112,19 +112,13 @@ impl Round<'_> {
             triggers: vec![Vec::new(); n],
             conjunctions: vec![Vec::new(); n],
             into: vec![Vec::new(); n],
-            extra: told
-                .iter()
-                .flat_map(|&g| &self.told[g as usize])
-                .map(|&(r, t)| (t, r))
-                .collect(),
+            extra,
             extra_done: set(),
             pushed: wanted(),
             class: wanted(),
             todo: Vec::new(),
             new_all: Vec::new(),
         };
-        a.extra.sort_unstable();
-        a.extra.dedup();
         let can_have: Vec<u32> = classes
             .clone()
             .filter(|&g| a.can.contains(g as usize))
@@ -212,11 +206,12 @@ impl Round<'_> {
         Some(())
     }
 
-    /// The classes a context can have beyond the row of its base, and those of them that can
-    /// bring an edge with them.
-    fn reachable(&self) -> (FixedBitSet, Vec<u32>) {
+    /// The classes a context can have beyond the row of its base, and `(target, role)` of the
+    /// edges that can come with them.
+    fn reachable(&self) -> (FixedBitSet, Vec<(u32, Signed)>, Vec<u32>) {
         let engine = self.engine;
         let mut can = FixedBitSet::with_capacity(engine.num_total_classes);
+        let mut edges: HashSet<(u32, Signed)> = HashSet::new();
         let mut told: HashSet<u32> = HashSet::new();
         let mut fired = FixedBitSet::with_capacity(engine.rules.conjunctive_triggers.len());
         let mut heads: Vec<u32> = self
@@ -232,9 +227,11 @@ impl Round<'_> {
         for h in heads {
             for g in self.row(h) {
                 // As in `add`: an edge is the reason for `h`.
-                let known = g == h && self.inverse.markers.contains(&g);
-                if !self.told[g as usize].is_empty() && !known {
-                    told.insert(g);
+                for &(r, target) in &self.told[g as usize] {
+                    if !self.is_successor(h, r, target) {
+                        told.insert(g);
+                        edges.insert((target, r));
+                    }
                 }
                 if !can.put(g as usize) {
                     todo.push(g);
@@ -248,12 +245,17 @@ impl Round<'_> {
                 }
                 // What is above a body is there, or got there, with the body.
                 let t = &engine.rules.conjunctive_triggers[t];
+                let had = |g: u32| t.bodies.iter().any(|b| self.below(b.index(), g));
                 for g in self.row(t.head.index()) {
-                    if t.bodies.iter().any(|b| self.below(b.index(), g)) {
+                    if had(g) {
                         continue;
                     }
-                    if !self.told[g as usize].is_empty() {
-                        told.insert(g);
+                    for &(r, target) in &self.told[g as usize] {
+                        let marker = self.inverse.marker_of.get(&(r, target));
+                        if !marker.is_some_and(|&m| had(m)) {
+                            told.insert(g);
+                            edges.insert((target, r));
+                        }
                     }
                     if !can.put(g as usize) {
                         todo.push(g);
@@ -261,7 +263,9 @@ impl Round<'_> {
                 }
             }
         }
-        (can, told.into_iter().collect())
+        let mut edges: Vec<(u32, Signed)> = edges.into_iter().collect();
+        edges.sort_unstable();
+        (can, edges, told.into_iter().collect())
     }
 
     fn all_can(&self, a: &Analysis, t: usize) -> bool {

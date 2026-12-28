@@ -283,6 +283,11 @@ pub(crate) struct Inverse {
     triggers: Vec<Trigger>,
     /// Classes that stand for `∃R.C` and have that edge.
     markers: HashSet<u32>,
+    /// `(R, C) ↦` the class that an `R`-edge into `C` puts its source in.
+    marker_of: HashMap<(Signed, u32), u32>,
+    /// By class that stands for some `∃R.C`: this, and all `∃R'.C'` that hold by the same
+    /// element or one on the path to it.
+    exists_of: HashMap<u32, Vec<(Signed, u32)>>,
     /// `(G, σ, H)`, sorted: the triggers the compilation adds. The engine does without them.
     added: Vec<(u32, Signed, u32)>,
     /// The classes made for them.
@@ -310,6 +315,8 @@ struct Compiler<'a> {
     tops: Vec<Signed>,
     triggers: Vec<Trigger>,
     added: Vec<(u32, Signed, u32)>,
+    /// `E ⊑ E'` where a path for `E` is one for `E'`.
+    by_path: Vec<(u32, u32)>,
     /// `(σ, C) ↦ E`, the class `∃σ.C`.
     states: HashMap<(Signed, Option<u32>), u32>,
     cut: bool,
@@ -423,6 +430,7 @@ impl Compiler<'_> {
                 && let Some(below) = self.exists(t, body, depth + 1)
             {
                 self.sub(below, e);
+                self.by_path.push((below, e));
             }
         }
         let chains = self.chains.get(&s).cloned().unwrap_or_default();
@@ -461,6 +469,7 @@ impl Compiler<'_> {
                 };
                 if let Some(x) = self.path(steps, to, depth) {
                     self.sub(x, e);
+                    self.by_path.push((x, e));
                 }
             }
         }
@@ -600,6 +609,11 @@ pub(crate) fn compile(
         .map(|f| f.sub.index())
         .collect();
 
+    let marker_of: HashMap<(Signed, u32), u32> = tseitin
+        .by_existential
+        .iter()
+        .map(|(&(r, c), m)| ((named(r), c.index()), m.index()))
+        .collect();
     let first = tseitin.next_id;
     let mut compiler = Compiler {
         rules,
@@ -610,6 +624,7 @@ pub(crate) fn compile(
         tops,
         triggers: Vec::new(),
         added: Vec::new(),
+        by_path: Vec::new(),
         states: HashMap::new(),
         cut: false,
     };
@@ -680,10 +695,36 @@ pub(crate) fn compile(
         }
     }
     let made = compiler.tseitin.next_id;
+    let states = compiler.states.iter();
+    let stands_for: HashMap<u32, (Signed, u32)> = states
+        .filter_map(|(&(s, c), &e)| Some((e, (s, c?))))
+        .chain(marker_of.iter().map(|(&k, &m)| (m, k)))
+        .collect();
+    let mut ups: HashMap<u32, Vec<u32>> = HashMap::new();
+    for &(e, up) in &compiler.by_path {
+        ups.entry(e).or_default().push(up);
+    }
+    let exists_of = stands_for.keys().map(|&e| {
+        let mut seen = vec![e];
+        let mut at = 0;
+        while let Some(x) = seen.get(at) {
+            for &up in ups.get(x).into_iter().flatten() {
+                if !seen.contains(&up) {
+                    seen.push(up);
+                }
+            }
+            at += 1;
+        }
+        let all = seen.iter().filter_map(|x| stands_for.get(x).copied());
+        (e, all.collect())
+    });
+    let exists_of = exists_of.collect();
     Some(Inverse {
         supers: compiler.supers,
         triggers: compiler.triggers,
         markers,
+        exists_of,
+        marker_of,
         added: compiler.added,
         internal: first..made,
         auxiliary: internal.vocabulary.num_classes()..made as usize,
@@ -708,6 +749,21 @@ struct Parents {
     given: HashSet<u32>,
 }
 
+const INHERITED: u32 = 1 << 31;
+
+/// What a context says about its `role`-successors beyond what its class says.
+#[derive(Default)]
+struct Pushes {
+    role: Signed,
+    /// Sorted.
+    heads: Vec<u32>,
+    /// How much of the log is in `heads`.
+    seen: usize,
+    /// The sizes of what the successors were last found with: `heads`, those of the class, and
+    /// the number of edges.
+    done: Option<(usize, usize, usize)>,
+}
+
 /// The context `(base, P)`, or the class `base` itself, for which `P` is empty.
 #[derive(Default)]
 #[allow(clippy::struct_excessive_bools)]
@@ -717,8 +773,11 @@ struct Context {
     /// Wanted subsumers beyond the row of `base` and, for `(base, P)`, beyond the context of
     /// the class `base`; sorted.
     delta: Vec<u32>,
-    /// Members whose rules have not fired, and whether they are from the context of `base`.
-    pending: Vec<(u32, bool)>,
+    /// The members of `delta` as they came, and later ones of the context of the class `base`,
+    /// marked [`INHERITED`]. The rules of the first `fired` have fired.
+    log: Vec<u32>,
+    fired: usize,
+    pushes: Vec<Pushes>,
     /// Edges beyond those of `base`, and the classes they come from.
     edges: Vec<Edge>,
     sources: Vec<u32>,
@@ -729,6 +788,8 @@ struct Context {
     heirs: Vec<u32>,
     empty: bool,
     queued: bool,
+    /// For a class, whether it is linked to the targets of the edges of its row.
+    linked: bool,
     /// The edges have to be looked at (again).
     expand: bool,
 }
@@ -803,7 +864,7 @@ struct Round<'a> {
     wanted: Wanted,
     wanted_by_class: Wanted,
     /// By base and class: whether a context of the base wants the class or one above it.
-    useful: HashMap<(u32, u32), bool>,
+    useful: HashMap<u32, HashMap<u32, bool>>,
     useful_somewhere: HashMap<u32, bool>,
     edges_of: HashMap<u32, Rc<[Edge]>>,
     heads_of: HashMap<(u32, Signed), Rc<[u32]>>,
@@ -813,7 +874,7 @@ struct Round<'a> {
     pushers: HashMap<Signed, Rc<FixedBitSet>>,
     contexts: Vec<Context>,
     /// The contexts of classes.
-    class_of: HashMap<u32, u32>,
+    class_of: Vec<Option<u32>>,
     by_key: HashMap<(u32, Box<[u32]>), u32>,
     todo: Vec<u32>,
     /// Whether contexts push. Before, the classes get what the added triggers say of them.
@@ -878,7 +939,7 @@ impl<'a> Round<'a> {
             markers_of: HashMap::new(),
             pushers: HashMap::new(),
             contexts: Vec::new(),
-            class_of: HashMap::new(),
+            class_of: vec![None; n],
             by_key: HashMap::new(),
             todo: Vec::new(),
             pushing: false,
@@ -916,18 +977,21 @@ impl<'a> Round<'a> {
             || !e.conjunctive_unsat_by_body.by_body[i].is_empty()
     }
 
-    /// Whether pushing `h` onto a `base` can lead to anything.
-    fn is_useful(&mut self, base: u32, h: u32) -> bool {
-        if let Some(&u) = self.useful.get(&(base, h)) {
-            return u;
+    /// What of `heads` leads to anything on a `base` and is not known there.
+    fn useful_at(&mut self, base: u32, heads: &[u32]) -> Vec<u32> {
+        let mut useful = self.useful.remove(&base).unwrap_or_default();
+        let mut out = Vec::new();
+        for &h in heads {
+            let u = *useful.entry(h).or_insert_with(|| {
+                let new = |g: u32| self.wanted.at(base, g) && !self.below(base, g);
+                self.is_empty(h) || self.row(h).into_iter().any(new)
+            });
+            if u && !self.class_holds(base, h) {
+                out.push(h);
+            }
         }
-        let u = self.is_empty(h)
-            || self
-                .row(h)
-                .into_iter()
-                .any(|g| self.wanted.at(base, g) && !self.below(base, g));
-        self.useful.insert((base, h), u);
-        u
+        self.useful.insert(base, useful);
+        out
     }
 
     fn is_useful_somewhere(&mut self, h: u32) -> bool {
@@ -1053,6 +1117,8 @@ impl<'a> Round<'a> {
             marked.extend(self.markers_of(e.role, e.target).iter());
             kept.push(e);
         }
+        kept.sort_unstable_by_key(|e| (e.role, e.target));
+        kept.dedup_by_key(|e| (e.role, e.target));
         let kept: Rc<[Edge]> = kept.into();
         self.edges_of.insert(x, kept.clone());
         kept
@@ -1084,8 +1150,8 @@ impl<'a> Round<'a> {
         if ctx.class {
             return None;
         }
-        let class = self.class_of.get(&ctx.base)?;
-        Some(&self.contexts[*class as usize])
+        let class = self.class_of[ctx.base as usize]?;
+        Some(&self.contexts[class as usize])
     }
 
     fn holds(&self, c: u32, d: u32) -> bool {
@@ -1100,10 +1166,16 @@ impl<'a> Round<'a> {
     /// Whether every `t` is known to be in `d`.
     fn class_holds(&self, t: u32, d: u32) -> bool {
         self.below(t, d)
-            || self
-                .class_of
-                .get(&t)
-                .is_some_and(|&c| self.contexts[c as usize].delta.binary_search(&d).is_ok())
+            || self.class_of[t as usize]
+                .is_some_and(|c| self.contexts[c as usize].delta.binary_search(&d).is_ok())
+    }
+
+    /// Whether the edges for which `h` holds lead to `role`-successors in `target`: then the
+    /// edge of a class above `h` is one that is there already.
+    fn is_successor(&self, h: u32, role: Signed, target: u32) -> bool {
+        let of_h = self.inverse.exists_of.get(&h).into_iter().flatten();
+        of_h.copied()
+            .any(|(r, t)| self.is_sub(r, role) && self.below(t, target))
     }
 
     fn queue(&mut self, c: u32) {
@@ -1143,7 +1215,7 @@ impl<'a> Round<'a> {
         let pushed = key.1.clone();
         self.by_key.insert(raw, c);
         self.by_key.insert(key, c);
-        if let Some(&class) = self.class_of.get(&base) {
+        if let Some(class) = self.class_of[base as usize] {
             self.contexts[class as usize].heirs.push(c);
             if self.contexts[class as usize].empty {
                 self.set_empty(c);
@@ -1173,23 +1245,29 @@ impl<'a> Round<'a> {
             if self.below(base, g) {
                 continue;
             }
-            // A marker `∃R.C` that holds because of an edge says nothing new about edges.
             if !(self.told[g as usize].is_empty()
-                || by_edge && g == h && self.inverse.markers.contains(&g)
                 || self.contexts[c as usize].sources.contains(&g)
                 || self.heir_of(c).is_some_and(|k| k.sources.contains(&g)))
             {
-                let ctx = &mut self.contexts[c as usize];
-                ctx.sources.push(g);
-                ctx.expand = true;
-                for &(role, target) in &self.told[g as usize] {
+                self.contexts[c as usize].sources.push(g);
+                for i in 0..self.told[g as usize].len() {
+                    let (role, target) = self.told[g as usize][i];
+                    // `c` is below `∃R.C` already.
+                    let marker = self.inverse.marker_of.get(&(role, target));
+                    if by_edge && self.is_successor(h, role, target)
+                        || marker.is_some_and(|&m| self.holds(c, m))
+                    {
+                        continue;
+                    }
+                    let ctx = &mut self.contexts[c as usize];
+                    ctx.expand = true;
                     ctx.edges.push(Edge {
                         role,
                         target,
                         source: g,
                     });
+                    self.queue(c);
                 }
-                self.queue(c);
             }
             let wanted = if class {
                 &self.wanted_by_class
@@ -1202,7 +1280,7 @@ impl<'a> Round<'a> {
             let ctx = &mut self.contexts[c as usize];
             if let Err(at) = ctx.delta.binary_search(&g) {
                 ctx.delta.insert(at, g);
-                ctx.pending.push((g, false));
+                ctx.log.push(g);
                 self.queue(c);
             }
         }
@@ -1235,7 +1313,7 @@ impl<'a> Round<'a> {
                 continue;
             }
             ctx.empty = true;
-            ctx.pending.clear();
+            ctx.fired = ctx.log.len();
             ctx.expand = false;
             stack.extend(ctx.parents.iter().flat_map(|p| &p.ids));
             stack.extend(&ctx.heirs);
@@ -1269,7 +1347,12 @@ impl<'a> Round<'a> {
     fn step(&mut self, c: u32) {
         self.contexts[c as usize].queued = false;
         let engine = self.engine;
-        while let Some((g, inherited)) = self.contexts[c as usize].pending.pop() {
+        while let Some(&entry) = self.contexts[c as usize]
+            .log
+            .get(self.contexts[c as usize].fired)
+        {
+            self.contexts[c as usize].fired += 1;
+            let (g, inherited) = (entry & !INHERITED, entry & INHERITED != 0);
             let gi = g as usize;
             let clash = engine.disjoints_by_class[gi]
                 .iter()
@@ -1304,7 +1387,7 @@ impl<'a> Round<'a> {
             }
             for k in 0..self.contexts[c as usize].heirs.len() {
                 let heir = self.contexts[c as usize].heirs[k];
-                self.contexts[heir as usize].pending.push((g, true));
+                self.contexts[heir as usize].log.push(g | INHERITED);
                 self.queue(heir);
             }
         }
@@ -1325,47 +1408,60 @@ impl<'a> Round<'a> {
         let (base, class) = (ctx.base, ctx.class);
         let of_base = self.edges(base);
         let mut own = self.contexts[c as usize].edges.clone();
-        if class {
+        if class && !self.contexts[c as usize].linked {
+            self.contexts[c as usize].linked = true;
             own.extend(of_base.iter());
         }
         for e in &own {
             for &h in self.returned(e.target, e.role).iter() {
                 self.add(c, h, true);
             }
-            if let Some(&child) = self.class_of.get(&e.target) {
+            if let Some(child) = self.class_of[e.target as usize] {
                 self.link(c, e.role, child);
             }
         }
         if !self.pushing || self.contexts[c as usize].empty {
             return;
         }
-        let mut delta = self.contexts[c as usize].delta.clone();
-        let mut edges = own;
-        if !class {
-            edges.extend(of_base.iter());
-            if let Some(k) = self.heir_of(c) {
-                edges.extend(&k.edges);
-                delta.extend(&k.delta);
+        let heir_of = if class {
+            None
+        } else {
+            self.class_of[base as usize]
+        };
+        let more_edges = |c: u32| !self.contexts[c as usize].edges.is_empty();
+        let edges = if more_edges(c) || heir_of.is_some_and(more_edges) {
+            let mut edges = of_base.to_vec();
+            edges.extend(&self.contexts[c as usize].edges);
+            if let Some(k) = heir_of {
+                edges.extend(&self.contexts[k as usize].edges);
             }
-        }
-        edges.sort_unstable_by_key(|e| (e.role, e.target));
-        edges.dedup_by_key(|e| (e.role, e.target));
+            edges.sort_unstable_by_key(|e| (e.role, e.target));
+            edges.dedup_by_key(|e| (e.role, e.target));
+            edges.into()
+        } else {
+            of_base
+        };
         for same in edges.chunk_by(|a, b| a.role == b.role) {
             let role = same[0].role;
-            let mut more = Vec::new();
-            let pushers = self.pushers(role);
-            for &g in delta.iter().filter(|&&g| pushers.contains(g as usize)) {
-                self.pushed_by(g, role, &mut more);
+            let at = self.find_pushes(c, role);
+            let of_class = heir_of.map(|k| (k, self.find_pushes(k, role)));
+            let list = |(c, at): (u32, usize)| &self.contexts[c as usize].pushes[at].heads;
+            let (ours, theirs) = (list((c, at)), of_class.map(list));
+            let sizes = (ours.len(), theirs.map_or(0, Vec::len), same.len());
+            if self.contexts[c as usize].pushes[at].done == Some(sizes) {
+                continue;
             }
+            let mut more: Vec<u32> = ours
+                .iter()
+                .chain(theirs.into_iter().flatten())
+                .copied()
+                .collect();
+            self.contexts[c as usize].pushes[at].done = Some(sizes);
             more.extend(self.heads(base, role).iter());
-            let more = self.finish_heads(more);
+            more.sort_unstable();
+            more.dedup();
             for e in same {
-                let mut pushed: Vec<u32> = Vec::new();
-                for &h in more.iter() {
-                    if self.is_useful(e.target, h) && !self.class_holds(e.target, h) {
-                        pushed.push(h);
-                    }
-                }
+                let pushed = self.useful_at(e.target, &more);
                 if pushed.is_empty() {
                     continue;
                 }
@@ -1377,6 +1473,41 @@ impl<'a> Round<'a> {
                 }
             }
         }
+    }
+
+    /// Bring the entry of `c` for `role` up to date. Returns its place.
+    fn find_pushes(&mut self, c: u32, role: Signed) -> usize {
+        let ctx = &mut self.contexts[c as usize];
+        let at = if let Some(at) = ctx.pushes.iter().position(|p| p.role == role) {
+            at
+        } else {
+            ctx.pushes.push(Pushes {
+                role,
+                ..Pushes::default()
+            });
+            ctx.pushes.len() - 1
+        };
+        let from = ctx.pushes[at].seen;
+        if from == ctx.log.len() {
+            return at;
+        }
+        ctx.pushes[at].seen = ctx.log.len();
+        let pushers = self.pushers(role);
+        let mut more = Vec::new();
+        // What is inherited is in the list of the class.
+        for &g in &self.contexts[c as usize].log[from..] {
+            if g & INHERITED == 0 && pushers.contains(g as usize) {
+                self.pushed_by(g, role, &mut more);
+            }
+        }
+        if !more.is_empty() {
+            let more = self.finish_heads(more);
+            let heads = &mut self.contexts[c as usize].pushes[at].heads;
+            heads.extend(more.iter());
+            heads.sort_unstable();
+            heads.dedup();
+        }
+        at
     }
 
     /// Without the classes that others in the list are below. Only makes keys agree more often.
@@ -1446,7 +1577,7 @@ impl<'a> Round<'a> {
                 && !self.edges(x).is_empty()
                 && let Some(c) = self.new_context(x, true)
             {
-                self.class_of.insert(x, c);
+                self.class_of[x as usize] = Some(c);
                 self.contexts[c as usize].expand = true;
                 self.queue(c);
             }

@@ -193,6 +193,18 @@ impl Round<'_> {
                 break;
             }
         }
+        let n = u32::try_from(n).expect("fits");
+        self.found.matters = (0..n)
+            .filter(|&g| {
+                if a.can.contains(g as usize) {
+                    a.pushed.anywhere(g) || a.class.anywhere(g)
+                } else {
+                    self.read(g) || !self.told[g as usize].is_empty()
+                }
+            })
+            .map(|g| g as usize)
+            .collect();
+        self.found.can = std::mem::take(&mut a.can);
         // What is wanted everywhere is wanted by the classes.
         a.class.all.union_with(&a.pushed.all);
         self.wanted = a.pushed;
@@ -203,32 +215,48 @@ impl Round<'_> {
     /// The classes a context can have beyond the row of its base, and those of them that can
     /// bring an edge with them.
     fn reachable(&self) -> (FixedBitSet, Vec<u32>) {
-        let n = self.engine.num_total_classes;
-        let mut can = FixedBitSet::with_capacity(n);
+        let engine = self.engine;
+        let mut can = FixedBitSet::with_capacity(engine.num_total_classes);
         let mut told: HashSet<u32> = HashSet::new();
-        // As in `add`: the head, and whether an edge is the reason.
-        let mut seen: HashSet<(u32, bool)> = HashSet::new();
-        let mut todo: Vec<(u32, bool)> = self
+        let mut fired = FixedBitSet::with_capacity(engine.rules.conjunctive_triggers.len());
+        let mut heads: Vec<u32> = self
             .by_guard
             .iter()
             .flatten()
             .chain(&self.unguarded)
-            .map(|&(_, h)| (h, true))
+            .map(|&(_, h)| h)
             .collect();
-        while let Some((h, by_edge)) = todo.pop() {
-            if !seen.insert((h, by_edge)) {
-                continue;
-            }
+        heads.sort_unstable();
+        heads.dedup();
+        let mut todo: Vec<u32> = Vec::new();
+        for h in heads {
             for g in self.row(h) {
-                if !(self.told[g as usize].is_empty()
-                    || by_edge && g == h && self.inverse.markers.contains(&g))
-                {
+                // As in `add`: an edge is the reason for `h`.
+                let known = g == h && self.inverse.markers.contains(&g);
+                if !self.told[g as usize].is_empty() && !known {
                     told.insert(g);
                 }
                 if !can.put(g as usize) {
-                    for &t in &self.engine.conjunctive_by_body.by_body[g as usize] {
-                        let head = self.engine.rules.conjunctive_triggers[t].head;
-                        todo.push((head.index(), false));
+                    todo.push(g);
+                }
+            }
+        }
+        while let Some(g) = todo.pop() {
+            for &t in &engine.conjunctive_by_body.by_body[g as usize] {
+                if fired.put(t) {
+                    continue;
+                }
+                // What is above a body is there, or got there, with the body.
+                let t = &engine.rules.conjunctive_triggers[t];
+                for g in self.row(t.head.index()) {
+                    if t.bodies.iter().any(|b| self.below(b.index(), g)) {
+                        continue;
+                    }
+                    if !self.told[g as usize].is_empty() {
+                        told.insert(g);
+                    }
+                    if !can.put(g as usize) {
+                        todo.push(g);
                     }
                 }
             }

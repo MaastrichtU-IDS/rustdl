@@ -1778,18 +1778,15 @@ impl WorklistEngine {
                 ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
                 "inverse roles"
             );
-            let mut new = false;
-            for (x, h) in found.subsumers {
-                let (x, h) = (ClassId::new(x), ClassId::new(h));
-                new |= !self.subsumers.contains(x, h);
-                self.enqueue_subsumer(x, h);
-            }
-            for x in found.empty {
-                new |= !self.subsumers.unsatisfiable.contains(x as usize);
-                self.enqueue_unsat(ClassId::new(x));
-            }
-            if !new {
+            if found.subsumers.is_empty() && found.empty.is_empty() {
                 return found.late;
+            }
+            let before = self.subsumers.clone();
+            for &(x, h) in &found.subsumers {
+                self.enqueue_subsumer(ClassId::new(x), ClassId::new(h));
+            }
+            for &x in &found.empty {
+                self.enqueue_unsat(ClassId::new(x));
             }
             let late = deadline.is_some_and(|d| self.run_until(d));
             if deadline.is_none() {
@@ -1798,6 +1795,9 @@ impl WorklistEngine {
             if late || found.late {
                 self.subsumers.inverse_cut = true;
                 return true;
+            }
+            if found.settled(&before, &self.subsumers) {
+                break;
             }
         }
         false

@@ -27,9 +27,9 @@ use owl_dl_core::{ClassId, RoleId};
 use wanted::Wanted;
 
 use crate::{
-    AtomicSubsumption, ConjunctiveTrigger, ElRules, ExistentialTrigger, TseitinAllocator,
-    WorklistEngine, build_signed_role_hierarchy, has_polarity_axioms, self_or_conjuncts,
-    self_restriction_roles_on_right,
+    AtomicSubsumption, ConjunctiveTrigger, ElRules, ExistentialTrigger, Subsumers,
+    TseitinAllocator, WorklistEngine, build_signed_role_hierarchy, has_polarity_axioms,
+    row_minus_all, self_or_conjuncts, self_restriction_roles_on_right,
 };
 
 /// `2·i` for the named role `i`, `2·i + 1` for its inverse.
@@ -743,6 +743,50 @@ pub(crate) struct Found {
     pub(crate) cut: bool,
     /// The deadline passed.
     pub(crate) late: bool,
+    /// What a context can have beyond the row of its base, and what a rule or an edge needs.
+    can: FixedBitSet,
+    matters: FixedBitSet,
+}
+
+impl Found {
+    /// Whether another round can find nothing, given the closure before and after the engine
+    /// took this one: every class has only gained what its context had.
+    pub(crate) fn settled(&self, before: &Subsumers, after: &Subsumers) -> bool {
+        let n = after.unsatisfiable.len();
+        let gain = |x: u32| {
+            row_minus_all(
+                &after.subsumers,
+                x as usize,
+                &[(&before.subsumers, x as usize)],
+            )
+        };
+        let gains: Vec<Vec<u32>> = (0u32..).take(n).map(gain).collect();
+        let empties = (0..n)
+            .filter(|&x| after.unsatisfiable.contains(x) && !before.unsatisfiable.contains(x));
+        let known: HashSet<usize> = self.empty.iter().map(|&x| x as usize).collect();
+        for x in empties {
+            if !known.contains(&x) || self.can.contains(x) {
+                return false;
+            }
+        }
+        for (x, gained) in (0u32..).zip(&gains) {
+            let at = self.subsumers.partition_point(|p| p.0 < x);
+            let found = self.subsumers[at..].iter().take_while(|p| p.0 == x);
+            let new = |d: &&u32| self.matters.contains(**d as usize);
+            for d in gained.iter().filter(new) {
+                // Contexts that have `x` would have to learn of `d`.
+                if self.can.contains(x as usize)
+                    || !found.clone().any(|&(_, h)| {
+                        after.subsumers.contains(h as usize, *d)
+                            && gains[h as usize].binary_search(d).is_err()
+                    })
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
 }
 
 struct Round<'a> {
@@ -765,6 +809,8 @@ struct Round<'a> {
     heads_of: HashMap<(u32, Signed), Rc<[u32]>>,
     returned_of: HashMap<(u32, Signed), Rc<[u32]>>,
     markers_of: HashMap<(Signed, u32), Rc<[u32]>>,
+    /// By role, the classes that say something about its successors.
+    pushers: HashMap<Signed, Rc<FixedBitSet>>,
     contexts: Vec<Context>,
     /// The contexts of classes.
     class_of: HashMap<u32, u32>,
@@ -830,6 +876,7 @@ impl<'a> Round<'a> {
             heads_of: HashMap::new(),
             returned_of: HashMap::new(),
             markers_of: HashMap::new(),
+            pushers: HashMap::new(),
             contexts: Vec::new(),
             class_of: HashMap::new(),
             by_key: HashMap::new(),
@@ -941,6 +988,18 @@ impl<'a> Round<'a> {
         let out = self.finish_heads(out);
         self.returned_of.insert((x, r), out.clone());
         out
+    }
+
+    fn pushers(&mut self, r: Signed) -> Rc<FixedBitSet> {
+        if let Some(p) = self.pushers.get(&r) {
+            return p.clone();
+        }
+        let says = |list: &Vec<(Signed, u32)>| list.iter().any(|&(s, _)| self.is_sub(flip(r), s));
+        let by_guard = self.by_guard.iter().enumerate();
+        let p = by_guard.filter(|(_, list)| says(list)).map(|(g, _)| g);
+        let p: Rc<FixedBitSet> = Rc::new(p.collect());
+        self.pushers.insert(r, p.clone());
+        p
     }
 
     /// The heads of the triggers `∃σ.g ⊑ H` with `r⁻ ⊑ σ`.
@@ -1071,12 +1130,18 @@ impl<'a> Round<'a> {
 
     /// The context `(base, pushed)`, or `None` at the bound.
     fn context(&mut self, base: u32, pushed: Vec<u32>) -> Option<u32> {
-        let key = (base, pushed.into_boxed_slice());
+        let raw = (base, pushed.into_boxed_slice());
+        if let Some(&c) = self.by_key.get(&raw) {
+            return Some(c);
+        }
+        let key = (base, self.reduced(&raw.1));
         if let Some(&c) = self.by_key.get(&key) {
+            self.by_key.insert(raw, c);
             return Some(c);
         }
         let c = self.new_context(base, false)?;
         let pushed = key.1.clone();
+        self.by_key.insert(raw, c);
         self.by_key.insert(key, c);
         if let Some(&class) = self.class_of.get(&base) {
             self.contexts[class as usize].heirs.push(c);
@@ -1288,7 +1353,8 @@ impl<'a> Round<'a> {
         for same in edges.chunk_by(|a, b| a.role == b.role) {
             let role = same[0].role;
             let mut more = Vec::new();
-            for &g in &delta {
+            let pushers = self.pushers(role);
+            for &g in delta.iter().filter(|&&g| pushers.contains(g as usize)) {
                 self.pushed_by(g, role, &mut more);
             }
             more.extend(self.heads(base, role).iter());
@@ -1303,7 +1369,6 @@ impl<'a> Round<'a> {
                 if pushed.is_empty() {
                     continue;
                 }
-                let pushed = self.reduced(pushed);
                 if let Some(child) = self.context(e.target, pushed) {
                     self.link(c, role, child);
                 }
@@ -1315,9 +1380,9 @@ impl<'a> Round<'a> {
     }
 
     /// Without the classes that others in the list are below. Only makes keys agree more often.
-    fn reduced(&self, pushed: Vec<u32>) -> Vec<u32> {
+    fn reduced(&self, pushed: &[u32]) -> Box<[u32]> {
         if pushed.len() > 64 {
-            return pushed;
+            return pushed.into();
         }
         let implied = |h: u32| {
             pushed

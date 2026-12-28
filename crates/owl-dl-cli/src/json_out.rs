@@ -95,7 +95,8 @@ pub(crate) fn conversion_block_for_roles(
 ///   wedge `Sat` label.
 ///
 /// Not counted: decisions read off a row that `RUSTDL_SKIP_PROVEN_SEARCHES=1` certified
-/// (`proven_row_sat_hits`, `proven_row_pruned`). No wedge ran for those classes. That
+/// (`proven_row_sat_hits`, `proven_row_pruned`) or off the checked model of
+/// `RUSTDL_SHARED_MODEL=1` (`shared_model_sat_hits`, `shared_model_pruned`). No wedge ran for those classes. That
 /// does not raise `completeness_guaranteed`, which stays `false` even when this reads 0
 /// because every class was certified.
 ///
@@ -243,6 +244,11 @@ pub(crate) struct ClassifyJson {
     /// Added without a `schema_version` bump.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) wedge_block_validation: Option<WedgeBlockValidationJson>,
+    /// `RUSTDL_SHARED_MODEL=1` (experimental, off by default): what one checked finite model
+    /// contributed. Absent with the flag off. See [`SharedModelJson`]. Added without a
+    /// `schema_version` bump.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) shared_model: Option<SharedModelJson>,
     /// #712: main-tableau `Sat`s in this run that rested on any pair block in a context
     /// whose role chains the #671 encoding does not cover (a fallback such as the state
     /// cap, a late reader, or `RUSTDL_NONSIMPLE_ENCODE=0`). Pair blocking is not proven to
@@ -441,6 +447,39 @@ pub(crate) struct ClassifyJson {
     /// separate from `incomplete`; the command also prints a stderr note. Added without
     /// a `schema_version` bump.
     pub(crate) nonsimple_out_of_profile: usize,
+}
+
+/// `shared_model` in `classify --json` (`RUSTDL_SHARED_MODEL=1`).
+///
+/// The model is checked against the axioms of the input, so what is decided from it is not
+/// part of `trusted_sat_refutations`. It raises no guarantee either: with every class
+/// certified and no open pair, `completeness_guaranteed` still follows its own rules. A
+/// construction that was refused, cut by the deadline or stopped by one of its bounds does
+/// not set `incomplete`: the classes it leaves are searched as without the flag, and only a
+/// cut there does.
+#[derive(Serialize, Clone, Default)]
+pub(crate) struct SharedModelJson {
+    /// Classes with an element in a checked model, so satisfiable; their wedge search was
+    /// skipped (`RUSTDL_SKIP_PROVEN_SEARCHES` may have skipped it already).
+    pub(crate) certified: usize,
+    /// Pairs `C ⊑ D` of a certified `C` that the models leave open and saturation does not
+    /// prove: the only ones of those classes that need a test. An upper bound of the tests
+    /// (a pair with an empty `D`, or below a refuted superclass, is not tested).
+    pub(crate) open_pairs: usize,
+    /// Decisions "not subsumed" taken from the models. Like `trusted_sat_refutations`, a
+    /// count of decisions, not of distinct pairs.
+    pub(crate) refuted_pairs: usize,
+    /// Classes for which the construction ran into a clash, and which were therefore
+    /// searched first. Not a result: such a class can be satisfiable.
+    pub(crate) clash_candidates: usize,
+    /// Why nothing was certified, `null` if something was: an axiom or expression that the
+    /// checker does not support (`refused: …`), an axiom conversion dropped, a bound or
+    /// deadline that stopped the construction or the check (`no model: …`), or that it was
+    /// not tried (`too few classes need a search`; `no class needed a search`: saturation
+    /// answered, or the run ended before).
+    pub(crate) not_used: Option<String>,
+    /// Wall time of construction and checks. Part of the label phase's time.
+    pub(crate) wall_ms: u64,
 }
 
 /// `wedge_block_validation` in `classify --json` and `consistent --json` (#661).
@@ -1252,6 +1291,14 @@ pub(crate) fn build_classify_json(
         relies_on_trusted_consistency: stats.relies_on_trusted_consistency,
         consistency_wedge_blocks_reverified: owl_dl_reasoner::consistency_wedge_blocks_reverified(),
         wedge_block_validation: wedge_block_validation_json(Some(&stats)),
+        shared_model: stats.shared_model.as_ref().map(|m| SharedModelJson {
+            certified: m.certified,
+            open_pairs: m.open_pairs,
+            refuted_pairs: stats.shared_model_pruned,
+            clash_candidates: m.clash_candidates,
+            not_used: m.not_used.clone(),
+            wall_ms: m.wall_ms,
+        }),
         unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
         trusted_sat_refutations: trusted_sat_risk(&stats),
         completeness_guaranteed: h.completeness_guaranteed(),
@@ -1306,6 +1353,7 @@ pub(crate) fn parse_timed_out_classify_json() -> ClassifyJson {
         wedge_block_validation: wedge_block_validation_json(Some(
             &owl_dl_reasoner::ClassificationStats::default(),
         )),
+        shared_model: None,
         unencoded_chain_block_sats: 0,
         trusted_sat_refutations: 0,
         completeness_guaranteed: false,

@@ -63,6 +63,7 @@ A claim marked *unverified* has no record behind it.
 | H12 | HermiT | universal over the inverse of a declared inverse (#815) | misses three unsatisfiable classes | reproduced locally |
 | H13 | HermiT | a nested chain role also used inversely in another inclusion (#823) | misses one unsatisfiable class | reproduced locally |
 | H14 | HermiT | a chain into one of two equivalent roles, plus a second chain into the other | under-report | reproduced locally |
+| H15 | HermiT | an individual asserted to be one of two others (#902) | false types | reproduced locally |
 | KM1 | KM v170 | a range axiom beside a recursive chain `r0 ∘ r0 ∘ r3 ⊑ r3` | false subsumption | reproduced locally |
 
 Not defects, but often mistaken for one: see *Limits that are not defects* at the end.
@@ -693,6 +694,23 @@ finds it too.
 - **Guard.** As H12: exclude the answer by hand. Do not read HermiT's silence as a non-entailment.
 - **Found.** PR #841 review, generated file `g1659` (20 axioms), shrunk to 6 on 2026-12-26.
   Status: reproduced locally; not reported from here.
+
+### H15. An individual asserted to be one of two others: false types (#902)
+
+```
+Declaration(Class(:E))
+Declaration(NamedIndividual(:a)) Declaration(NamedIndividual(:b)) Declaration(NamedIndividual(:c))
+ClassAssertion(:E :c)
+ClassAssertion(ObjectOneOf(:a :b) :c)
+```
+
+- `isEntailed(ClassAssertion(:E :a))` is true. It is not entailed: `c` can be `b`. With
+  `ClassAssertion(ObjectComplementOf(:E) :a)` added, HermiT says consistent.
+- Found by the #902 fuzz, where it gave 32 facts too many in the first 3,000 ontologies.
+  Confirm a type that needs such an assertion by adding its negation and asking for
+  consistency.
+- The type query can also under-report, without a `ObjectOneOf`. In one fuzz case HermiT
+  gives `c : C` and `C ⊑ B`, but not `c : B`. With `c : ¬B` added it says inconsistent.
 
 ## KM
 

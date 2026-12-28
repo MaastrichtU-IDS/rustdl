@@ -34,7 +34,6 @@ name: Publish crates
 #   (rustdl was temporarily excluded for the 0.4.25 tag under the sequence below and
 #    is publishable again as of the manual first publish.)
 #   owl-dl-cb      - no dependents; deferred dead code.
-#   owl-dl-verify  - no publishable dependent; diagnostic-only.
 #   owl-dl-py      - published to PyPI by release-python.yml.
 #   owl-dl-bench   - internal dev tool, git-only dep.
 # FIRST-RELEASE SEQUENCE for a NEW crate name (why `rustdl` is excluded right now).

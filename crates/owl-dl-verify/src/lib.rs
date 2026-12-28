@@ -13,6 +13,7 @@
 pub mod eval;
 pub mod interp;
 pub mod model;
+pub mod shared_model;
 
 pub use interp::{Element, Interpretation};
 

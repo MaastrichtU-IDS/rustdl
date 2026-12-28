@@ -2415,6 +2415,7 @@ fn realize_tableau_internal_until(
     let mut precheck_witness = None;
     let hierarchy = classify_top_down_internal_capturing(
         internal,
+        None,
         pair_deadline_ms.map(std::time::Duration::from_millis),
         deadline,
         (pseudo_model_enabled() && crate::realize_witness_from_precheck_enabled())

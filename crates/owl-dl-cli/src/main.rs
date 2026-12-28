@@ -48,6 +48,7 @@ mod finite;
 mod incremental;
 mod json_out;
 mod report;
+mod shared_model;
 
 #[derive(Parser, Debug)]
 #[command(name = "rustdl", version, about = "OWL DL reasoner (rustdl)")]
@@ -608,6 +609,10 @@ enum Command {
         #[arg(long)]
         max_rounds: Option<usize>,
     },
+    /// Diagnostic: build one finite model for all classes and print what it certifies, what
+    /// stays open, and the cost. No other command uses it. Exit code 3: nothing certified.
+    #[command(hide = true)]
+    SharedModel(shared_model::Args),
 }
 
 /// The ontology serializations the CLI can read.
@@ -2199,6 +2204,24 @@ fn write_classification<W: Write>(out: &mut W, h: &Classification) -> std::io::R
             stats.proven_rows.len(),
             stats.proven_row_sat_hits,
             stats.proven_row_pruned,
+        )?;
+    }
+    if let Some(model) = &stats.shared_model {
+        writeln!(
+            out,
+            "# shared model: classes={} class_sat={} pruned={} open_pairs={} clash_candidates={} \
+             wall_ms={}{}",
+            model.certified,
+            stats.shared_model_sat_hits,
+            stats.shared_model_pruned,
+            model.open_pairs,
+            model.clash_candidates,
+            model.wall_ms,
+            model
+                .not_used
+                .as_ref()
+                .map(|why| format!(" (not used: {why})"))
+                .unwrap_or_default()
         )?;
     }
     // Phase line items, in execution order, each MEASURED DIRECTLY. These eight
@@ -4730,6 +4753,12 @@ fn run() -> Result<()> {
                 stats.largest_component as f64 / stats.num_classes as f64
             };
             println!("# dominance:  {:.1}%", dominance * 100.0);
+        }
+        Command::SharedModel(args) => {
+            let onto = parse_ofn(&args.file)?;
+            if !shared_model::execute(&args, &onto)? {
+                std::process::exit(3);
+            }
         }
         Command::VerifyEl {
             file,

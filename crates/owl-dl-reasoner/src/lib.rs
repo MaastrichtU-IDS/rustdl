@@ -62,6 +62,7 @@ mod realize;
 pub mod repair;
 mod rss_probe;
 mod rules_last;
+mod shared_model;
 mod union_find;
 mod unlowered_guard;
 
@@ -120,6 +121,7 @@ pub use realize::{
     realize_internal, realize_saturation_only, realize_saturation_only_internal,
 };
 pub use repair::{Repair, Repairs, find_repairs, find_repairs_prepared};
+pub use shared_model::{SharedModelStats, shared_model_enabled};
 #[doc(hidden)]
 pub use unlowered_guard::{CertifiedUnlowered, UnloweredReport, certified_unlowered};
 
@@ -5972,6 +5974,20 @@ pub(crate) enum LabelOrigin {
     /// #896: the main tableau's own model, in place of an invalid wedge one. No wedge
     /// `Sat`, so not counted as one, but not exempt from verification either.
     MainTableau,
+    /// An element of the model of [`mod@crate::shared_model`], checked against the source:
+    /// what it refutes is refuted, so nothing decided from it is trusted or verified. Unlike
+    /// a proven row, its labels can hold superclasses that are not entailed.
+    SharedModel,
+}
+
+impl LabelOrigin {
+    /// Whether an absent label is a proved non-subsumption.
+    pub(crate) fn is_proved(self) -> bool {
+        match self {
+            Self::ProvenRow | Self::SharedModel => true,
+            Self::Wedge | Self::MainTableau => false,
+        }
+    }
 }
 
 /// Per-class label heuristic oracle. Built by `HyperCache::classify_labels`

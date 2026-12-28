@@ -14850,6 +14850,12 @@ mod shared_filler_scan_tests {
         assert!(!concept_has_nominal_counting(&pool, no, &sizes));
         assert!(concept_has_complex_qualifier_counting(&pool, no));
         assert!(!concept_has_complex_qualifier_counting(&pool, free));
+        // This scan stops at the first nested bound, so share the filler without one.
+        let unbounded = (0..60).fold(free, |c, _| {
+            let (some, all) = (pool.some(r, c), pool.all(r, c));
+            pool.and([some, all])
+        });
+        assert!(!concept_has_complex_qualifier_counting(&pool, unbounded));
     }
 }
 

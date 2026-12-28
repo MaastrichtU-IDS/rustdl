@@ -674,6 +674,23 @@ mod tests {
         }
     }
 
+    /// The complement of a filler shared by `∃` and `∀` is also taken once.
+    #[test]
+    fn the_complement_of_a_shared_filler_is_taken_once() {
+        let mut p = pool();
+        let r = Role::named(RoleId::new(0));
+        let leaf = p.atomic(ClassId::new(0));
+        let c = (0..60).fold(leaf, |c, _| {
+            let (some, all) = (p.some(r, c), p.all(r, c));
+            p.and([some, all])
+        });
+        let mut memo = NnfMemo::default();
+        let not = memo.complement(c, &mut p);
+        assert_eq!(memo.steps, 3 * 60, "one `⊓`, one `∃`, one `∀` a level");
+        assert!(is_nnf(not, &p));
+        assert_eq!(memo.complement(not, &mut p), c);
+    }
+
     /// One memo serves both polarities of the same expression without mixing them up.
     #[test]
     fn a_memo_keeps_the_polarities_apart() {

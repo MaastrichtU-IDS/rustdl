@@ -104,6 +104,11 @@ All notable changes to rustdl are documented here. Format is based on
   replay returns Sat (#877).
 - Fixed missed subsumptions, empty classes and inconsistencies when reflexivity
   or a functional role follows through multiple inverse property declarations (#883).
+- Nested `ObjectExactCardinality` no longer doubles time and memory with every level, in
+  any command: 22 levels took 43 CPU-seconds and 5 GB, and 300 now take a fraction
+  of a second. Each level's filler is processed once instead of once for each of its two
+  bounds. A converted axiom that is written back, as in `prove --json`, shows an exact
+  cardinality as one again, not as an intersection of a minimum and a maximum (#900).
 
 ### Performance
 - Saturation is faster on ontologies with many role-chain, transitive-role or

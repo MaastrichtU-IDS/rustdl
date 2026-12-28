@@ -4552,55 +4552,30 @@ fn cb_concept_features(
     internal: &InternalOntology,
     out: &mut std::collections::BTreeSet<String>,
 ) {
-    owl_dl_core::nesting::deep(|| {
-        match internal.concepts.get(c) {
-            ConceptExpr::Top | ConceptExpr::Bot => {}
-            ConceptExpr::Atomic(cid) => {
-                if owl_dl_core::is_dkey_iri(internal.vocabulary.class_iri(*cid)) {
-                    out.insert("DKey".to_string());
-                }
+    // The fillers count too: a `∀r.(A ⊔ B)` is BOTH All and Or, and a fragment-coverage
+    // count that saw only the outermost would over-credit an ALC-without-disjunction engine.
+    internal.concepts.any_subconcept(c, |expr| {
+        let feature = match expr {
+            ConceptExpr::Atomic(cid)
+                if owl_dl_core::is_dkey_iri(internal.vocabulary.class_iri(*cid)) =>
+            {
+                "DKey"
             }
-            ConceptExpr::And(ops) => {
-                for op in ops {
-                    cb_concept_features(*op, internal, out);
-                }
-            }
-            ConceptExpr::Some(_, body) => cb_concept_features(*body, internal, out),
-            // Recurse into the fillers too: a `∀r.(A ⊔ B)` is BOTH All and Or, and
-            // a fragment-coverage count that saw only the outermost would
-            // over-credit an ALC-without-disjunction engine.
-            ConceptExpr::Or(ops) => {
-                out.insert("Or".to_string());
-                for op in ops {
-                    cb_concept_features(*op, internal, out);
-                }
-            }
-            ConceptExpr::Not(b) => {
-                out.insert("Not".to_string());
-                cb_concept_features(*b, internal, out);
-            }
-            ConceptExpr::All(_, b) => {
-                out.insert("All".to_string());
-                cb_concept_features(*b, internal, out);
-            }
-            ConceptExpr::Min(_, _, b) | ConceptExpr::Max(_, _, b) => {
-                out.insert(
-                    if matches!(internal.concepts.get(c), ConceptExpr::Min(_, _, _)) {
-                        "Min"
-                    } else {
-                        "Max"
-                    }
-                    .to_string(),
-                );
-                cb_concept_features(*b, internal, out);
-            }
-            ConceptExpr::Nominal(_) => {
-                out.insert("Nominal".to_string());
-            }
-            ConceptExpr::SelfRestriction(_) => {
-                out.insert("Self".to_string());
-            }
-        }
+            ConceptExpr::Top
+            | ConceptExpr::Bot
+            | ConceptExpr::Atomic(_)
+            | ConceptExpr::And(_)
+            | ConceptExpr::Some(..) => return false,
+            ConceptExpr::Or(_) => "Or",
+            ConceptExpr::Not(_) => "Not",
+            ConceptExpr::All(..) => "All",
+            ConceptExpr::Min(..) => "Min",
+            ConceptExpr::Max(..) => "Max",
+            ConceptExpr::Nominal(_) => "Nominal",
+            ConceptExpr::SelfRestriction(_) => "Self",
+        };
+        out.insert(feature.to_string());
+        false
     });
 }
 

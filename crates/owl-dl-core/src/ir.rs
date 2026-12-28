@@ -177,6 +177,17 @@ pub enum ConceptExpr {
     Max(u32, Role, ConceptId),
 }
 
+/// What [`ConceptPool::visit_subconcepts`] does after a visit.
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+pub enum Visit {
+    /// Go on to the operands of this expression.
+    Operands,
+    /// Leave its operands out (another parent may still lead to them).
+    Skip,
+    /// End the walk.
+    Stop,
+}
+
 /// Interning arena for [`ConceptExpr`].
 ///
 /// Maintains a 1:1 bijection between distinct concept expressions and
@@ -311,6 +322,66 @@ impl ConceptPool {
     #[must_use]
     pub fn get(&self, id: ConceptId) -> &ConceptExpr {
         &self.by_id[id.0 as usize]
+    }
+
+    /// Calls `visit` once on `root` and on every distinct sub-expression of it that is
+    /// reached through visited parents answering [`Visit::Operands`], parents first and
+    /// operands in order. Returns whether a call answered [`Visit::Stop`].
+    ///
+    /// Use this (or a memo keyed by [`ConceptId`]) for any walk over a concept. The pool
+    /// shares sub-expressions, and `= n R.C` is stored as `≥n R.C ⊓ ≤n R.C` with one `C`, so
+    /// a recursion that walks the *tree* takes `2^d` steps on `d` nested exact
+    /// cardinalities (#900). It keeps its own stack, so the depth of the concept does not matter.
+    pub fn visit_subconcepts(
+        &self,
+        root: ConceptId,
+        mut visit: impl FnMut(&ConceptExpr) -> Visit,
+    ) -> bool {
+        let mut seen: hashbrown::HashSet<ConceptId> = hashbrown::HashSet::new();
+        let mut stack: Vec<ConceptId> = Vec::new();
+        let mut next = Some(root);
+        while let Some(id) = next {
+            let expr = self.get(id);
+            let operands: &[ConceptId] = match expr {
+                ConceptExpr::Top
+                | ConceptExpr::Bot
+                | ConceptExpr::Atomic(_)
+                | ConceptExpr::Nominal(_)
+                | ConceptExpr::SelfRestriction(_) => &[],
+                ConceptExpr::And(xs) | ConceptExpr::Or(xs) => xs,
+                ConceptExpr::Not(x)
+                | ConceptExpr::Some(_, x)
+                | ConceptExpr::All(_, x)
+                | ConceptExpr::Min(_, _, x)
+                | ConceptExpr::Max(_, _, x) => std::slice::from_ref(x),
+            };
+            // A lone leaf, the common case, allocates nothing.
+            if (operands.is_empty() && stack.is_empty() && seen.is_empty()) || seen.insert(id) {
+                match visit(expr) {
+                    Visit::Operands => stack.extend(operands.iter().rev()),
+                    Visit::Skip => {}
+                    Visit::Stop => return true,
+                }
+            }
+            next = stack.pop();
+        }
+        false
+    }
+
+    /// Whether `test` holds for `root` or a sub-expression of it, each distinct one tested at
+    /// most once ([`Self::visit_subconcepts`]).
+    pub fn any_subconcept(
+        &self,
+        root: ConceptId,
+        mut test: impl FnMut(&ConceptExpr) -> bool,
+    ) -> bool {
+        self.visit_subconcepts(root, |expr| {
+            if test(expr) {
+                Visit::Stop
+            } else {
+                Visit::Operands
+            }
+        })
     }
 
     fn intern_raw(&mut self, expr: ConceptExpr) -> ConceptId {
@@ -752,5 +823,58 @@ mod tests {
             "bot_id_cache_hits should increment on cached calls; \
              before={before} after={after}"
         );
+    }
+
+    /// #900: a shared sub-expression is visited once, so `d` nested `≥n ⊓ ≤n` pairs cost
+    /// `3d + 1` visits, not `2^d`.
+    #[test]
+    fn subconcepts_are_visited_once_in_order() {
+        let mut p = ConceptPool::new();
+        let r = Role::named(RoleId::new(0));
+        let leaf = p.atomic(ClassId::new(0));
+        let depth = 300;
+        let nested = (0..depth).fold(leaf, |c, _| {
+            let (least, most) = (p.min(2, r, c), p.max(2, r, c));
+            p.and([least, most])
+        });
+        let mut seen = Vec::new();
+        assert!(!p.visit_subconcepts(nested, |e| {
+            seen.push(e.clone());
+            Visit::Operands
+        }));
+        assert_eq!(seen.len(), 3 * depth + 1);
+        assert_eq!(&seen[0], p.get(nested), "parents first");
+        assert!(matches!(seen[1], ConceptExpr::Min(..)), "operands in order");
+        assert!(p.any_subconcept(nested, |e| matches!(e, ConceptExpr::Atomic(_))));
+        assert!(!p.any_subconcept(nested, |e| matches!(e, ConceptExpr::Nominal(_))));
+    }
+
+    #[test]
+    fn a_skipped_expression_hides_only_its_own_path() {
+        let mut pool = ConceptPool::new();
+        let r = Role::named(RoleId::new(0));
+        let [a, b] = [0, 1].map(|i| pool.atomic(ClassId::new(i)));
+        let either = pool.or([a, b]);
+        let some = pool.some(r, a);
+        let whole = pool.and([either, some]);
+        let mut names = Vec::new();
+        let stopped = pool.visit_subconcepts(whole, |expr| {
+            if let ConceptExpr::Atomic(id) = expr {
+                names.push(id.index());
+            }
+            if matches!(expr, ConceptExpr::Or(_)) {
+                Visit::Skip
+            } else {
+                Visit::Operands
+            }
+        });
+        assert!(!stopped);
+        assert_eq!(names, [0], "`a` through `∃r.a`, `b` not at all");
+        let mut visits = 0;
+        assert!(pool.visit_subconcepts(whole, |_| {
+            visits += 1;
+            Visit::Stop
+        }));
+        assert_eq!(visits, 1);
     }
 }

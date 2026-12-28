@@ -65,6 +65,8 @@ All notable changes to rustdl are documented here. Format is based on
   with nominals can still lose answers at either level.
 
 ### Fixed
+- `property-values`, `realize --properties` and Python's `materialize_*` no longer list edges of the
+  internal helper roles (`urn:rustdl-aux-role:…`) that a chain of three or more properties is split into.
 - `consistent` and `classify` find inconsistencies, and `realize` finds types, that travel
   from individual to individual through an inverse or symmetric role. The hypertableau did
   not retry a rule when the class it needs arrived at a neighbour on the other side of a

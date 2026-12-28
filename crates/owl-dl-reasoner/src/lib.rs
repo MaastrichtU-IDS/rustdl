@@ -258,24 +258,46 @@ fn object_property_assertions_checked(
     }
 }
 
-/// [`materialize_object_property_assertions`] on an already-converted ontology,
-/// with the #313 guard but without #369's lazy consistency check: the seed of
-/// `inferred_object_property_values`, which checks on its own prepared ontology.
-///
-/// # Errors
-/// [`ReasonError::Inconsistent`] when the #313 guard finds a clash.
-pub(crate) fn materialize_object_property_assertions_from(
+/// [`materialize_object_property_assertions`] on an already-converted ontology, with the
+/// #313 guard but without #369's lazy consistency check.
+fn materialize_object_property_assertions_from(
+    internal: &InternalOntology,
+) -> Result<Vec<(String, String, String)>, ReasonError> {
+    let mut out = object_property_seed(internal)?;
+    out.retain(|(_, p, _)| !is_helper_role(p));
+    Ok(out)
+}
+
+/// Whether conversion made this role up for a leg of a longer chain.
+pub(crate) fn is_helper_role(iri: &str) -> bool {
+    iri.starts_with(owl_dl_core::nonsimple::AUX_ROLE_PREFIX)
+}
+
+/// The seed of `inferred_object_property_values`, which checks consistency on its own
+/// prepared ontology. With the edges of helper roles ([`is_helper_role`]): they link
+/// individuals that are worth a probe, but must not be reported.
+pub(crate) fn object_property_seed(
     internal: &InternalOntology,
 ) -> Result<Vec<(String, String, String)>, ReasonError> {
     let result = abox_saturation::saturate_abox_consistency(internal);
     if result.clash || query_kb_inconsistent_beyond_abox(internal) {
         return Err(ReasonError::Inconsistent);
     }
-    Ok(object_property_assertions_of(internal, &result))
+    Ok(named_edges(internal, &result))
 }
 
-/// The named object assertions of an `ABox` saturation, sorted.
+/// The object assertions of an `ABox` saturation, sorted, without helper roles.
 fn object_property_assertions_of(
+    internal: &InternalOntology,
+    result: &abox_saturation::SaturationResult,
+) -> Vec<(String, String, String)> {
+    let mut out = named_edges(internal, result);
+    out.retain(|(_, p, _)| !is_helper_role(p));
+    out
+}
+
+/// The edges of an `ABox` saturation between named individuals, sorted.
+fn named_edges(
     internal: &InternalOntology,
     result: &abox_saturation::SaturationResult,
 ) -> Vec<(String, String, String)> {

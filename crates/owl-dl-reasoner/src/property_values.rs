@@ -527,9 +527,10 @@ pub fn inferred_object_property_values<A: ForIRI>(
     // returns `Err(Inconsistent)` on a clash. #369's lazy check runs once, below,
     // on the prepared ontology, not on the seed.
     let internal = convert_ontology(onto)?;
-    let seed = crate::materialize_object_property_assertions_from(&internal)?;
+    let seed = crate::object_property_seed(&internal)?;
     let mut seed_set: HashSet<(String, String, String)> = seed.iter().cloned().collect();
     let mut triples = seed.clone();
+    triples.retain(|(_, p, _)| !crate::is_helper_role(p));
     let object_properties = named_object_properties(&internal);
 
     // Honest `incomplete` initialization (review Fix 2, "proper" pass): gate

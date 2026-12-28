@@ -1333,7 +1333,8 @@ impl<'a> Build<'a> {
         children: &mut [Vec<u32>],
     ) {
         let rules = self.rules;
-        if self.alone {
+        // Which successors to share is a choice: before those, a clash here would be none.
+        if !self.choosing {
             return;
         }
         let bounds: Vec<(u32, u32, u32)> = self.props[x as usize]
@@ -1671,6 +1672,11 @@ impl<'a> Constructor<'a> {
             let mut b = self.start.clone();
             b.reverse = reverse;
             b.avoid = Rc::new(avoid);
+            for e in 0..b.props.len() {
+                if b.props[e].iter().any(|p| b.rules.bounds.contains_key(p)) {
+                    b.touch(small(e));
+                }
+            }
             b.run(cost)?;
             cost.choice_rounds += 1;
             cost.contexts = cost.contexts.max(b.props.len());

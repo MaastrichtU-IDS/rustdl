@@ -100,6 +100,25 @@ impl CeVerdict {
         }
     }
 
+    /// The verdict with what `stats` says about it.
+    fn from_stats(holds: bool, stats: QueryStats, dropped: DroppedAxioms) -> Self {
+        let (incomplete, completeness_guaranteed) = verdict_flags(stats, false);
+        Self {
+            holds,
+            incomplete,
+            completeness_guaranteed,
+            relies_on_trusted_consistency: stats.relies_on_trusted_consistency,
+            consistency_undetermined: stats.consistency_undetermined,
+            no_verdict: stats.no_verdict,
+            dropped,
+            universal_role_ordinary: stats.universal_role_ordinary,
+            data_case_split_risk: stats.data_case_split_risk,
+            complex_disjoint_unverified: stats.complex_disjoint_unverified,
+            string_check_incomplete: stats.string_check_incomplete,
+            unencoded_chain_block_sats: 0,
+        }
+    }
+
     /// Whether the query holds.
     #[must_use]
     pub fn holds(&self) -> bool {
@@ -465,6 +484,18 @@ fn class_expression_satisfiable_unwrapped<A: ForIRI>(
         let dropped = internal.dropped.clone();
         let uro = owl_dl_core::top_bottom_roles::universal_role_ordinary(&internal);
         let dcs = owl_dl_core::convert::data_case_split_risk(&internal);
+        // Where they can, first look for a model without them that satisfies them.
+        let found = crate::rules_last::rules_last_query(
+            &internal,
+            internal.vocabulary.class_id(PROBE_IRI),
+            None,
+            closure.as_ref(),
+        );
+        if let Some(found) = found {
+            let (holds, stats) =
+                crate::rules_last_answer(&internal, found, false, "class_expression_satisfiable")?;
+            return Ok(CeVerdict::from_stats(holds, stats, dropped));
+        }
         // Without the SWRL rules where these cannot matter. (An expression with a nominal,
         // the universal role or a class of listed individuals turns that off in conversion.)
         let (internal, closure, ruled) = crate::beside_rules(internal, closure, None);
@@ -550,6 +581,22 @@ fn class_expression_entailed_subclass_unwrapped<A: ForIRI>(
         let dropped = internal.dropped.clone();
         let uro = owl_dl_core::top_bottom_roles::universal_role_ordinary(&internal);
         let dcs = owl_dl_core::convert::data_case_split_risk(&internal);
+        // Where they can, first look for a model without them that satisfies them.
+        let found = crate::rules_last::rules_last_query(
+            &internal,
+            internal.vocabulary.class_id(PROBE_IRI),
+            internal.vocabulary.class_id(PROBE_IRI_2),
+            closure.as_ref(),
+        );
+        if let Some(found) = found {
+            let (holds, stats) = crate::rules_last_answer(
+                &internal,
+                found,
+                true,
+                "class_expression_entailed_subclass",
+            )?;
+            return Ok(CeVerdict::from_stats(holds, stats, dropped));
+        }
         // Without the SWRL rules where these cannot matter. (An expression with a nominal,
         // the universal role or a class of listed individuals turns that off in conversion.)
         let (internal, closure, ruled) = crate::beside_rules(internal, closure, None);

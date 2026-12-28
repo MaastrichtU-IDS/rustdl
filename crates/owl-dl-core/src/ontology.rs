@@ -181,6 +181,8 @@ pub struct InternalOntology {
     pub beside: Option<std::sync::Arc<InternalOntology>>,
     /// Classes whose own superclasses `beside` may miss.
     pub beside_except: Vec<ClassId>,
+    /// The applied SWRL rules, to be checked on a model of the ontology without them.
+    pub rule_check: Option<std::sync::Arc<crate::rules::RuleCheck>>,
 }
 
 /// #645: one axiom the data-capacity fold rewrote.

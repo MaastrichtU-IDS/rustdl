@@ -1,0 +1,715 @@
+//! Consistency of an ontology with SWRL rules, by a model of it without them.
+//!
+//! The wedge looks for a model of the ontology without its rules. If every rule instance over
+//! the named individuals holds in that model, it is a model of the whole, and the answer is
+//! "consistent" with the trust that a wedge model has anywhere else. No axiom that stands for a
+//! rule enters an engine.
+//!
+//! If the body of an instance (possibly) holds and its head is not there, the head is asserted
+//! and the wedge asked again. Such an assertion need not follow, but a model of more axioms is
+//! still a model of these. So:
+//!
+//! - a model that passes the check proves consistency, whatever was asserted;
+//! - a clash proves inconsistency only as long as nothing was asserted;
+//! - everything else is [`RulesLast::Open`], and the caller reasons with the lowered rules.
+//!
+//! # Reading a model
+//!
+//! Bodies are read generously and heads strictly, so an atom in doubt can only make an instance
+//! look violated:
+//!
+//! - *Classes.* A class is in the label of an individual's node or does not hold there. Class
+//!   expressions have a name (`owl_dl_core::rules::RuleCheck`) that the engine derives like
+//!   any other class.
+//! - *Roles.* In the model a role holds its edges, those of its sub-roles, and what
+//!   transitivity and chains compose. The composition is computed here from the role axioms.
+//!   For bodies it runs over the whole graph with blocked nodes identified with their possible
+//!   blockers ([`ModelView::folded`]), which covers every path of the unravelled model,
+//!   through unnamed elements too. For heads it runs over edges between named individuals only.
+//! - *Equality.* Two individuals are equal iff they share a node.
+
+use std::collections::{HashMap, HashSet};
+use std::time::Instant;
+
+use owl_dl_core::InternalOntology;
+use owl_dl_core::ir::{ClassId, IndividualId, Role, RoleId};
+use owl_dl_core::ontology::{Axiom, SubRolePath};
+use owl_dl_core::rules::{CheckHead, CheckRule, CheckTerm, RuleCheck};
+use owl_dl_tableau::hyper::HyperResult;
+use owl_dl_tableau::model_view::ModelView;
+
+use crate::{ConsistencyCache, WedgeWitness, wedge_input};
+
+/// Times the wedge is asked before the lowered rules decide.
+const ROUNDS: usize = 12;
+/// Steps of one check: role pairs derived, and candidates tried for a variable.
+const STEPS: usize = 20_000_000;
+/// Assertions added in all.
+const ASSERTIONS: usize = 100_000;
+
+/// `RUSTDL_RULES_LAST` (**default ON**, `=0` reverts): look for a model without the SWRL rules
+/// and check them on it, before reasoning with the axioms they are lowered to.
+#[must_use]
+pub(crate) fn rules_last_enabled() -> bool {
+    std::env::var_os("RUSTDL_RULES_LAST").is_none_or(|v| v != "0")
+}
+
+/// A model of an ontology with its rules.
+pub(crate) struct RulesModel {
+    /// The classes of each individual, by id, and what may make the wedge's reading of the
+    /// ontology incomplete.
+    pub(crate) witness: WedgeWitness,
+    /// [`ConsistencyCache::weaker_kb_gaps`].
+    pub(crate) gaps: (usize, usize),
+}
+
+pub(crate) enum RulesLast {
+    Consistent(Box<RulesModel>),
+    Inconsistent,
+    Open,
+}
+
+/// An individual no query or ontology names, for the class a query asks about.
+const PROBE: &str = "urn:rustdl-anon:rules-last";
+
+/// What a model must have besides, for a query.
+#[derive(Clone, Copy)]
+pub(crate) struct Probe {
+    /// Which element it is about: this individual, or some unnamed one.
+    of: Option<IndividualId>,
+    within: Option<ClassId>,
+    outside: Option<ClassId>,
+}
+
+/// Decide the consistency of `internal`, or of `internal` with `probe`. `Inconsistent` is about
+/// both together.
+pub(crate) fn rules_last(
+    internal: &InternalOntology,
+    probe: Option<Probe>,
+    deadline: Option<Instant>,
+) -> RulesLast {
+    let Some(check) = internal.rule_check.as_ref().filter(|_| applies(internal)) else {
+        return RulesLast::Open;
+    };
+    let started = Instant::now();
+    let own = started + std::time::Duration::from_millis(crate::consistency_fallback_ms());
+    let deadline = deadline.map_or(own, |d| d.min(own));
+    let mut rounds = 0;
+    let result = decide(check, probe, deadline, &mut rounds);
+    if std::env::var_os("RUSTDL_TRACE").is_some() {
+        let verdict = match &result {
+            RulesLast::Consistent(_) => "consistent",
+            RulesLast::Inconsistent => "inconsistent",
+            RulesLast::Open => "open",
+        };
+        eprintln!(
+            "rules last: {verdict} after {rounds} round(s), {} ms, probe={}",
+            started.elapsed().as_millis(),
+            probe.is_some()
+        );
+    }
+    result
+}
+
+/// Whether some element of a model of `internal` is in `sub` (if any) and not in `sup` (if any):
+/// the answer to a class query that the rules can matter to. `None` leaves it to the caller.
+///
+/// `Some(false)` is also the answer when `internal` has no model.
+///
+/// A wedge that dropped a clause gives no answer here: the caller has an engine that did not.
+pub(crate) fn rules_last_query(
+    internal: &InternalOntology,
+    sub: Option<ClassId>,
+    sup: Option<ClassId>,
+    closure: Option<&owl_dl_saturation::Subsumers>,
+) -> Option<bool> {
+    // The rules cannot change this answer, or the EL closure has it: the usual route reports
+    // more about it.
+    let derived = |c: &owl_dl_saturation::Subsumers| {
+        sub.is_some_and(|b| c.is_unsatisfiable(b) || sup.is_some_and(|p| c.contains(b, p)))
+    };
+    if internal.beside_rules_for(sub).is_some()
+        || closure.is_some_and(derived)
+        || crate::classify::is_pure_el(internal)
+    {
+        return None;
+    }
+    let probe = Probe {
+        of: None,
+        within: sub,
+        outside: sup,
+    };
+    match rules_last(internal, Some(probe), None) {
+        RulesLast::Consistent(m) if m.gaps == (0, 0) => Some(true),
+        RulesLast::Inconsistent => Some(false),
+        RulesLast::Consistent(_) | RulesLast::Open => None,
+    }
+}
+
+/// What the rules may add to a classification without them: each class of `classes` in
+/// [`InternalOntology::beside_except`] against each one of `classes` that `known` does not
+/// already have above it. `Some(n)`: nothing, by `n` pairs with a counter-model. `None`:
+/// some pair is entailed or open.
+///
+/// `model`: the classes of each individual in a model with the rules.
+pub(crate) fn listed_classes_unchanged(
+    internal: &InternalOntology,
+    model: &WedgeWitness,
+    classes: &[ClassId],
+    known: impl Fn(ClassId, ClassId) -> bool,
+    deadline: Option<Instant>,
+) -> Option<usize> {
+    let own = Instant::now() + std::time::Duration::from_millis(crate::consistency_fallback_ms());
+    let deadline = Some(deadline.map_or(own, |d| d.min(own)));
+    let mut refuted = 0;
+    for &c in internal
+        .beside_except
+        .iter()
+        .filter(|c| classes.contains(c))
+    {
+        let mut open: Vec<ClassId> = classes.iter().copied().filter(|&d| !known(c, d)).collect();
+        refuted += open.len();
+        // Every listed individual is in the class in every model.
+        let members = |model: &WedgeWitness| -> Vec<usize> {
+            let types = model.0.iter().enumerate();
+            types
+                .filter(|(_, t)| t.contains(&c))
+                .map(|(i, _)| i)
+                .collect()
+        };
+        let listed = members(model);
+        open.retain(|d| listed.iter().all(|&i| model.0[i].contains(d)));
+        while let Some(&d) = open.first() {
+            if std::env::var_os("RUSTDL_TRACE").is_some() {
+                let iri = |c| internal.vocabulary.class_iri(c);
+                eprintln!("rules last: is {} below {}?", iri(c), iri(d));
+            }
+            let other = listed.iter().find_map(|&i| {
+                let probe = Probe {
+                    of: Some(IndividualId::new(u32::try_from(i).ok()?)),
+                    within: Some(c),
+                    outside: Some(d),
+                };
+                match rules_last(internal, Some(probe), deadline) {
+                    RulesLast::Consistent(m) => Some(m.witness),
+                    RulesLast::Inconsistent | RulesLast::Open => None,
+                }
+            })?;
+            open.retain(|d| members(&other).iter().all(|&i| other.0[i].contains(d)));
+            if open.first() == Some(&d) {
+                return None;
+            }
+        }
+    }
+    Some(refuted)
+}
+
+fn applies(internal: &InternalOntology) -> bool {
+    let Some(check) = internal
+        .rule_check
+        .as_ref()
+        .filter(|_| rules_last_enabled())
+    else {
+        return false;
+    };
+    let plain = &check.ontology;
+    let obstacle = if !crate::wedge_consistency_enabled() {
+        "the wedge is off"
+    } else if check.axioms != internal.axioms.len() {
+        "axioms were added since conversion"
+    } else if !crate::internal_has_individuals(plain) {
+        "no individual"
+    // These need a second look at a wedge model, which only the usual route gives.
+    } else if crate::complex_disjoint::tiers(plain).is_some() {
+        "complex disjointness"
+    } else if crate::wedge_model_skips_data_counting(plain) {
+        "data counting"
+    } else {
+        return true;
+    };
+    if std::env::var_os("RUSTDL_TRACE").is_some() {
+        eprintln!("rules last: not used ({obstacle})");
+    }
+    false
+}
+
+fn decide(
+    check: &RuleCheck,
+    probe: Option<Probe>,
+    deadline: Instant,
+    rounds: &mut usize,
+) -> RulesLast {
+    let mut ontology: InternalOntology = (*check.ontology).clone();
+    if let Some(probe) = probe {
+        let unnamed = || ontology.vocabulary.intern_individual(PROBE);
+        let individual = probe.of.unwrap_or_else(unnamed);
+        let mut classes = vec![ontology.concepts.top()];
+        classes.extend(probe.within.map(|c| ontology.concepts.atomic(c)));
+        if let Some(c) = probe.outside {
+            let c = ontology.concepts.atomic(c);
+            classes.push(ontology.concepts.not(c));
+        }
+        for class in classes {
+            ontology
+                .axioms
+                .push(Axiom::ClassAssertion { class, individual });
+        }
+    }
+    if crate::reflexive_empty_clause_inconsistent(&ontology) {
+        return RulesLast::Inconsistent;
+    }
+    let roles = RoleAxioms::of(&ontology, &check.rules);
+    let mut asserted: HashSet<Axiom> = HashSet::new();
+    while *rounds < ROUNDS && Instant::now() < deadline {
+        *rounds += 1;
+        let mut cache = ConsistencyCache::build(&wedge_input(&ontology));
+        cache.hard_deadline = Some(deadline);
+        let (verdict, model) = cache.decide_viewing(deadline);
+        let (view, witness) = match (verdict, model) {
+            (HyperResult::Unsat, _) if asserted.is_empty() => return RulesLast::Inconsistent,
+            (HyperResult::Sat, Some(m)) => m,
+            _ => return RulesLast::Open,
+        };
+        let Some(missing) = violated(check, &roles, &view, &mut ontology, STEPS) else {
+            return RulesLast::Open;
+        };
+        if missing.is_empty() {
+            // Beyond these, a class id means something else in the caller's ontology.
+            let mut witness = witness;
+            for types in &mut witness.0 {
+                types.retain(|c| c.index() < check.classes);
+            }
+            let gaps = cache.weaker_kb_gaps();
+            return RulesLast::Consistent(Box::new(RulesModel { witness, gaps }));
+        }
+        for axiom in missing {
+            // Asserted, and still not in the model: the engine does not say why.
+            if !asserted.insert(axiom.clone()) || asserted.len() > ASSERTIONS {
+                return RulesLast::Open;
+            }
+            ontology.axioms.push(axiom);
+        }
+    }
+    RulesLast::Open
+}
+
+/// A role, read backwards if the flag is set.
+type Letter = (RoleId, bool);
+
+fn letter(r: Role) -> Letter {
+    (r.role_id(), r.is_inverse())
+}
+
+/// The role axioms that compose the roles the rules use.
+struct RoleAxioms {
+    /// `word ⊑ role`.
+    words: Vec<(Vec<Letter>, Letter)>,
+    /// Where each role occurs in a word.
+    occurs: HashMap<RoleId, Vec<(usize, usize)>>,
+    reflexive: HashSet<RoleId>,
+    used: HashSet<RoleId>,
+}
+
+impl RoleAxioms {
+    fn of(ontology: &InternalOntology, rules: &[CheckRule]) -> Self {
+        let mut all: Vec<(Vec<Letter>, Letter)> = Vec::new();
+        let mut reflexive = HashSet::new();
+        let flip = |(r, back): Letter| (r, !back);
+        for axiom in &ontology.axioms {
+            match axiom {
+                Axiom::SubObjectPropertyOf { sub, sup } => {
+                    let word = match sub {
+                        SubRolePath::Role(r) => vec![letter(*r)],
+                        SubRolePath::Chain(rs) => rs.iter().map(|r| letter(*r)).collect(),
+                    };
+                    all.push((word, letter(*sup)));
+                }
+                Axiom::EquivalentObjectProperties(rs) => {
+                    for a in rs {
+                        for b in rs.iter().filter(|b| *b != a) {
+                            all.push((vec![letter(*a)], letter(*b)));
+                        }
+                    }
+                }
+                Axiom::InverseObjectProperties(a, b) => {
+                    all.push((vec![letter(*a)], flip(letter(*b))));
+                    all.push((vec![letter(*b)], flip(letter(*a))));
+                }
+                Axiom::SymmetricRole(r) => all.push((vec![letter(*r)], flip(letter(*r)))),
+                Axiom::TransitiveRole(r) => all.push((vec![letter(*r); 2], letter(*r))),
+                Axiom::ReflexiveRole(r) => {
+                    reflexive.insert(r.role_id());
+                }
+                _ => {}
+            }
+        }
+        let mut used: HashSet<RoleId> = HashSet::new();
+        for rule in rules {
+            used.extend(rule.roles.iter().map(|(r, _, _)| *r));
+            if let CheckHead::Role(r, _, _) = rule.head {
+                used.insert(r);
+            }
+        }
+        loop {
+            let before = used.len();
+            for (word, sup) in &all {
+                if used.contains(&sup.0) {
+                    used.extend(word.iter().map(|l| l.0));
+                }
+            }
+            if used.len() == before {
+                break;
+            }
+        }
+        all.retain(|(_, sup)| used.contains(&sup.0));
+        let mut occurs: HashMap<RoleId, Vec<(usize, usize)>> = HashMap::new();
+        for (w, (word, _)) in all.iter().enumerate() {
+            for (at, l) in word.iter().enumerate() {
+                occurs.entry(l.0).or_default().push((w, at));
+            }
+        }
+        Self {
+            words: all,
+            occurs,
+            reflexive,
+            used,
+        }
+    }
+}
+
+/// Role pairs, closed under [`RoleAxioms`].
+#[derive(Default)]
+struct Pairs {
+    all: HashSet<(RoleId, u32, u32)>,
+    /// `(role, backwards, from)` to every end.
+    ends: HashMap<(RoleId, bool, u32), Vec<u32>>,
+}
+
+impl Pairs {
+    fn new(
+        axioms: &RoleAxioms,
+        nodes: impl Iterator<Item = u32>,
+        edges: impl Iterator<Item = (RoleId, u32, u32)>,
+        steps: &mut usize,
+    ) -> Option<Self> {
+        let mut out = Self::default();
+        let mut open: Vec<_> = edges.filter(|(r, _, _)| axioms.used.contains(r)).collect();
+        for n in nodes {
+            open.extend(axioms.reflexive.iter().map(|&r| (r, n, n)));
+        }
+        out.add(axioms, open, steps)?;
+        Some(out)
+    }
+
+    fn has(&self, role: RoleId, from: u32, to: u32) -> bool {
+        self.all.contains(&(role, from, to))
+    }
+
+    fn from(&self, (role, back): Letter, from: u32) -> &[u32] {
+        self.ends
+            .get(&(role, back, from))
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// The nodes a path that reads `word` from `start` can end at.
+    fn follow(
+        &self,
+        word: impl Iterator<Item = Letter>,
+        start: u32,
+        steps: &mut usize,
+    ) -> Option<Vec<u32>> {
+        let mut at = vec![start];
+        for l in word {
+            let mut next: Vec<u32> = Vec::new();
+            for &n in &at {
+                let ends = self.from(l, n);
+                *steps = steps.checked_sub(ends.len() + 1)?;
+                next.extend(ends);
+            }
+            next.sort_unstable();
+            next.dedup();
+            at = next;
+        }
+        Some(at)
+    }
+
+    /// Add `open` and what follows. `None` when the steps run out.
+    fn add(
+        &mut self,
+        axioms: &RoleAxioms,
+        mut open: Vec<(RoleId, u32, u32)>,
+        steps: &mut usize,
+    ) -> Option<()> {
+        while let Some((role, x, y)) = open.pop() {
+            *steps = steps.checked_sub(1)?;
+            if !self.all.insert((role, x, y)) {
+                continue;
+            }
+            self.ends.entry((role, false, x)).or_default().push(y);
+            self.ends.entry((role, true, y)).or_default().push(x);
+            for &(w, at) in axioms.occurs.get(&role).into_iter().flatten() {
+                let (word, sup) = &axioms.words[w];
+                let (first, last) = if word[at].1 { (y, x) } else { (x, y) };
+                let before = word[..at].iter().rev().map(|&(r, back)| (r, !back));
+                let starts = self.follow(before, first, steps)?;
+                let ends = self.follow(word[at + 1..].iter().copied(), last, steps)?;
+                *steps = steps.checked_sub(starts.len().saturating_mul(ends.len()))?;
+                for &s in &starts {
+                    for &e in &ends {
+                        let (s, e) = if sup.1 { (e, s) } else { (s, e) };
+                        if !self.has(sup.0, s, e) {
+                            open.push((sup.0, s, e));
+                        }
+                    }
+                }
+            }
+        }
+        Some(())
+    }
+}
+
+/// The model as the rules see it.
+struct Reading<'a> {
+    view: &'a ModelView,
+    /// The nodes of the named individuals, and an individual of each.
+    named: Vec<u32>,
+    name: HashMap<u32, IndividualId>,
+    /// The named nodes behind a folded one.
+    unfold: HashMap<u32, Vec<u32>>,
+    classes: HashMap<u32, HashSet<ClassId>>,
+    /// Over folded nodes.
+    possible: Pairs,
+    /// Over nodes of individuals.
+    certain: Pairs,
+}
+
+/// The heads that no model of the rules like `view` may lack, as assertions: all it takes
+/// between named individuals, except what only the engine can derive from them. `None` when a
+/// body holds whose head is a contradiction, or the steps run out.
+fn violated(
+    check: &RuleCheck,
+    axioms: &RoleAxioms,
+    view: &ModelView,
+    ontology: &mut InternalOntology,
+    mut steps: usize,
+) -> Option<Vec<Axiom>> {
+    let steps = &mut steps;
+    let node = |i: IndividualId| view.individuals.get(i.index() as usize).copied();
+    let mut name: HashMap<u32, IndividualId> = HashMap::new();
+    let mut named = Vec::new();
+    for &i in &check.named {
+        let n = node(i)?;
+        if !name.contains_key(&n) {
+            name.insert(n, i);
+            named.push(n);
+        }
+    }
+    let of_individuals: HashSet<u32> = view.individuals.iter().copied().collect();
+    // Constants of a rule and ends of an edge can be anonymous.
+    for (i, &n) in (0..).zip(&view.individuals) {
+        name.entry(n).or_insert_with(|| IndividualId::new(i));
+    }
+    let mut unfold: HashMap<u32, Vec<u32>> = HashMap::new();
+    for &n in &named {
+        unfold.entry(view.folded[n as usize]).or_default().push(n);
+    }
+    let fold = |n: u32| view.folded[n as usize];
+    let possible = Pairs::new(
+        axioms,
+        view.folded.iter().copied(),
+        view.edges.iter().map(|&(r, x, y)| (r, fold(x), fold(y))),
+        steps,
+    )?;
+    let certain = Pairs::new(
+        axioms,
+        of_individuals.iter().copied(),
+        view.edges
+            .iter()
+            .copied()
+            .filter(|(_, x, y)| of_individuals.contains(x) && of_individuals.contains(y)),
+        steps,
+    )?;
+    let classes = of_individuals
+        .iter()
+        .map(|&n| (n, view.labels[n as usize].iter().copied().collect()))
+        .collect();
+    let mut reading = Reading {
+        view,
+        named,
+        name,
+        unfold,
+        classes,
+        possible,
+        certain,
+    };
+    let mut out = Vec::new();
+    loop {
+        let mut heads: Vec<CheckHead> = Vec::new();
+        for rule in &check.rules {
+            reading.instances(rule, steps, &mut heads)?;
+        }
+        if heads.is_empty() {
+            return Some(out);
+        }
+        let mut merged = false;
+        for head in heads {
+            // `instances` gives ground heads.
+            let id = |t: CheckTerm| match t {
+                CheckTerm::Ind(i) => i,
+                CheckTerm::Var(_) => unreachable!("a ground head"),
+            };
+            match head {
+                CheckHead::Never => return None,
+                CheckHead::Class(c, t) => {
+                    let individual = id(t);
+                    let at = node(individual)?;
+                    if reading.classes.entry(at).or_default().insert(c) {
+                        let class = ontology.concepts.atomic(c);
+                        out.push(Axiom::ClassAssertion { class, individual });
+                    }
+                }
+                CheckHead::Role(r, s, o) => {
+                    let (subject, object) = (id(s), id(o));
+                    let (x, y) = (node(subject)?, node(object)?);
+                    if !reading.certain.has(r, x, y) {
+                        reading.certain.add(axioms, vec![(r, x, y)], steps)?;
+                        reading
+                            .possible
+                            .add(axioms, vec![(r, fold(x), fold(y))], steps)?;
+                        out.push(Axiom::ObjectPropertyAssertion {
+                            role: Role::Named(r),
+                            subject,
+                            object,
+                        });
+                    }
+                }
+                CheckHead::Same(a, b) => {
+                    merged = true;
+                    let same = Axiom::SameIndividual(vec![id(a), id(b)]);
+                    if !out.contains(&same) {
+                        out.push(same);
+                    }
+                }
+            }
+        }
+        // Only the engine can merge two nodes.
+        if merged {
+            return Some(out);
+        }
+    }
+}
+
+impl Reading<'_> {
+    fn node(&self, t: CheckTerm, bound: &[Option<u32>]) -> Option<u32> {
+        match t {
+            CheckTerm::Var(v) => bound[v],
+            CheckTerm::Ind(i) => self.view.individuals.get(i.index() as usize).copied(),
+        }
+    }
+
+    /// Push the head of each instance of `rule` whose body may hold and whose head is not
+    /// certain. `None` when the steps run out.
+    fn instances(
+        &self,
+        rule: &CheckRule,
+        steps: &mut usize,
+        out: &mut Vec<CheckHead>,
+    ) -> Option<()> {
+        self.extend(rule, &mut vec![None; rule.variables], steps, out)
+    }
+
+    /// Whether some body atom with all its terms bound does not hold.
+    fn refuted(&self, rule: &CheckRule, bound: &[Option<u32>]) -> bool {
+        let node = |t| self.node(t, bound);
+        let fold = |n: u32| self.view.folded[n as usize];
+        rule.classes.iter().any(|&(c, t)| {
+            node(t).is_some_and(|n| self.classes.get(&n).is_none_or(|cs| !cs.contains(&c)))
+        }) || rule
+            .differ
+            .iter()
+            .any(|&(a, b)| node(a).is_some() && node(a) == node(b))
+            || rule.roles.iter().any(|&(r, s, o)| {
+                matches!((node(s), node(o)), (Some(s), Some(o))
+                    if !self.possible.has(r, fold(s), fold(o)))
+            })
+    }
+
+    fn extend(
+        &self,
+        rule: &CheckRule,
+        bound: &mut Vec<Option<u32>>,
+        steps: &mut usize,
+        out: &mut Vec<CheckHead>,
+    ) -> Option<()> {
+        *steps = steps.checked_sub(1 + rule.roles.len() + rule.classes.len())?;
+        if self.refuted(rule, bound) {
+            return Some(());
+        }
+        // A neighbour of a bound term first, then a variable with a class, then any.
+        let next = rule.roles.iter().find_map(|&(r, s, o)| {
+            match (s, self.node(s, bound), o, self.node(o, bound)) {
+                (_, Some(n), CheckTerm::Var(v), None) => Some((v, (r, false), n)),
+                (CheckTerm::Var(v), None, _, Some(n)) => Some((v, (r, true), n)),
+                _ => None,
+            }
+        });
+        let (v, candidates): (usize, Vec<u32>) = if let Some((v, l, n)) = next {
+            let ends = self.possible.from(l, self.view.folded[n as usize]);
+            *steps = steps.checked_sub(ends.len())?;
+            let named = ends.iter().filter_map(|e| self.unfold.get(e)).flatten();
+            (v, named.copied().collect())
+        } else {
+            let open = |t: &CheckTerm| match *t {
+                CheckTerm::Var(v) if bound[v].is_none() => Some(v),
+                _ => None,
+            };
+            let in_class = rule.classes.iter().find_map(|(_, t)| open(t));
+            let in_role = || rule.roles.iter().find_map(|(_, s, _)| open(s));
+            let any = || bound.iter().position(Option::is_none);
+            match in_class.or_else(in_role).or_else(any) {
+                Some(v) => (v, self.named.clone()),
+                None => return self.head(rule, bound, out),
+            }
+        };
+        for n in candidates {
+            bound[v] = Some(n);
+            self.extend(rule, bound, steps, out)?;
+        }
+        bound[v] = None;
+        Some(())
+    }
+
+    fn head(
+        &self,
+        rule: &CheckRule,
+        bound: &[Option<u32>],
+        out: &mut Vec<CheckHead>,
+    ) -> Option<()> {
+        let ground = |t| {
+            let n = self.node(t, bound)?;
+            Some((n, CheckTerm::Ind(self.name[&n])))
+        };
+        match rule.head {
+            CheckHead::Never => out.push(CheckHead::Never),
+            CheckHead::Class(c, t) => {
+                let (n, t) = ground(t)?;
+                if !self.classes[&n].contains(&c) {
+                    out.push(CheckHead::Class(c, t));
+                }
+            }
+            CheckHead::Role(r, s, o) => {
+                let ((x, s), (y, o)) = (ground(s)?, ground(o)?);
+                if !self.certain.has(r, x, y) {
+                    out.push(CheckHead::Role(r, s, o));
+                }
+            }
+            CheckHead::Same(a, b) => {
+                let ((x, a), (y, b)) = (ground(a)?, ground(b)?);
+                if x != y {
+                    out.push(CheckHead::Same(a, b));
+                }
+            }
+        }
+        Some(())
+    }
+}

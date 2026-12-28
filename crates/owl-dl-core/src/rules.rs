@@ -24,7 +24,10 @@ use horned_owl::model::{
 use horned_owl::ontology::set::SetOntology;
 use horned_owl::visitor::immutable::{Visit, Walk};
 
+mod check;
 mod reach;
+pub(crate) use check::Unconverted;
+pub use check::{CheckHead, CheckRule, CheckTerm, RuleCheck};
 pub use reach::{KeepAllInstances, keep_all_instances};
 
 use crate::top_bottom_roles::{OWL_BOTTOM_OBJECT_PROPERTY, OWL_TOP_OBJECT_PROPERTY};
@@ -84,9 +87,11 @@ pub struct RuleSummary {
 pub struct Lowered<A: ForIRI> {
     /// The source without its rules, plus the axioms that stand for them.
     pub ontology: SetOntology<A>,
-    /// The source without its rules, when it has the same class subsumptions as the source
-    /// provided the source is consistent, and some rule was applied.
-    pub beside: Option<SetOntology<A>>,
+    /// The source without its rules.
+    pub plain: SetOntology<A>,
+    /// Whether `plain` has the same class subsumptions as the source, provided the source is
+    /// consistent, and some rule was applied.
+    pub beside: bool,
     /// Classes whose own superclasses may differ in `beside`.
     pub beside_except: Vec<Class<A>>,
     /// Each axiom that stands for (a step of) one rule, with that rule. The assertions shared by
@@ -95,6 +100,8 @@ pub struct Lowered<A: ForIRI> {
     /// The reason for each dropped rule.
     pub dropped: Vec<String>,
     pub summary: RuleSummary,
+    /// The applied rules, to be checked on a model of `plain`.
+    pub(crate) check: Option<Unconverted<A>>,
 }
 
 /// A rule's term: a variable or an individual, both by index.
@@ -397,6 +404,7 @@ pub fn lower<A: ForIRI>(src: &SetOntology<A>) -> Option<Lowered<A>> {
     if facts.named == 0 {
         clauses.retain(|c| !c.has_variable);
     }
+    let mut checked = clauses.clone();
     // Rules that can only relate individuals nothing connects: identify their variables.
     if !facts.nominal
         && !facts.universal_role
@@ -483,8 +491,11 @@ pub fn lower<A: ForIRI>(src: &SetOntology<A>) -> Option<Lowered<A>> {
             ));
         }
     }
-    let beside =
-        (!applied.is_empty() && !facts.nominal_in_tbox && !facts.universal_role).then_some(plain);
+    let beside = !applied.is_empty() && !facts.nominal_in_tbox && !facts.universal_role;
+    checked.retain(|c| applied.contains(&c.rule));
+    // A model does not show the pairs of the universal role as edges.
+    let check = (!applied.is_empty() && !facts.universal_role)
+        .then(|| check::unconverted(checked, &facts, &names));
     // `C ⊑ D` with `C ≡ {a, …}` depends on the types of `a, …`, which a rule that meets them
     // can change.
     let apart = facts.listed.is_empty()
@@ -506,11 +517,13 @@ pub fn lower<A: ForIRI>(src: &SetOntology<A>) -> Option<Lowered<A>> {
         .collect();
     Some(Lowered {
         ontology,
+        plain,
         beside,
         beside_except,
         origins,
         dropped,
         summary,
+        check,
     })
 }
 

@@ -90,7 +90,7 @@ fn a_class_rule_is_guarded_by_the_marker_class() {
             inert: 0
         }
     );
-    assert!(l.beside.is_some());
+    assert!(l.beside);
 }
 
 #[test]
@@ -159,7 +159,7 @@ fn rules_over_unconnected_individuals_are_inert_when_they_collapse_to_tautologie
             inert: 1
         }
     );
-    assert!(l.origins.is_empty() && l.dropped.is_empty() && l.beside.is_none());
+    assert!(l.origins.is_empty() && l.dropped.is_empty() && !l.beside);
     // Each thing that can connect two individuals, or tell one, switches the argument off.
     let rule = |body: &str, head: &str| format!("DLSafeRule(Body({body}) Head({head}))");
     for (extra, applied) in [
@@ -585,7 +585,7 @@ fn a_rule_with_an_unwritten_instance_is_dropped_visibly() {
         ["Rule: SWRL rule with an instance of no tree form"]
     );
     assert_eq!((l.summary.applied, l.origins.len()), (0, 0));
-    assert!(l.beside.is_none());
+    assert!(!l.beside);
 }
 
 /// Two subjects of an inverse functional role can be one individual, so a rule body can join

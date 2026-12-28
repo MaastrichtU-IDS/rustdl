@@ -3563,28 +3563,41 @@ fn convert_ontology_inner<A: ForIRI>(
         return convert_rule_free(src, Vocabulary::new());
     };
     // First, so that whatever a conversion leaves in thread-locals is the full ontology's.
-    let mut beside = lowered
-        .beside
-        .as_ref()
-        .map(|plain| convert_rule_free(plain, Vocabulary::new()))
+    let mut plain = (lowered.beside || lowered.check.is_some())
+        .then(|| convert_rule_free(&lowered.plain, Vocabulary::new()))
         .transpose()?;
     // Seeded with its vocabulary, so that an id means the same in both: `realize` reads the
     // classification of the one with the ids of the other.
-    let vocabulary = beside
+    let vocabulary = plain
         .as_ref()
         .map_or_else(Vocabulary::new, |plain| plain.vocabulary.clone());
+    let shared = u32::try_from(vocabulary.num_classes()).expect("fits u32");
+    let defined = lowered
+        .check
+        .as_ref()
+        .and_then(|c| c.defined(&lowered.plain))
+        .map(|o| convert_rule_free(&o, vocabulary.clone()))
+        .transpose()?;
     let mut out = convert_rule_free(&lowered.ontology, vocabulary)?;
     out.rules = lowered.summary;
     out.concepts.common_class = out.vocabulary.class_id(&crate::rules::named_class_iri());
     // A cut conversion need not hold every axiom of the ontology.
-    if let Some(mut plain) = beside.take_if(|_| !conversion_cut()) {
+    if let Some(mut plain) = plain.take_if(|_| !conversion_cut()) {
         plain.rules = lowered.summary;
         for reason in &lowered.dropped {
             plain.dropped.record(reason.clone());
         }
-        out.beside = Some(std::sync::Arc::new(plain));
-        let ids = lowered.beside_except.iter();
-        out.beside_except = ids.filter_map(|c| out.vocabulary.class_id(&c.0)).collect();
+        let plain = std::sync::Arc::new(plain);
+        let on = defined.map_or_else(|| plain.clone(), std::sync::Arc::new);
+        out.rule_check = lowered
+            .check
+            .and_then(|c| c.converted(on, out.axioms.len(), shared))
+            .map(std::sync::Arc::new);
+        if lowered.beside {
+            out.beside = Some(plain);
+            let ids = lowered.beside_except.iter();
+            out.beside_except = ids.filter_map(|c| out.vocabulary.class_id(&c.0)).collect();
+        }
     }
     for reason in lowered.dropped {
         out.dropped.record(reason);

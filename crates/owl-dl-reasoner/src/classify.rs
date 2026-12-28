@@ -5467,13 +5467,16 @@ fn classify_top_down_internal_impl(
     // reporting `"consistent": true` where `rustdl consistent` reports
     // `inconsistent`.
     let mut wedge_cache = None;
+    let listed = internal.beside.is_some() && !internal.beside_except.is_empty();
+    let mut own_model = None;
+    let mut model = capture.or_else(|| listed.then_some(&mut own_model));
     if crate::classify_inconsistency_enabled()
         && crate::classify_inconsistency_precheck_capturing(
             internal,
             &closure,
             global_deadline,
             &mut wedge_cache,
-            capture,
+            model.as_deref_mut(),
         )
     {
         if std::env::var_os("RUSTDL_TRACE").is_some() {
@@ -5492,6 +5495,43 @@ fn classify_top_down_internal_impl(
         return classify_beside_rules(internal, &closure, global_deadline, || {
             classify_top_down_internal_impl(plain, per_pair_timeout, global_deadline, None)
         });
+    }
+    // They may add superclasses to the classes that list individuals. Look for a model of
+    // everything that shows they do not, and only else classify with the rules.
+    if listed
+        && let (Some(plain), Some(model)) =
+            (&internal.beside, model.as_deref().and_then(Option::as_ref))
+        && !model.1.wedge_model_non_equality_block
+    {
+        let mut c = classify_beside_rules(internal, &closure, global_deadline, || {
+            classify_top_down_internal_impl(plain, per_pair_timeout, global_deadline, None)
+        })?;
+        if c.stats.inconsistent {
+            return Ok(c);
+        }
+        let position = |id: owl_dl_core::ClassId| {
+            let at = reported
+                .pos_of_id
+                .get(id.index() as usize)
+                .copied()
+                .flatten();
+            at.and_then(|at| c.index.get(&reported.iris[at as usize]))
+        };
+        let known = |sub, sup| match (position(sub), position(sup)) {
+            (Some(&sub), Some(&sup)) => c.entails(sub, sup),
+            _ => false,
+        };
+        let refuted = crate::rules_last::listed_classes_unchanged(
+            internal,
+            model,
+            &reported.ids,
+            known,
+            global_deadline,
+        );
+        if let Some(refuted) = refuted {
+            *c.stats.prunes_of(crate::LabelOrigin::Wedge) += refuted;
+            return Ok(c);
+        }
     }
 
     // Pure-EL path: the closure is complete; reuse the naive

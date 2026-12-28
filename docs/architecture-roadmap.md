@@ -92,7 +92,10 @@ rustdl is not measured. Whether anything is entailed that KM also misses was not
 
 ### Comparison with KM
 
-KM v1.7.0, one run at a time, 900 s limit. Where both finish and were compared, the answers are
+These runs used KM v1.7.0. KM v2.1.3 was released on 2026-12-27, and the comparison has to be
+repeated with it.
+
+One run at a time, 900 s limit. Where both finish and were compared, the answers are
 the same. KM times are user CPU on 3 cores; rustdl times are CPU seconds from other runs, so read
 them as rough.
 

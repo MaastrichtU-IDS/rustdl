@@ -66,9 +66,9 @@ A claim marked *unverified* has no record behind it.
 | H15 | HermiT | an individual asserted to be one of two others (#902) | false types | reproduced locally |
 | H17 | HermiT | DL-safe rules beside an inconsistent TBox and ABox | wrong `consistent`, not on every run | reproduced locally |
 | H18 | HermiT | `≥2 r {i}` plus a DL-safe rule on other properties | wrong `consistent` | reproduced locally |
-| KM1 | KM v170 | a range axiom beside a recursive chain `r0 ∘ r0 ∘ r3 ⊑ r3` | false subsumption | reproduced locally |
-| KM2 | KM v1.7.0 | converse, symmetric and sub-roles with two chains | false subsumption | reproduced locally |
-| KM3 | KM v1.7.0 | `DisjointUnion` with `owl:Thing`, inverses and a chain | wrong `inconsistent` | reproduced locally |
+| KM1 | KM v170 | a range axiom beside a recursive chain `r0 ∘ r0 ∘ r3 ⊑ r3` | false subsumption | fixed in KM v2.1.3 |
+| KM2 | KM v1.7.0 | converse, symmetric and sub-roles with two chains | false subsumption | fixed in KM v2.1.3 |
+| KM3 | KM v1.7.0 | `DisjointUnion` with `owl:Thing`, inverses and a chain | wrong `inconsistent` | fixed in KM v2.1.3 |
 
 H16 is not listed: the open branch `feature/saturation-inverse` uses that number.
 
@@ -770,6 +770,10 @@ ClassAssertion(ObjectOneOf(:a :b) :c)
 ## KM
 
 KM `v170`, also written v1.7.0 (commit `b576a3a`, `~/rustdl/peers/km/km-v170-b576a3a/km classify --route auto`).
+
+KM v2.1.3 (released 2026-12-27, `~/rustdl/peers/km/km-v213-d9ca3f7/km`) answers all three examples below
+correctly (checked on 2026-12-28). Its release notes list many more corrected answers, so use v2.1.3 or
+later as a peer, not v1.7.0.
 
 ### KM1. A range axiom beside a recursive chain: false subsumption
 

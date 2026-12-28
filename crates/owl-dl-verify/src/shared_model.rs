@@ -442,6 +442,9 @@ pub fn run_on(
             }
         }
         roots.retain(|&root| !run.decided(root) && !run.clashing.contains_key(&root.1));
+        // Next, before the open pairs of certified classes, the classes without a certificate.
+        let certificate = run.certificate.as_ref();
+        roots.sort_by_key(|root| certificate.is_some_and(|c| c.supers(root.0).is_some()));
     }
     let Run {
         certificate,

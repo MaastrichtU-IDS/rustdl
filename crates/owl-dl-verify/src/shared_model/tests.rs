@@ -189,7 +189,35 @@ impl Rng {
             }
             out.push('\n');
         }
+        if self.chance(percent) {
+            out += &self.rule();
+        }
         out
+    }
+
+    fn rule(&mut self) -> String {
+        let atoms = |rng: &mut Self, max: usize| {
+            let mut out = String::new();
+            for _ in 0..rng.below(max + 1) {
+                let term = |rng: &mut Self| match rng.below(8) {
+                    0 => ":i0".to_owned(),
+                    1 => rng.pick(&["_:i2", ":i1"]).to_owned(),
+                    n => format!("Variable(<urn:swrl:var#{}>)", ["x", "y", "z"][n % 3]),
+                };
+                let (x, y) = (term(rng), term(rng));
+                let (c, r) = (rng.expression(1), rng.role(4));
+                let _ = match rng.below(8) {
+                    0..=2 => write!(out, "ClassAtom({c} {x}) "),
+                    3 => write!(out, "SameIndividualAtom({x} {y}) "),
+                    4 => write!(out, "DifferentIndividualsAtom({x} {y}) "),
+                    _ => write!(out, "ObjectPropertyAtom({r} {x} {y}) "),
+                };
+            }
+            out
+        };
+        let (body, head) = (atoms(self, 3), atoms(self, 2));
+        let declared = self.pick(&["", "Declaration(NamedIndividual(:i1))\n"]);
+        format!("{declared}DLSafeRule(Body({body}) Head({head}))\n")
     }
 
     fn candidate(&mut self, n: usize) -> Candidate {
@@ -233,6 +261,7 @@ fn kind(c: &Component<RcStr>) -> &'static str {
         Component::ObjectPropertyAssertion(_) => "ObjectPropertyAssertion",
         Component::NegativeObjectPropertyAssertion(_) => "NegativeObjectPropertyAssertion",
         Component::DifferentIndividuals(_) => "DifferentIndividuals",
+        Component::Rule(_) => "DLSafeRule",
         _ => "other",
     }
 }
@@ -271,7 +300,7 @@ fn violated_axioms_agree_with_the_direct_semantics() {
     // Every kind was seen to hold and to fail.
     assert_eq!(
         seen.iter().filter(|z| z.0 != "other").count(),
-        30,
+        32,
         "{seen:?}"
     );
 }
@@ -546,7 +575,7 @@ fn candidates(onto: &SetOntology<RcStr>, limits: &Limits) -> Vec<Candidate> {
         return Vec::new();
     };
     let roles = internal.vocabulary.roles().map(|(_, iri)| iri);
-    let Ok(rules) = Rules::new(&internal, &closure, checker.automata(roles)) else {
+    let Ok(rules) = Rules::new(&internal, &closure, checker.automata(roles), true) else {
         return Vec::new();
     };
     let classes: Vec<u32> = internal
@@ -555,7 +584,9 @@ fn candidates(onto: &SetOntology<RcStr>, limits: &Limits) -> Vec<Candidate> {
         .filter(|z| !closure.is_unsatisfiable(z.0))
         .map(|z| z.0.index())
         .collect();
-    let Ok(constructor) = Constructor::new(&internal, &rules, &classes, limits, &mut cost) else {
+    let names = checker.individuals();
+    let constructor = Constructor::new(&internal, &rules, &classes, names, limits, &mut cost);
+    let Ok(constructor) = constructor else {
         return Vec::new();
     };
     let mut out = Vec::new();

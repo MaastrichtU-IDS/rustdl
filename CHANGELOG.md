@@ -17,6 +17,13 @@ All notable changes to rustdl are documented here. Format is based on
 - `rustdl finite-model --write-certificate` saves a checked model as a versioned JSON
   certificate. `--check-certificate` validates one against the original ontology and
   query without a search.
+- Experimental, off by default: `RUSTDL_SHARED_MODEL=1` makes `classify` build a finite
+  model shared by all classes, check it against the axioms of the input, and take
+  non-subsumptions from it instead of searching a model per class. Pairs and classes the
+  model leaves open are decided as before. It helps large ontologies outside the fragment
+  saturation decides, needs an ontology without data axioms, nominals and `SameIndividual`,
+  and changes neither `completeness_guaranteed` nor the meaning of `incomplete`. The new
+  `shared_model` object of `classify --json` says what it contributed, or why it was not used.
 - Experimental, off by default: `RUSTDL_SKIP_PROVEN_SEARCHES=1` makes `classify` skip the
   per-class search for classes whose saturation result is proved complete, because every
   axiom that can say something about them is in the fragment saturation decides. It helps
@@ -31,7 +38,7 @@ All notable changes to rustdl are documented here. Format is based on
   budget, 210 instead of 197 of 215 queries over 43 ORE files gave a checked model.
   The model found is not always the smallest one. The checker, options, output wording and
   certificate format are unchanged.
-- Diagnostic, hidden, used by no other command: `rustdl shared-model` builds one finite
+- Diagnostic, hidden: `rustdl shared-model` builds one finite
   model for all classes of an ontology and checks it against the source axioms. It prints
   the classes that the model proves satisfiable and the superclasses left undecided, and
   certifies nothing when the ontology has anything the checker does not evaluate exactly.
@@ -43,6 +50,11 @@ All notable changes to rustdl are documented here. Format is based on
   with nominals can still lose answers at either level.
 
 ### Fixed
+- `consistent` and `classify` find inconsistencies, and `realize` finds types, that travel
+  from individual to individual through an inverse or symmetric role. The hypertableau did
+  not retry a rule when the class it needs arrived at a neighbour on the other side of a
+  stored edge, or two edges away, and took its incomplete model as an answer without a
+  sign (#902).
 - `classify` no longer lists every pair of classes that force different individuals on a
   functional role. The pairs were quadratic in those classes: 141.6 million on
   `ore_ont_10621` and `ore_ont_11270`, which ran out of memory at 8 GB. The hypertableau

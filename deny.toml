@@ -22,6 +22,9 @@ confidence-threshold = 0.93
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+# Lets a dev-dependency name a workspace crate by path alone (owl-dl-verify -> owl-dl-reasoner):
+# `cargo publish` leaves such an entry out, so the published crates have no cycle.
+allow-wildcard-paths = true
 
 [advisories]
 yanked = "deny"

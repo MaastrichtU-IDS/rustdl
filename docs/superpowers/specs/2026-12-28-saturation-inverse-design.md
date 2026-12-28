@@ -124,7 +124,7 @@ A union `c ⊑ D₁ ⊔ …` belongs to a context like any other fact. `Dᵢ` is
 
 Named negative tests (one parent's push must not reach another's successor), one sabotage per rule
 and side condition, 11,000 random ontologies against HermiT (no wrong positive; HermiT misses a
-consequence in two, H15 in `docs/assurance/oracle-defects.md`), and Uberon against KM:
+consequence in two, H16 in `docs/assurance/oracle-defects.md`), and Uberon against KM:
 
 | `--saturation-only` | flag off | flag on |
 |---|---|---|

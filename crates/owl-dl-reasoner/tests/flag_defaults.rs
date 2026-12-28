@@ -778,6 +778,12 @@ fn expected() -> Vec<FlagRow> {
             owl_dl_reasoner::skip_proven_searches_enabled as fn() -> bool,
             false,
         ),
+        // Experimental: one checked model in place of the wedge searches.
+        (
+            "RUSTDL_SHARED_MODEL",
+            owl_dl_reasoner::shared_model_enabled,
+            false,
+        ),
         (
             "RUSTDL_LABEL_CACHE_PROBE",
             owl_dl_reasoner::label_cache_probe_enabled,

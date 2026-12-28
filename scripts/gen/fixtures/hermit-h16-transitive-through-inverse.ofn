@@ -1,4 +1,4 @@
-# An oracle defect (H15 in docs/assurance/oracle-defects.md), not a rustdl finding.
+# An oracle defect (H16 in docs/assurance/oracle-defects.md), not a rustdl finding.
 Prefix(:=<http://t/#>)
 Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
 Ontology(<http://t/o>

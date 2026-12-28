@@ -63,7 +63,8 @@ A claim marked *unverified* has no record behind it.
 | H12 | HermiT | universal over the inverse of a declared inverse (#815) | misses three unsatisfiable classes | reproduced locally |
 | H13 | HermiT | a nested chain role also used inversely in another inclusion (#823) | misses one unsatisfiable class | reproduced locally |
 | H14 | HermiT | a chain into one of two equivalent roles, plus a second chain into the other | under-report | reproduced locally |
-| H15 | HermiT | a chain or transitive role that goes through an inverse | misses a subsumption, or an unsatisfiable class | reproduced locally |
+| H15 | HermiT | an individual asserted to be one of two others (#902) | false types | reproduced locally |
+| H16 | HermiT | a chain or transitive role that goes through an inverse | misses a subsumption, or an unsatisfiable class | reproduced locally |
 | KM1 | KM v170 | a range axiom beside a recursive chain `r0 ∘ r0 ∘ r3 ⊑ r3` | false subsumption | reproduced locally |
 
 Not defects, but often mistaken for one: see *Limits that are not defects* at the end.
@@ -695,9 +696,26 @@ finds it too.
 - **Found.** PR #841 review, generated file `g1659` (20 axioms), shrunk to 6 on 2026-12-26.
   Status: reproduced locally; not reported from here.
 
-### H15. A chain or transitive role that goes through an inverse
+### H15. An individual asserted to be one of two others: false types (#902)
 
-- **Example A** (`scripts/gen/fixtures/hermit-h15-chain-through-inverse.ofn`):
+```
+Declaration(Class(:E))
+Declaration(NamedIndividual(:a)) Declaration(NamedIndividual(:b)) Declaration(NamedIndividual(:c))
+ClassAssertion(:E :c)
+ClassAssertion(ObjectOneOf(:a :b) :c)
+```
+
+- `isEntailed(ClassAssertion(:E :a))` is true. It is not entailed: `c` can be `b`. With
+  `ClassAssertion(ObjectComplementOf(:E) :a)` added, HermiT says consistent.
+- Found by the #902 fuzz, where it gave 32 facts too many in the first 3,000 ontologies.
+  Confirm a type that needs such an assertion by adding its negation and asking for
+  consistency.
+- The type query can also under-report, without a `ObjectOneOf`. In one fuzz case HermiT
+  gives `c : C` and `C ⊑ B`, but not `c : B`. With `c : ¬B` added it says inconsistent.
+
+### H16. A chain or transitive role that goes through an inverse
+
+- **Example A** (`scripts/gen/fixtures/hermit-h16-chain-through-inverse.ofn`):
   ```
   InverseObjectProperties(:r1 :r0) TransitiveObjectProperty(:r2)
   SubObjectPropertyOf(ObjectPropertyChain(:r2 ObjectInverseOf(:r2)) :r1)
@@ -711,7 +729,7 @@ finds it too.
   an `r2`-predecessor `z`. From `x r2 y r2⁻ x` the chain gives `r1(x, x)`, so `r0(x, x)`. By
   transitivity `r2(z, y)`, so `z r2 y r2⁻ x` gives `r1(z, x)`. So `z ∈ ∃r0⁻.(C3 ⊓ C7) ⊑ C3 ⊑ C0`,
   and `z ∈ ∃r2.∃r0.C7`, which is disjoint with `C0`. HermiT says `C7` is satisfiable.
-- **Example B** (`scripts/gen/fixtures/hermit-h15-transitive-through-inverse.ofn`): HermiT does not
+- **Example B** (`scripts/gen/fixtures/hermit-h16-transitive-through-inverse.ofn`): HermiT does not
   report `C7 ⊑ C4` and `C7 ⊑ C8`.
   ```
   InverseObjectProperties(:r0 :r2) InverseObjectProperties(:r1 :r3)

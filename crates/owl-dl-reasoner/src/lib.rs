@@ -19035,7 +19035,7 @@ mod tests {
         ontology
     }
 
-    fn parse_internal_lib(src: &str) -> InternalOntology {
+    pub(super) fn parse_internal_lib(src: &str) -> InternalOntology {
         owl_dl_core::convert::convert_ontology(&parse(src)).expect("fixture converts")
     }
 
@@ -25323,6 +25323,11 @@ mod internal_flag_defaults {
             (
                 "RUSTDL_CONSISTENCY_COMPONENTS",
                 super::consistency_components_enabled,
+                true,
+            ),
+            (
+                "RUSTDL_RULES_LAST",
+                super::rules_last::rules_last_enabled,
                 true,
             ),
             // The 2026-08-17 incident: documented OFF, shipping ON since 0.4.10.

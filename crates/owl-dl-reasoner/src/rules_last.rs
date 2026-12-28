@@ -44,6 +44,8 @@ use crate::{ConsistencyCache, WedgeWitness, wedge_input};
 const ROUNDS: usize = 12;
 /// Steps of one check: role pairs derived, and candidates tried for a variable.
 const STEPS: usize = 20_000_000;
+/// Individuals tried for a query before an unnamed element.
+const MEMBERS: usize = 16;
 /// Assertions added in all.
 const ASSERTIONS: usize = 100_000;
 
@@ -75,7 +77,7 @@ const PROBE: &str = "urn:rustdl-anon:rules-last";
 /// What a model must have besides, for a query.
 #[derive(Clone, Copy)]
 pub(crate) struct Probe {
-    /// Which element it is about: this individual, or some unnamed one.
+    /// The element: this individual, or some unnamed one.
     of: Option<IndividualId>,
     within: Option<ClassId>,
     outside: Option<ClassId>,
@@ -92,8 +94,7 @@ pub(crate) fn rules_last(
         return RulesLast::Open;
     };
     let started = Instant::now();
-    let own = started + std::time::Duration::from_millis(crate::consistency_fallback_ms());
-    let deadline = deadline.map_or(own, |d| d.min(own));
+    let deadline = budget(deadline);
     let mut rounds = 0;
     let result = decide(check, probe, deadline, &mut rounds);
     if std::env::var_os("RUSTDL_TRACE").is_some() {
@@ -134,16 +135,59 @@ pub(crate) fn rules_last_query(
     {
         return None;
     }
-    let probe = Probe {
-        of: None,
-        within: sub,
-        outside: sup,
+    let deadline = Some(budget(None));
+    let within = |of: Option<IndividualId>| {
+        let probe = of.is_some() || sub.is_some() || sup.is_some();
+        let probe = probe.then_some(Probe {
+            of,
+            within: sub,
+            outside: sup,
+        });
+        match rules_last(internal, probe, deadline) {
+            RulesLast::Consistent(m) if m.gaps == (0, 0) => Ok(m.witness),
+            RulesLast::Inconsistent => Err(Some(false)),
+            RulesLast::Consistent(_) | RulesLast::Open => Err(None),
+        }
     };
-    match rules_last(internal, Some(probe), None) {
-        RulesLast::Consistent(m) if m.gaps == (0, 0) => Some(true),
-        RulesLast::Inconsistent => Some(false),
-        RulesLast::Consistent(_) | RulesLast::Open => None,
+    let Some(sub_id) = sub else {
+        return within(None).map_or_else(|e| e, |_| Some(true));
+    };
+    // An individual of any model will do, and is much easier to reason with than another
+    // element that a class of listed individuals must merge with one of these.
+    let any = match rules_last(internal, None, deadline) {
+        RulesLast::Consistent(m) if m.gaps == (0, 0) => m.witness,
+        RulesLast::Inconsistent => return Some(false),
+        RulesLast::Consistent(_) | RulesLast::Open => return None,
+    };
+    let members = members(&any, sub_id);
+    let outside = |i: &usize| sup.is_none_or(|d| !any.0[*i].contains(&d));
+    if members.iter().any(outside) {
+        return Some(true);
     }
+    for i in members.into_iter().take(MEMBERS) {
+        if within(Some(individual(i))).is_ok() {
+            return Some(true);
+        }
+    }
+    within(None).map_or_else(|e| e, |_| Some(true))
+}
+
+/// The individuals in `class`.
+fn members(model: &WedgeWitness, class: ClassId) -> Vec<usize> {
+    let types = model.0.iter().enumerate();
+    types
+        .filter(|(_, types)| types.contains(&class))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+fn individual(at: usize) -> IndividualId {
+    IndividualId::new(u32::try_from(at).expect("fits u32"))
+}
+
+fn budget(deadline: Option<Instant>) -> Instant {
+    let own = Instant::now() + std::time::Duration::from_millis(crate::consistency_fallback_ms());
+    deadline.map_or(own, |d| d.min(own))
 }
 
 /// What the rules may add to a classification without them: each class of `classes` in
@@ -159,8 +203,7 @@ pub(crate) fn listed_classes_unchanged(
     known: impl Fn(ClassId, ClassId) -> bool,
     deadline: Option<Instant>,
 ) -> Option<usize> {
-    let own = Instant::now() + std::time::Duration::from_millis(crate::consistency_fallback_ms());
-    let deadline = Some(deadline.map_or(own, |d| d.min(own)));
+    let deadline = Some(budget(deadline));
     let mut refuted = 0;
     for &c in internal
         .beside_except
@@ -169,15 +212,7 @@ pub(crate) fn listed_classes_unchanged(
     {
         let mut open: Vec<ClassId> = classes.iter().copied().filter(|&d| !known(c, d)).collect();
         refuted += open.len();
-        // Every listed individual is in the class in every model.
-        let members = |model: &WedgeWitness| -> Vec<usize> {
-            let types = model.0.iter().enumerate();
-            types
-                .filter(|(_, t)| t.contains(&c))
-                .map(|(i, _)| i)
-                .collect()
-        };
-        let listed = members(model);
+        let listed = members(model, c);
         open.retain(|d| listed.iter().all(|&i| model.0[i].contains(d)));
         while let Some(&d) = open.first() {
             if std::env::var_os("RUSTDL_TRACE").is_some() {
@@ -186,7 +221,7 @@ pub(crate) fn listed_classes_unchanged(
             }
             let other = listed.iter().find_map(|&i| {
                 let probe = Probe {
-                    of: Some(IndividualId::new(u32::try_from(i).ok()?)),
+                    of: Some(individual(i)),
                     within: Some(c),
                     outside: Some(d),
                 };
@@ -195,7 +230,7 @@ pub(crate) fn listed_classes_unchanged(
                     RulesLast::Inconsistent | RulesLast::Open => None,
                 }
             })?;
-            open.retain(|d| members(&other).iter().all(|&i| other.0[i].contains(d)));
+            open.retain(|d| members(&other, c).iter().all(|&i| other.0[i].contains(d)));
             if open.first() == Some(&d) {
                 return None;
             }
@@ -711,5 +746,130 @@ impl Reading<'_> {
             }
         }
         Some(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RulesLast, rules_last, rules_last_query};
+    use owl_dl_core::InternalOntology;
+
+    fn read(body: &str) -> InternalOntology {
+        let mut text = body.to_owned();
+        for v in ["x", "y", "z"] {
+            text = text.replace(&format!("?{v}"), &format!("Variable(<urn:swrl:var#{v}>)"));
+        }
+        crate::tests::parse_internal_lib(&format!(
+            "Prefix(:=<http://e/>) Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+             Ontology(<http://e/o>
+             Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:C))
+             Declaration(ObjectProperty(:r)) Declaration(ObjectProperty(:s))
+             Declaration(ObjectProperty(:t)) Declaration(NamedIndividual(:a))
+             Declaration(NamedIndividual(:b)) {text})"
+        ))
+    }
+
+    fn verdict(body: &str) -> &'static str {
+        match rules_last(&read(body), None, None) {
+            RulesLast::Consistent(_) => "consistent",
+            RulesLast::Inconsistent => "inconsistent",
+            RulesLast::Open => "open",
+        }
+    }
+
+    const NO_T: &str = " DLSafeRule(Body(ObjectPropertyAtom(:t ?x ?y))
+        Head(ClassAtom(owl:Nothing ?x)))";
+
+    #[test]
+    fn a_body_that_only_a_composed_role_satisfies_is_seen() {
+        for role in [
+            "SubObjectPropertyOf(:r :t) ObjectPropertyAssertion(:r :a :b)",
+            "EquivalentObjectProperties(:r :t) ObjectPropertyAssertion(:r :a :b)",
+            "InverseObjectProperties(:r :t) ObjectPropertyAssertion(:r :a :b)",
+            "SubObjectPropertyOf(:r ObjectInverseOf(:t)) ObjectPropertyAssertion(:r :a :b)",
+            "ReflexiveObjectProperty(:t)",
+            "SubClassOf(:A ObjectHasSelf(:t)) ClassAssertion(:A :a)",
+            // Through elements without a name.
+            "TransitiveObjectProperty(:t)
+             ClassAssertion(ObjectSomeValuesFrom(:t ObjectHasValue(:t :b)) :a)",
+            "SubObjectPropertyOf(ObjectPropertyChain(:r :s) :t)
+             ClassAssertion(ObjectSomeValuesFrom(:r ObjectHasValue(:s :b)) :a)",
+            // And through the copies that a blocked one stands for.
+            "SubObjectPropertyOf(ObjectPropertyChain(:r :r :r :r :r :r :r :s) :t)
+             SubClassOf(:A ObjectSomeValuesFrom(:r :A)) SubClassOf(:A :C)
+             SubClassOf(:C ObjectSomeValuesFrom(:s ObjectOneOf(:b))) ClassAssertion(:A :a)",
+        ] {
+            assert_eq!(verdict(&format!("{role}{NO_T}")), "open", "{role}");
+        }
+        assert_eq!(
+            verdict(&format!(
+                "ClassAssertion(:B :a) ClassAssertion(ObjectUnionOf(:B ObjectHasValue(:t :b)) :a)
+                 SubObjectPropertyOf(:t :r) ObjectPropertyAssertion(:r :a :b){NO_T}"
+            )),
+            "consistent"
+        );
+        assert_eq!(
+            verdict(&format!(
+                "ClassAssertion(ObjectSomeValuesFrom(:t :A) :a){NO_T}"
+            )),
+            "consistent",
+            "the end has no name"
+        );
+    }
+
+    #[test]
+    fn a_class_expression_in_a_body_is_seen() {
+        let rule = " DLSafeRule(Body(ClassAtom(ObjectSomeValuesFrom(:r :A) ?x))
+            Head(ClassAtom(owl:Nothing ?x)))";
+        let in_it = "ClassAssertion(ObjectSomeValuesFrom(:r ObjectIntersectionOf(:A :B)) :a)";
+        assert_ne!(verdict(&format!("{in_it}{rule}")), "consistent");
+        let not = "ClassAssertion(ObjectSomeValuesFrom(:r :B) :a)";
+        assert_eq!(verdict(&format!("{not}{rule}")), "consistent");
+    }
+
+    #[test]
+    fn a_missing_head_is_asserted_and_the_rest_follows() {
+        let body = "ClassAssertion(:A :a) SubClassOf(:B :C)
+            DLSafeRule(Body(ClassAtom(:A ?x)) Head(ClassAtom(:B ?x)))
+            DLSafeRule(Body(ClassAtom(:C ?x)) Head(ObjectPropertyAtom(:r ?x :b)))
+            DLSafeRule(Body(ObjectPropertyAtom(:r ?x ?y)) Head(SameIndividualAtom(?x ?y)))";
+        assert_eq!(verdict(body), "consistent");
+        // A clash after an assertion proves nothing here: the lowered rules decide.
+        let clash = format!("{body} DifferentIndividuals(:a :b)");
+        assert_eq!(verdict(&clash), "open");
+        assert_eq!(
+            verdict(
+                "ClassAssertion(:A :a) ClassAssertion(owl:Nothing :a)
+                     DLSafeRule(Body(ClassAtom(:A ?x)) Head(ClassAtom(:B ?x)))"
+            ),
+            "inconsistent"
+        );
+    }
+
+    #[test]
+    fn a_role_head_has_to_be_certain() {
+        // The two unnamed elements may stand for one another, so `r∘s` may reach `b` from `b`.
+        let body = "SubObjectPropertyOf(ObjectPropertyChain(:r :s) :t)
+            ClassAssertion(ObjectSomeValuesFrom(:r ObjectIntersectionOf(:A
+                ObjectSomeValuesFrom(:s ObjectOneOf(:b)))) :a)
+            ClassAssertion(ObjectSomeValuesFrom(:r :A) :b)
+            NegativeObjectPropertyAssertion(:t :b :b)
+            DLSafeRule(Body(ClassAtom(owl:Thing :b)) Head(ObjectPropertyAtom(:t :b :b)))";
+        assert_eq!(verdict(body), "open");
+    }
+
+    #[test]
+    fn a_class_query_finds_the_element_or_proves_that_there_is_none() {
+        let o = read(
+            "EquivalentClasses(:A ObjectOneOf(:a :b)) SubClassOf(:B ObjectHasValue(:s :a))
+             ClassAssertion(:C :a) ObjectPropertyAssertion(:r :a :b)
+             DLSafeRule(Body(ObjectPropertyAtom(:r ?x ?y)) Head(ClassAtom(:C ?y)))
+             DLSafeRule(Body(ObjectPropertyAtom(:r ?x :b)) Head(ClassAtom(:B ?x)))",
+        );
+        let id = |c: &str| o.vocabulary.class_id(&format!("http://e/{c}"));
+        let ask = |a, b| rules_last_query(&o, id(a), id(b), None);
+        assert_eq!(ask("A", "B"), Some(true), "b need not be in B");
+        // `A ⊑ C` holds, by the first rule.
+        assert_ne!(ask("A", "C"), Some(true));
     }
 }

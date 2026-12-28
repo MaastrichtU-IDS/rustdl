@@ -66,6 +66,7 @@ A claim marked *unverified* has no record behind it.
 | H15 | HermiT | an individual asserted to be one of two others (#902) | false types | reproduced locally |
 | H17 | HermiT | DL-safe rules beside an inconsistent TBox and ABox | wrong `consistent`, not on every run | reproduced locally |
 | H18 | HermiT | `≥2 r {i}` plus a DL-safe rule on other properties | wrong `consistent` | reproduced locally |
+| H19 | HermiT | a transitivity axiom written as a chain through a declared inverse | wrong `inconsistent` | reproduced locally |
 | KM1 | KM v170 | a range axiom beside a recursive chain `r0 ∘ r0 ∘ r3 ⊑ r3` | false subsumption | fixed in KM v2.1.3 |
 | KM2 | KM v1.7.0 | converse, symmetric and sub-roles with two chains | false subsumption | fixed in KM v2.1.3 |
 | KM3 | KM v1.7.0 | `DisjointUnion` with `owl:Thing`, inverses and a chain | wrong `inconsistent` | fixed in KM v2.1.3 |
@@ -766,6 +767,39 @@ ClassAssertion(ObjectOneOf(:a :b) :c)
   inconsistent with the rule and consistent without it.
 - **Guard.** Check a minimum over `ObjectOneOf` by counting the individuals.
 - **Found.** 2026-12-28. Status: reproduced locally; not reported from here.
+
+### H19. Transitivity written through a declared inverse: wrong `inconsistent`
+
+- **Example** (`scripts/gen/fixtures/hermit-h19-false-inconsistency.ofn`):
+  ```
+  InverseObjectProperties(:r0 :ir0)
+  SubObjectPropertyOf(ObjectPropertyChain(ObjectInverseOf(:ir0) :r0) ObjectInverseOf(:ir0))
+  SymmetricObjectProperty(:r1)
+  SubClassOf(ObjectOneOf(:a) ObjectSomeValuesFrom(ObjectInverseOf(:r1) :C0))
+  SubClassOf(ObjectSomeValuesFrom(:ir0 :C2) :C3)
+  DisjointClasses(:C1 :C3)
+  SubClassOf(:C0 ObjectSomeValuesFrom(:r0 ObjectAllValuesFrom(:ir0 :C2)))
+  SubClassOf(ObjectSomeValuesFrom(:r1 :C0) :C0)
+  SubClassOf(:C2 ObjectSomeValuesFrom(:r1 :C1))
+  ```
+- **Wrong vs right.** The ontology is consistent. Take two elements `a`, `z` with
+  `r0 = {(a, a), (z, a)}`, `ir0` its converse, `r1` all four pairs, `C0 = C2 = {a, z}`,
+  `C1 = {z}` and `C3 = {a}`.
+  - `r0` is transitive, which is all the chain says, since `ir0⁻ = r0`.
+  - Only `a` has an `r0`-predecessor, and `a` is in `C3`.
+  - Every `r0`-predecessor of `a` is in `C2`, and both elements have the `r0`-successor `a`.
+  - Both elements have the `r1`-neighbour `z` in `C1`.
+
+  `rustdl finite-model` finds and checks such a model.
+- **HermiT.** 1.4.5.456 says inconsistent (3 of 3 runs). With the chain written as `r0 ∘ r0 ⊑ r0`
+  it says consistent.
+- **Profile.** The chain may be outside OWL 2 DL as written: KM v2.1.3 rejects the original file as
+  irregular. HermiT accepts it without a warning.
+- **Peers.** rustdl says consistent. KM v2.1.3 says consistent when the chain is written as
+  `r0 ∘ r0 ⊑ r0`.
+- **Guard.** Do not take a HermiT `inconsistent` as proof on chains written through inverses.
+- **Found.** Review of the inverse-roles branch, 2026-12-28. Status: reproduced locally; not
+  reported from here.
 
 ## KM
 

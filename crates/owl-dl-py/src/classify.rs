@@ -94,7 +94,8 @@ impl PyClassification {
     /// `completeness_guaranteed`.
     #[getter]
     fn complete(&self) -> bool {
-        self.inner.stats().timed_out_pairs == 0 && !self.inner.stats().wedge_refire_cut
+        let s = self.inner.stats();
+        s.timed_out_pairs == 0 && !s.wedge_refire_cut && !s.saturation_inverse_late
     }
 
     /// True iff the hierarchy is guaranteed complete: no missed subsumptions,
@@ -396,7 +397,8 @@ fn do_classify(
         .filter(|&ms| ms > 0)
         .map(Duration::from_millis);
     let inner = if saturation_only {
-        owl_dl_reasoner::classify_saturation_only(ontology).map_err(reason_error_to_py)?
+        owl_dl_reasoner::classify_saturation_only_with_budget(ontology, global)
+            .map_err(reason_error_to_py)?
     } else {
         owl_dl_reasoner::classify_with_budget(ontology, per_pair, global)
             .map_err(reason_error_to_py)?

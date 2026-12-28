@@ -668,6 +668,13 @@ def unencoded_chain_block_sats() -> int:
     what that retry cannot encode; `classify` and `realize` keep the fallback."""
     ...
 
+def saturation_inverse_cuts() -> tuple[int, int]:
+    """How often `RUSTDL_SAT_INVERSE=1` stopped early in this process: at one of its bounds,
+    and at a deadline (see `saturation_inverse_cuts` in `rustdl classify --json`). What it
+    derived is entailed; more may follow from inverse roles. Cumulative over the process,
+    and `(0, 0)` without the flag."""
+    ...
+
 def dropped_axioms(path: str) -> dict[str, int]:
     """Kinds and counts of axioms conversion could not represent (a sound
     under-approximation)."""

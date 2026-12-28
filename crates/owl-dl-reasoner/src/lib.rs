@@ -74,9 +74,9 @@ pub use classify::{
     Classification, ClassificationStats, FragmentClassification, UNBOUNDED_PAIR_TIMEOUT,
     analyze_fragment, cb_eli_blocker, cb_eli_eligible, cb_eli_eligible_tbox_only,
     cb_fragment_features, classify, classify_internal, classify_n2, classify_n2_with_timeout,
-    classify_saturation_only, classify_top_down, classify_top_down_with_timeout,
-    classify_with_budget, classify_with_global_deadline, classify_with_timeout,
-    closure_yields_something_for_test,
+    classify_saturation_only, classify_saturation_only_with_budget, classify_top_down,
+    classify_top_down_with_timeout, classify_with_budget, classify_with_global_deadline,
+    classify_with_timeout, closure_yields_something_for_test,
 };
 pub use complex_disjoint::complex_disjoint_verify_ms;
 pub use diagnose::{DerivedClass, Diagnosis, diagnose};
@@ -1062,6 +1062,7 @@ pub fn clause_deferred_census<A: horned_owl::model::ForIRI>(
     Ok(owl_dl_core::clause::deferred_census(&internal))
 }
 
+pub use owl_dl_saturation::{inverse_cuts as saturation_inverse_cuts, sat_inverse_enabled};
 pub use owl_dl_tableau::hyper::{HyperResult, SearchStats};
 pub use owl_dl_tableau::unencoded_chain_block_sats;
 pub use owl_dl_tableau::{
@@ -11738,6 +11739,7 @@ pub fn is_class_satisfiable_with_timeout<A: ForIRI>(
         QueryClass::Bottom => return Ok(Some(false)),
         QueryClass::Named(id) => id,
     };
+    let _inverse = owl_dl_saturation::InverseDeadline::enter(Some(start + deadline));
     let closure = owl_dl_saturation::saturate(&internal);
     if closure.is_unsatisfiable(class_id) {
         return Ok(Some(false));
@@ -12296,6 +12298,7 @@ pub(crate) fn is_consistent_internal_opt_deadline(
     deadline: Option<std::time::Instant>,
     hard: Option<std::time::Instant>,
 ) -> Result<Option<bool>, ReasonError> {
+    let _inverse = owl_dl_saturation::InverseDeadline::enter(deadline);
     let route = || MainConsistencyRoute {
         hard_deadline: hard,
         ..MainConsistencyRoute::default()
@@ -12938,6 +12941,8 @@ mod consistent_el_fastpath_tests {
 fn is_consistent_internal_full(
     internal: InternalOntology,
 ) -> Result<(bool, QueryStats), ReasonError> {
+    // The closure is only a help here.
+    let _inverse = owl_dl_saturation::InverseAside::new();
     // #552: stamped once here, so no early return can leave it at 0.
     let dropped = internal.dropped.total();
     let uro = owl_dl_core::top_bottom_roles::universal_role_ordinary(&internal);

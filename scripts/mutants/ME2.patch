@@ -1,7 +1,8 @@
 # rustdl package E mutant (#363). DATA: never applied in the tree, never built by
 # CI or cargo test. Detector: scripts/gen/routes.py (route-pair laws), not the laws harness.
 # id: ME2
-# base: a5a2e0636f0624f40dbc24f558e2d83c38be37cc
+# base: 05a8d479f12d6b8d3b7d6e0cfb89b17f942bf752
+# rebased: from a5a2e0636f0624f40dbc24f558e2d83c38be37cc (RUSTDL_SAT_INVERSE, by hand): same fault; two context lines more
 # layer: EL saturation entry points (owl-dl-saturation), process-global state
 # reopens: state leaking across ontologies in one process (a memo keyed by class count)
 # env: -
@@ -53,6 +54,6 @@
 +    if let Some(s) = me2_get(internal.vocabulary.num_classes()) {
 +        return (s, false);
 +    }
+     let rewritten = inverse_input(internal, false);
+     let internal = rewritten.as_ref().unwrap_or(internal);
      let n = internal.vocabulary.num_classes();
-     let role_super_map = build_role_super(internal);
-     let (rules, tseitin, num_total_classes, maybe_trace) =

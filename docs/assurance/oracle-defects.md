@@ -64,14 +64,13 @@ A claim marked *unverified* has no record behind it.
 | H13 | HermiT | a nested chain role also used inversely in another inclusion (#823) | misses one unsatisfiable class | reproduced locally |
 | H14 | HermiT | a chain into one of two equivalent roles, plus a second chain into the other | under-report | reproduced locally |
 | H15 | HermiT | an individual asserted to be one of two others (#902) | false types | reproduced locally |
+| H16 | HermiT | a chain or transitive role that goes through an inverse | misses a subsumption, or an unsatisfiable class | reproduced locally |
 | H17 | HermiT | DL-safe rules beside an inconsistent TBox and ABox | wrong `consistent`, not on every run | reproduced locally |
 | H18 | HermiT | `≥2 r {i}` plus a DL-safe rule on other properties | wrong `consistent` | reproduced locally |
 | H19 | HermiT | a transitivity axiom written as a chain through a declared inverse | wrong `inconsistent` | reproduced locally |
 | KM1 | KM v170 | a range axiom beside a recursive chain `r0 ∘ r0 ∘ r3 ⊑ r3` | false subsumption | fixed in KM v2.1.3 |
 | KM2 | KM v1.7.0 | converse, symmetric and sub-roles with two chains | false subsumption | fixed in KM v2.1.3 |
 | KM3 | KM v1.7.0 | `DisjointUnion` with `owl:Thing`, inverses and a chain | wrong `inconsistent` | fixed in KM v2.1.3 |
-
-H16 is not listed: the open branch `feature/saturation-inverse` uses that number.
 
 Not defects, but often mistaken for one: see *Limits that are not defects* at the end.
 
@@ -718,6 +717,39 @@ ClassAssertion(ObjectOneOf(:a :b) :c)
   consistency.
 - The type query can also under-report, without a `ObjectOneOf`. In one fuzz case HermiT
   gives `c : C` and `C ⊑ B`, but not `c : B`. With `c : ¬B` added it says inconsistent.
+
+### H16. A chain or transitive role that goes through an inverse
+
+- **Example A** (`scripts/gen/fixtures/hermit-h16-chain-through-inverse.ofn`):
+  ```
+  InverseObjectProperties(:r1 :r0) TransitiveObjectProperty(:r2)
+  SubObjectPropertyOf(ObjectPropertyChain(:r2 ObjectInverseOf(:r2)) :r1)
+  SubClassOf(ObjectSomeValuesFrom(ObjectInverseOf(:r0) ObjectIntersectionOf(:C3 :C7)) :C3)
+  SubClassOf(:C3 :C0)
+  EquivalentClasses(:C7 ObjectIntersectionOf(:C3 ObjectSomeValuesFrom(:r2 :C1)))
+  EquivalentClasses(:C3 ObjectIntersectionOf(:C6 ObjectSomeValuesFrom(ObjectInverseOf(:r2) :C2)))
+  DisjointClasses(:C0 ObjectSomeValuesFrom(:r2 ObjectSomeValuesFrom(:r0 :C7)))
+  ```
+- **Wrong vs right.** `C7` is empty. Let `x ∈ C7`. It has an `r2`-successor `y`, and as `C7 ⊑ C3`
+  an `r2`-predecessor `z`. From `x r2 y r2⁻ x` the chain gives `r1(x, x)`, so `r0(x, x)`. By
+  transitivity `r2(z, y)`, so `z r2 y r2⁻ x` gives `r1(z, x)`. So `z ∈ ∃r0⁻.(C3 ⊓ C7) ⊑ C3 ⊑ C0`,
+  and `z ∈ ∃r2.∃r0.C7`, which is disjoint with `C0`. HermiT says `C7` is satisfiable.
+- **Example B** (`scripts/gen/fixtures/hermit-h16-transitive-through-inverse.ofn`): HermiT does not
+  report `C7 ⊑ C4` and `C7 ⊑ C8`.
+  ```
+  InverseObjectProperties(:r0 :r2) InverseObjectProperties(:r1 :r3)
+  SubObjectPropertyOf(:r1 :r2) TransitiveObjectProperty(:r1)
+  SubClassOf(:C7 ObjectSomeValuesFrom(:r0 ObjectSomeValuesFrom(:r1 :C7)))
+  SubClassOf(:C7 ObjectAllValuesFrom(:r0 :C4)) SubClassOf(ObjectSomeValuesFrom(:r0 :C7) :C4)
+  SubClassOf(:C4 :C8) SubClassOf(:C8 ObjectAllValuesFrom(:r3 :C7))
+  SubClassOf(:C8 ObjectSomeValuesFrom(:r3 :C5))
+  ```
+  Let `x ∈ C7`, `r0(x, y)`, `r1(y, z)`, `z ∈ C7`. Then `y ∈ C4 ⊑ C8`, so `r3(y, w)` with `w ∈ C7`,
+  so `r1(w, y)`, and `r1(w, z)` by transitivity. `r1 ⊑ r2 = r0⁻` gives `r0(z, w)`, so `z ∈ C4 ⊑ C8`.
+  From `r3(z, y)`, `y ∈ C7`. So `x ∈ ∃r0.C7 ⊑ C4 ⊑ C8`.
+- **Peers.** rustdl (the full search) reports all three. KM v170 reports A, and misses B in this
+  form, but reports it in the unshrunk file.
+- **Found** by random ontologies against `RUSTDL_SAT_INVERSE=1`. **Status:** reproduced locally.
 
 ### H17. DL-safe rules: an inconsistency missed on some runs
 

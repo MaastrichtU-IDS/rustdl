@@ -1738,21 +1738,16 @@ pub struct ClauseIndexes {
     guarded_paths: GuardedPaths,
     /// By class index: clauses with that class as an `X`-body atom.
     pub x_trigger: Vec<Vec<usize>>,
-    /// By class index: clauses with that class as a successor-body atom.
-    succ_trigger: Vec<Vec<usize>>,
-    /// By role index: clauses with a body role atom on that role.
+    /// By class index: clauses that read that class at another node than `X`.
+    succ_trigger: Vec<Vec<SuccReader>>,
+    /// By role index: clauses with a FIRST-leg (`u == X`) body atom on that role.
     role_trigger: Vec<Vec<usize>>,
-    /// By role index: clauses with a body role atom `(r,u,v)` whose
-    /// source `u != X` — i.e. a NON-FIRST leg of a multi-role body (HF3
-    /// chains: the `R₂(y,z)` leg). When such an edge is added between
-    /// `y` and `z`, the clause must fire at `y`'s PREDECESSORS (the
-    /// chain root `x` with `R₁(x,y)`), not at `y` itself — `Event::Edge`
-    /// only fires `role_trigger` at the edge source `y`, missing the
-    /// X-rooted match. This back-trigger closes that second-leg gap.
-    /// `match_body` re-verifies the whole body, so firing at a
-    /// predecessor that turns out not to be the chain root is a cheap
-    /// no-op (perf only, never soundness).
-    role_back_trigger: Vec<Vec<usize>>,
+    /// By role index: body role atoms `(r,u,v)` with `u != X`, a NON-FIRST leg such as
+    /// `R₂(y,z)` in an HF3 chain. The new edge gives a node for `u`, and the clause
+    /// fires at the nodes that can then be `X` ([`HyperEngine::push_roots`]).
+    /// `match_body` re-verifies the whole body, so an extra root is a cheap no-op
+    /// (perf only, never soundness).
+    role_back_trigger: Vec<Vec<LegReader>>,
     /// By role index: clauses with a FIRST-leg (`u == X`) body role atom
     /// on an INVERSE role `Atom::Role(Inverse(_), X, v)`. Such a clause is
     /// satisfied by an INCOMING edge at the home node (the node's
@@ -1808,6 +1803,30 @@ pub struct ClauseIndexes {
     /// with [`index_extra_clause`] (the per-probe Q-clause) are not counted: an
     /// engine on this index may or may not carry that clause in its base slice.
     built_len: usize,
+}
+
+/// A `succ_trigger` entry: clause `ci` reads the class at variable `var`, which the body
+/// atom `role(u, var)` binds. The rest rejects a neighbour without the match plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SuccReader {
+    ci: u32,
+    var: Var,
+    role: Role,
+    /// `u` is not `X`: the root is two or more edges away.
+    deep: bool,
+    /// `role` is inverse or symmetric, so a named edge can satisfy it backwards.
+    turns: bool,
+}
+
+/// A `role_back_trigger` entry: the body atom `role(var, w)` of clause `ci`, with a
+/// class the body needs at `var` and at `w`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LegReader {
+    ci: u32,
+    var: Var,
+    role: Role,
+    at_source: Option<ClassId>,
+    at_target: Option<ClassId>,
 }
 
 /// A `nonhorn` index entry: `(clause id, anchor)`.
@@ -2014,6 +2033,14 @@ struct JointReader {
 }
 
 impl ClauseMatchPlan {
+    /// The role atom that binds `v` in the evaluation order; `None` for `X`.
+    fn binding_atom(&self, v: Var) -> Option<(Role, Var, Var)> {
+        self.order
+            .iter()
+            .map(|&i| self.role_atoms[i])
+            .find(|&(_, _, to)| to == v)
+    }
+
     /// Removing a tree edge partitions the variables into its target's
     /// subtree and the complement (including X). Either side can supply
     /// the missing premise, as in A(y), U⁻(y,p), R(p,z) → Z(z).
@@ -2388,9 +2415,9 @@ pub struct ClauseIndexDelta {
     guarded_paths: GuardedPaths,
     /// `(key, clause ids)` pairs, one entry per distinct trigger key.
     x_trigger: Vec<(usize, Vec<usize>)>,
-    succ_trigger: Vec<(usize, Vec<usize>)>,
+    succ_trigger: Vec<(usize, Vec<SuccReader>)>,
     role_trigger: Vec<(usize, Vec<usize>)>,
-    role_back_trigger: Vec<(usize, Vec<usize>)>,
+    role_back_trigger: Vec<(usize, Vec<LegReader>)>,
     inverse_first_trigger: Vec<(usize, Vec<usize>)>,
     pos_first_target_trigger: Vec<(usize, Vec<usize>)>,
     empty_body: Vec<usize>,
@@ -2412,11 +2439,11 @@ impl ClauseIndexDelta {
     /// the key contributes nothing (the common case — a delta touches only a
     /// couple of keys, so this linear probe is one or two comparisons).
     #[inline]
-    fn trigger_pos(list: &[(usize, Vec<usize>)], key: usize) -> Option<usize> {
+    fn trigger_pos<T>(list: &[(usize, Vec<T>)], key: usize) -> Option<usize> {
         list.iter().position(|(k, _)| *k == key)
     }
 
-    fn push_trigger(list: &mut Vec<(usize, Vec<usize>)>, key: usize, ci: usize) {
+    fn push_trigger<T: PartialEq>(list: &mut Vec<(usize, Vec<T>)>, key: usize, ci: T) {
         if let Some((_, cis)) = list.iter_mut().find(|(k, _)| *k == key) {
             // Same per-key dedup semantics as the dense builder: within one
             // clause the id repeats consecutively per key, so `last` suffices.
@@ -2444,14 +2471,24 @@ trait ClauseIndexSink {
     fn push_delivery_edge(&mut self, edge: Role);
     fn push_empty_body(&mut self, ci: usize);
     fn push_x_trigger(&mut self, key: usize, ci: usize);
-    fn push_succ_trigger(&mut self, key: usize, ci: usize);
+    fn push_succ_trigger(&mut self, key: usize, reader: SuccReader);
     fn push_role_trigger(&mut self, key: usize, ci: usize);
-    fn push_role_back_trigger(&mut self, key: usize, ci: usize);
+    fn push_role_back_trigger(&mut self, key: usize, reader: LegReader);
     fn push_inverse_first_trigger(&mut self, key: usize, ci: usize);
     fn push_pos_first_target_trigger(&mut self, key: usize, ci: usize);
 }
 
-fn push_dense(v: &mut Vec<Vec<usize>>, key: usize, ci: usize) {
+/// The entries filed under `key` in a base table and its per-pair delta.
+fn triggered<'a, T: Copy>(
+    table: &'a [Vec<T>],
+    extra: &'a [(usize, Vec<T>)],
+    key: usize,
+) -> impl Iterator<Item = T> + Clone + 'a {
+    let extra = ClauseIndexDelta::trigger_pos(extra, key).map(|at| &extra[at].1);
+    table.get(key).into_iter().chain(extra).flatten().copied()
+}
+
+fn push_dense<T: Clone + PartialEq>(v: &mut Vec<Vec<T>>, key: usize, ci: T) {
     if key >= v.len() {
         v.resize(key + 1, Vec::new());
     }
@@ -2514,14 +2551,14 @@ impl ClauseIndexSink for ClauseIndexes {
     fn push_x_trigger(&mut self, key: usize, ci: usize) {
         push_dense(&mut self.x_trigger, key, ci);
     }
-    fn push_succ_trigger(&mut self, key: usize, ci: usize) {
-        push_dense(&mut self.succ_trigger, key, ci);
+    fn push_succ_trigger(&mut self, key: usize, reader: SuccReader) {
+        push_dense(&mut self.succ_trigger, key, reader);
     }
     fn push_role_trigger(&mut self, key: usize, ci: usize) {
         push_dense(&mut self.role_trigger, key, ci);
     }
-    fn push_role_back_trigger(&mut self, key: usize, ci: usize) {
-        push_dense(&mut self.role_back_trigger, key, ci);
+    fn push_role_back_trigger(&mut self, key: usize, reader: LegReader) {
+        push_dense(&mut self.role_back_trigger, key, reader);
     }
     fn push_inverse_first_trigger(&mut self, key: usize, ci: usize) {
         push_dense(&mut self.inverse_first_trigger, key, ci);
@@ -2564,14 +2601,14 @@ impl ClauseIndexSink for ClauseIndexDelta {
     fn push_x_trigger(&mut self, key: usize, ci: usize) {
         Self::push_trigger(&mut self.x_trigger, key, ci);
     }
-    fn push_succ_trigger(&mut self, key: usize, ci: usize) {
-        Self::push_trigger(&mut self.succ_trigger, key, ci);
+    fn push_succ_trigger(&mut self, key: usize, reader: SuccReader) {
+        Self::push_trigger(&mut self.succ_trigger, key, reader);
     }
     fn push_role_trigger(&mut self, key: usize, ci: usize) {
         Self::push_trigger(&mut self.role_trigger, key, ci);
     }
-    fn push_role_back_trigger(&mut self, key: usize, ci: usize) {
-        Self::push_trigger(&mut self.role_back_trigger, key, ci);
+    fn push_role_back_trigger(&mut self, key: usize, reader: LegReader) {
+        Self::push_trigger(&mut self.role_back_trigger, key, reader);
     }
     fn push_inverse_first_trigger(&mut self, key: usize, ci: usize) {
         Self::push_trigger(&mut self.inverse_first_trigger, key, ci);
@@ -2687,6 +2724,11 @@ fn index_one_clause<S: ClauseIndexSink>(
     {
         sink.push_guarded_path(ci, p);
     }
+    if cl.is_horn()
+        && let Some(p) = &plan
+    {
+        push_neighbour_readers(sink, ci, p, sym);
+    }
     sink.push_match_plan(ci, plan);
     if !cl.is_horn() {
         // Record the disjunctive clause with its first X-class anchor (or
@@ -2715,8 +2757,7 @@ fn index_one_clause<S: ClauseIndexSink>(
     for atom in &cl.body {
         match atom {
             Atom::Class(c, v) if *v == X => sink.push_x_trigger(c.index() as usize, ci),
-            Atom::Class(c, _) => sink.push_succ_trigger(c.index() as usize, ci),
-            Atom::Role(r, u, _) => {
+            Atom::Role(r, u, _) if *u == X => {
                 sink.push_role_trigger(role_id_index(*r), ci);
                 // SUB-ROLE WIDENING (#128). `Event::Edge` dispatches on the EDGE's
                 // role id, so a clause filed only under its body role `S` is never
@@ -2742,29 +2783,13 @@ fn index_one_clause<S: ClauseIndexSink>(
                         }
                     }
                 }
-                // Non-first leg (`R₂(y,z)`, `u != X`): also index for
-                // predecessor back-triggering (HF3 chain second-leg).
-                if *u != X {
-                    sink.push_role_back_trigger(role_id_index(*r), ci);
-                    if let Some(h) = sym {
-                        // #177: widened over the SIGNED closure — a polarity-crossing sub
-                        // (e.g. tpo⁻ ⊑ setRelation via an inverse pair) shares its
-                        // polarity-free trigger KEY with its id, so filing under signed
-                        // subs' ids is what lets the dispatch find the clause.
-                        for sub in h.signed_sub_roles(*r).map(owl_dl_core::ir::Role::role_id) {
-                            if sub != r.role_id() {
-                                sink.push_role_back_trigger(sub.index() as usize, ci);
-                            }
-                        }
-                    }
-                }
                 // First-leg inverse OR symmetric role: must fire at the
                 // edge TARGET. For inverse roles, the incoming edge `src—p→tgt`
                 // gives `tgt` an `Inverse(p)`-successor. For symmetric roles,
                 // `p ≡ p⁻` so the incoming forward edge is also a reverse
                 // traversal — trigger at `tgt` too.
                 let is_symmetric = sym.is_some_and(|h| h.is_symmetric(r.role_id()));
-                if *u == X && (r.is_inverse() || is_symmetric) {
+                if r.is_inverse() || is_symmetric {
                     sink.push_inverse_first_trigger(role_id_index(*r), ci);
                     // Same sub-role widening as `role_trigger` above, and for the same
                     // reason: this table is ALSO looked up under the EDGE's role id at
@@ -2798,7 +2823,7 @@ fn index_one_clause<S: ClauseIndexSink>(
                 // with no inverse-polarity edges pays zero extra fires.
                 // Symmetric first legs are excluded — the arm above already
                 // files them target-side for every edge polarity.
-                if *u == X && !r.is_inverse() && !is_symmetric {
+                if !r.is_inverse() && !is_symmetric {
                     sink.push_pos_first_target_trigger(role_id_index(*r), ci);
                     // Same sub-role widening, same reason as both siblings above.
                     if let Some(h) = sym {
@@ -2814,8 +2839,54 @@ fn index_one_clause<S: ClauseIndexSink>(
                     }
                 }
             }
-            // Head-only atoms never appear in a (Horn) body.
-            Atom::Exists(..) | Atom::AtMost(..) | Atom::AtLeast(..) | Atom::Equal(..) => {}
+            // Atoms away from `X` are filed by `push_neighbour_readers`; head-only
+            // atoms never appear in a (Horn) body.
+            _ => {}
+        }
+    }
+}
+
+/// File the body atoms of clause `ci` that do not start at `X`: `succ_trigger` for a class
+/// and `role_back_trigger` for a role.
+fn push_neighbour_readers<S: ClauseIndexSink>(
+    sink: &mut S,
+    ci: usize,
+    plan: &ClauseMatchPlan,
+    sym: Option<&RoleHierarchy>,
+) {
+    let ci = u32::try_from(ci).expect("clause count fits u32");
+    for &(c, var) in &plan.other_classes {
+        // No atom binds `var`: the body never matches.
+        let Some((role, u, _)) = plan.binding_atom(var) else {
+            continue;
+        };
+        let reader = SuccReader {
+            ci,
+            var,
+            role,
+            deep: u != X,
+            turns: role.is_inverse() || sym.is_some_and(|h| h.is_symmetric(role.role_id())),
+        };
+        sink.push_succ_trigger(c.index() as usize, reader);
+    }
+    let class_at = |v: Var| {
+        let mut classes = plan.other_classes.iter();
+        classes.find(|&&(_, w)| w == v).map(|&(c, _)| c)
+    };
+    for &(role, var, to) in plan.role_atoms.iter().filter(|&&(_, u, _)| u != X) {
+        let reader = LegReader {
+            ci,
+            var,
+            role,
+            at_source: class_at(var),
+            at_target: class_at(to),
+        };
+        sink.push_role_back_trigger(role_id_index(role), reader);
+        // Widened over the signed sub-roles like `role_trigger` (#128, #177).
+        for sub in sym.into_iter().flat_map(|h| h.signed_sub_roles(role)) {
+            if sub.role_id() != role.role_id() {
+                sink.push_role_back_trigger(role_id_index(sub), reader);
+            }
         }
     }
 }
@@ -4372,17 +4443,13 @@ impl<'c> HyperEngine<'c> {
             let key = surplus.index() as usize;
             // A class atom may be indexed at either endpoint, in the
             // shared base or in a per-query clause delta.
-            for (base, delta) in [
-                (&self.indexes.x_trigger, &self.extra_indexes.x_trigger),
-                (&self.indexes.succ_trigger, &self.extra_indexes.succ_trigger),
-            ] {
-                let extra = ClauseIndexDelta::trigger_pos(delta, key).map(|i| &delta[i].1);
-                for &ci in base.get(key).into_iter().chain(extra).flatten() {
-                    if self.may_deliver_parent_label(ci, edge, surplus, blocker, parent, candidate)
-                    {
-                        *obligation = true;
-                        return false;
-                    }
+            let (ix, dx) = (&self.indexes, &self.extra_indexes);
+            let own = triggered(&ix.x_trigger, &dx.x_trigger, key);
+            let read = triggered(&ix.succ_trigger, &dx.succ_trigger, key).map(|r| r.ci as usize);
+            for ci in own.chain(read) {
+                if self.may_deliver_parent_label(ci, edge, surplus, blocker, parent, candidate) {
+                    *obligation = true;
+                    return false;
                 }
             }
             for choices in [
@@ -6598,40 +6665,18 @@ impl<'c> HyperEngine<'c> {
                         }
                     }
                 }
-                // Clauses with `c` as a successor-class fire at `n`'s
-                // predecessors (back-propagation: a successor gained `c`).
-                let n_s = self.indexes.succ_trigger.get(key).map_or(0, Vec::len);
-                let dp_s = ClauseIndexDelta::trigger_pos(&self.extra_indexes.succ_trigger, key);
-                if n_s > 0 || dp_s.is_some() {
-                    // Resolve-on-read (advisor §4): a `≤1` merge can fold a
-                    // predecessor, so read it via its representative. No-op /
-                    // byte-identical when the flag is off.
-                    let resolve_reads = self.inverse_func_merge;
-                    let preds: Vec<HNode> = self.nodes[n.index()]
-                        .preds
-                        .iter()
-                        .map(|&(_, p)| if resolve_reads { self.resolve(p) } else { p })
-                        .collect();
-                    for p in preds {
-                        for i in 0..n_s {
-                            let ci = self.indexes.succ_trigger[key][i];
-                            if matches!(self.fire_clause(ci, p), FireOutcome::Clash) {
-                                return FireOutcome::Clash;
-                            }
-                        }
-                        if let Some(dp) = dp_s {
-                            let d_s = self.extra_indexes.succ_trigger[dp].1.len();
-                            for i in 0..d_s {
-                                let ci = self.extra_indexes.succ_trigger[dp].1[i];
-                                if matches!(self.fire_clause(ci, p), FireOutcome::Clash) {
-                                    return FireOutcome::Clash;
-                                }
-                            }
-                        }
+                // Clauses that read `c` at a neighbour fire at every root that can
+                // reach `n` through the body (back-propagation, #902).
+                for (ci, root) in self.label_readers(n, c) {
+                    if matches!(self.fire_clause(ci, root), FireOutcome::Clash) {
+                        return FireOutcome::Clash;
                     }
                 }
             }
             Event::Edge(src, role, tgt) => {
+                // A merge may have folded an endpoint since the edge was stored, and
+                // a clause rooted there must match on the survivor's labels (#902).
+                let (src, tgt) = (self.read_node(src), self.read_node(tgt));
                 // Clauses with a body atom on this role fire at `src`;
                 // these re-check the (now-present) successor's labels,
                 // covering the edge-added-after-label case.
@@ -6662,46 +6707,15 @@ impl<'c> HyperEngine<'c> {
                         }
                     }
                 }
-                // HF3 second-leg back-trigger: this edge `R(src,tgt)` may
-                // be the NON-FIRST leg of a multi-role clause body (e.g.
-                // `R₁(x,src) ∧ R₂(src,tgt) → …`). Such clauses are rooted
-                // at the chain root `x` = a predecessor of `src`, so fire
-                // them at `src`'s predecessors. `match_body` re-verifies,
-                // so firing at a non-root predecessor is a no-op.
-                let n_b = self.indexes.role_back_trigger.get(key).map_or(0, Vec::len);
-                let dp_b =
-                    ClauseIndexDelta::trigger_pos(&self.extra_indexes.role_back_trigger, key);
-                if n_b > 0 || dp_b.is_some() {
-                    // Resolve-on-read (advisor §4): fold a merged predecessor to
-                    // its representative. No-op / byte-identical when flag off.
-                    let resolve_reads = self.inverse_func_merge;
-                    let preds: Vec<HNode> = self.nodes[src.index()]
-                        .preds
-                        .iter()
-                        .map(|&(_, p)| if resolve_reads { self.resolve(p) } else { p })
-                        .collect();
-                    for p in preds {
-                        for i in 0..n_b {
-                            let ci = self.indexes.role_back_trigger[key][i];
-                            if matches!(
-                                self.fire_edge_clause(ci, p, src, role, tgt),
-                                FireOutcome::Clash
-                            ) {
-                                return FireOutcome::Clash;
-                            }
-                        }
-                        if let Some(dp) = dp_b {
-                            let d_b = self.extra_indexes.role_back_trigger[dp].1.len();
-                            for i in 0..d_b {
-                                let ci = self.extra_indexes.role_back_trigger[dp].1[i];
-                                if matches!(
-                                    self.fire_edge_clause(ci, p, src, role, tgt),
-                                    FireOutcome::Clash
-                                ) {
-                                    return FireOutcome::Clash;
-                                }
-                            }
-                        }
+                // HF3 back-trigger: this edge may be a NON-FIRST leg of a multi-role
+                // body (e.g. `R₁(x,src) ∧ R₂(src,tgt) → …`), in either direction. Such
+                // a clause fires at the chain roots `x`.
+                for (ci, root) in self.leg_readers(src, role, tgt) {
+                    if matches!(
+                        self.fire_edge_clause(ci, root, src, role, tgt),
+                        FireOutcome::Clash
+                    ) {
+                        return FireOutcome::Clash;
                     }
                 }
                 // Inverse first-leg trigger: this edge `src—role→tgt` gives
@@ -6817,6 +6831,133 @@ impl<'c> HyperEngine<'c> {
             }
         }
         FireOutcome::NoChange
+    }
+
+    /// The `(clause, root)` pairs that can read class `c` at `n`: the stored
+    /// predecessors first, then the targets of `n`'s own edges read backwards, then
+    /// the roots two or more edges away.
+    fn label_readers(&self, n: HNode, c: ClassId) -> FireList {
+        let (ix, dx) = (&self.indexes, &self.extra_indexes);
+        let readers = triggered(&ix.succ_trigger, &dx.succ_trigger, c.index() as usize);
+        let mut out = FireList::new();
+        // One pass over the entries tells which of the walks below can find anything.
+        let (mut near, mut turns, mut deep) = (false, false, false);
+        for r in readers.clone() {
+            near |= !r.deep;
+            turns |= !r.deep && r.turns;
+            deep |= r.deep;
+        }
+        let hier = self.sub_roles.as_ref();
+        let node = &self.nodes[n.index()];
+        if near {
+            for &(er, p) in &node.preds {
+                let p = self.read_node(p);
+                for r in readers.clone() {
+                    if !r.deep && role_matches(er, r.role, hier) {
+                        out.push((r.ci as usize, p));
+                    }
+                }
+            }
+            let cross = hier.is_some_and(RoleHierarchy::has_polarity_crossing);
+            for &(er, t) in &node.edges {
+                // A named role reads a named edge backwards only across polarities.
+                let any = cross || er.is_inverse();
+                if !any && !turns {
+                    continue;
+                }
+                for r in readers.clone() {
+                    if !r.deep && (any || r.turns) && role_matches(er.flip(), r.role, hier) {
+                        push_new(&mut out, (r.ci as usize, self.read_node(t)));
+                    }
+                }
+            }
+        }
+        if deep {
+            for r in readers.filter(|r| r.deep) {
+                let reached = |(er, _): &(Role, HNode)| role_matches(*er, r.role, hier);
+                let back = |(er, _): &(Role, HNode)| role_matches(er.flip(), r.role, hier);
+                if node.preds.iter().any(reached) || node.edges.iter().any(back) {
+                    self.push_roots(r.ci as usize, r.var, n, &mut out);
+                }
+            }
+        }
+        out
+    }
+
+    /// The `(clause, root)` pairs for which the edge `src —role→ tgt`, read either way,
+    /// can be a body atom that does not start at `X`.
+    fn leg_readers(&self, src: HNode, role: Role, tgt: HNode) -> FireList {
+        let (ix, dx) = (&self.indexes, &self.extra_indexes);
+        let hier = self.sub_roles.as_ref();
+        let has = |n: HNode, c: Option<ClassId>| c.is_none_or(|c| self.nodes[n.index()].has(c));
+        let mut out = FireList::new();
+        let key = role_id_index(role);
+        for r in triggered(&ix.role_back_trigger, &dx.role_back_trigger, key) {
+            for (edge, from, to) in [(role, src, tgt), (role.flip(), tgt, src)] {
+                if role_matches(edge, r.role, hier)
+                    && has(from, r.at_source)
+                    && has(to, r.at_target)
+                {
+                    self.push_roots(r.ci as usize, r.var, from, &mut out);
+                }
+            }
+        }
+        out
+    }
+
+    /// `n`'s representative where matching reads through merges, else `n`.
+    fn read_node(&self, n: HNode) -> HNode {
+        if self.inverse_func_merge {
+            self.resolve(n)
+        } else {
+            n
+        }
+    }
+
+    /// Append the nodes `X` can be when variable `v` of clause `ci` is `n`: walk the
+    /// body tree from `v` back to `X`, reading each stored edge both ways. A node
+    /// without the classes its variable needs is dropped.
+    fn push_roots(&self, ci: usize, mut v: Var, n: HNode, out: &mut FireList) {
+        let Some(plan) = self.match_plan(ci) else {
+            return;
+        };
+        let hier = self.sub_roles.as_ref();
+        let mut at: SmallVec<[HNode; 4]> = smallvec![n];
+        while v != X {
+            let Some((role, u, _)) = plan.binding_atom(v) else {
+                return;
+            };
+            let carries = |m: HNode| {
+                let node = &self.nodes[m.index()];
+                if u == X {
+                    plan.x_classes.iter().all(|&c| node.has(c))
+                } else {
+                    let mut classes = plan.other_classes.iter();
+                    classes.all(|&(c, w)| w != u || node.has(c))
+                }
+            };
+            let mut next: SmallVec<[HNode; 4]> = SmallVec::new();
+            for m in at {
+                let node = &self.nodes[m.index()];
+                let into = node.preds.iter().map(|&(er, p)| (er, p));
+                let back = node.edges.iter().map(|&(er, t)| (er.flip(), t));
+                for (er, m) in into.chain(back) {
+                    if role_matches(er, role, hier) {
+                        let m = self.read_node(m);
+                        if carries(m) {
+                            next.push(m);
+                        }
+                    }
+                }
+            }
+            next.sort_unstable();
+            next.dedup();
+            at = next;
+            v = u;
+        }
+        for root in at {
+            push_new(out, (ci, root));
+        }
     }
 
     /// #675: switch the nominal-parent guard (and its merge rule) for this engine. D′'s
@@ -10459,20 +10600,8 @@ impl<'c> HyperEngine<'c> {
     ///   once (dedup below). Finite nodes ⇒ finite edges. Blocking is
     ///   untouched (no node is created).
     ///
-    /// KNOWN under-approximation (sound — a MISS, never an FP): when the
-    /// super-role canonicalizes to an INVERSE `R⁻`, the edge is stored
-    /// forward as `R(tgt,src)` and re-queued as `Event::Edge(tgt, R, src)`,
-    /// which fires `role_trigger`/`role_back_trigger` at `tgt`/`tgt`'s
-    /// preds. A clause that consumes the inverse edge via a body atom
-    /// `R⁻(x,·)` is rooted at the *target* `src` (an inverse walk follows
-    /// preds), which this event does not wake. So an inverse-SUPER-ROLE
-    /// chain may not propagate downstream — a missed clash (`Sat` instead
-    /// of `Unsat`), the safe direction. family's critical chain
-    /// (`isMalePartnerIn∘hasFemalePartner ⊑ hasWife`) is forward-headed,
-    /// so the target is unaffected; the corpus gate (MISSED=0) arbitrates
-    /// whether the inverse-super-role gap matters in practice. INVERSE
-    /// LEGS in the body are fully handled (matched via `preds` in
-    /// `enumerate_matches`).
+    /// The edge event wakes the readers of the edge in both directions, so an
+    /// inverse super-role propagates like a named one.
     fn derive_role_edge(
         &mut self,
         role: Role,
@@ -10552,12 +10681,14 @@ impl<'c> HyperEngine<'c> {
                     [Atom::Exists(role, class_id, X)] if depth > 0 => {
                         for child in self.filler_consequences(*class_id, depth - 1, fuel) {
                             let key = child.index() as usize;
-                            for (index, values) in [
-                                (&self.indexes.x_trigger, 0),
-                                (&self.indexes.succ_trigger, self.value_degree(child)),
-                            ] {
+                            let ix = &self.indexes;
+                            for (own, values) in [(true, 0), (false, self.value_degree(child))] {
                                 *fuel = fuel.saturating_sub(values);
-                                for &j in index.get(key).into_iter().flatten() {
+                                let at_x = ix.x_trigger.get(key).filter(|_| own);
+                                let read = ix.succ_trigger.get(key).filter(|_| !own);
+                                let at_x = at_x.into_iter().flatten().copied();
+                                let read = read.into_iter().flatten().map(|r| r.ci as usize);
+                                for j in at_x.chain(read) {
                                     if *fuel == 0 {
                                         return labels;
                                     }
@@ -11158,6 +11289,17 @@ impl<'c> HyperEngine<'c> {
     }
 }
 
+/// Clauses to fire, each with its root.
+type FireList = SmallVec<[(usize, HNode); 8]>;
+
+/// Append `fire` unless it is there already. Firing twice is harmless, so the check
+/// stops at a length where it would cost more than it saves.
+fn push_new(out: &mut FireList, fire: (usize, HNode)) {
+    if out.len() > 64 || !out.contains(&fire) {
+        out.push(fire);
+    }
+}
+
 enum FireOutcome {
     Clash,
     Changed,
@@ -11516,15 +11658,9 @@ mod tests {
         // (i.e. the extra clause's contributions) must equal the delta's
         // sparse entries, key by key — no missing AND no spurious keys.
         type Family<'a> = (&'a str, &'a [Vec<usize>], &'a [(usize, Vec<usize>)]);
-        let families: [Family<'_>; 5] = [
+        let families: [Family<'_>; 3] = [
             ("x_trigger", &full.x_trigger, &delta.x_trigger),
-            ("succ_trigger", &full.succ_trigger, &delta.succ_trigger),
             ("role_trigger", &full.role_trigger, &delta.role_trigger),
-            (
-                "role_back_trigger",
-                &full.role_back_trigger,
-                &delta.role_back_trigger,
-            ),
             (
                 "inverse_first_trigger",
                 &full.inverse_first_trigger,
@@ -11544,6 +11680,16 @@ mod tests {
                     "{name}: delta key {key} not present in the full build"
                 );
             }
+        }
+        for (key, bucket) in full.succ_trigger.iter().enumerate() {
+            let expect = bucket.iter().copied().filter(|r| r.ci as usize >= ci);
+            let got = triggered(&[], &delta.succ_trigger, key);
+            assert!(expect.eq(got), "succ_trigger[{key}] differs");
+        }
+        for (key, bucket) in full.role_back_trigger.iter().enumerate() {
+            let expect = bucket.iter().copied().filter(|r| r.ci as usize >= ci);
+            let got = triggered(&[], &delta.role_back_trigger, key);
+            assert!(expect.eq(got), "role_back_trigger[{key}] differs");
         }
         // Non-Horn scan list and empty-body list.
         let expect_nonhorn: Vec<(usize, Option<ClassId>)> = full
@@ -16338,11 +16484,15 @@ mod tests {
         let k1 = role_id_index(r1);
         let k2 = role_id_index(r2);
         assert!(
-            ix.role_back_trigger.get(k2).is_some_and(|v| v.contains(&0)),
+            ix.role_back_trigger
+                .get(k2)
+                .is_some_and(|v| v.iter().any(|r| r.ci == 0)),
             "R2 (non-first leg) must be in role_back_trigger"
         );
         assert!(
-            ix.role_back_trigger.get(k1).is_none_or(|v| !v.contains(&0)),
+            ix.role_back_trigger
+                .get(k1)
+                .is_none_or(|v| v.iter().all(|r| r.ci != 0)),
             "R1 (first leg, u=X) must NOT be in role_back_trigger"
         );
     }

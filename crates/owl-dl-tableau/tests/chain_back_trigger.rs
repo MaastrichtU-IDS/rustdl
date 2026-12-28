@@ -4,17 +4,15 @@
 //! arrives, `Event::Edge` fires `role_back_trigger` clauses at the PREDECESSORS of the
 //! edge's source (`src.preds`). That finds the root only when the root reaches the
 //! middle node through a forward edge stored at the root. These tests probe the cases
-//! where it does not.
+//! where it does not, which `far_edge_readers` handles.
 //!
 //! Every body here has NO class atom on a non-root variable, so `succ_trigger` cannot
 //! wake the clause and the edge dispatch is its only wake-up.
 //!
-//! The gap tests pin BOTH behaviours: with the #137 re-seed net off the drain
-//! answers a wrong `Sat` (the gap, pinned so a fix FLIPS it), and at default settings the #137 re-seed net catches
-//! both gaps before `Sat`, so they are not live answer bugs. The `pinned_*` tests
-//! switch the net off per engine and check that `RUSTDL_HYPER_EDGE_PIN` keeps every
-//! binding the existing triggers reach: pinning narrows which bindings an edge event
-//! enumerates, never where a clause is fired.
+//! Every test runs with the #137 re-seed net OFF, so a missing trigger is visible as a
+//! wrong `Sat`, and with and without `RUSTDL_HYPER_EDGE_PIN`: pinning narrows which
+//! bindings an edge event enumerates, never where a clause is fired. The two `gap_*`
+//! tests used to pin a wrong `Sat` that only the net caught; #902 closed both gaps.
 //!
 //! Only the base clause indexes are exercised; the per-pair extras tables share the
 //! same dispatch code (`fire_edge_clause`) and, for the classify oracle, hold
@@ -113,7 +111,7 @@ fn gap_a_root_behind_a_reverse_stored_edge() {
     // ROOT, i.e. `y` is a successor of the middle node, not a predecessor. Y → ∀r.K
     // puts K on the root (fired via #135's pos_first_target_trigger), and K → ∃s.Z
     // then adds root —s→ z. The chain clause is rooted at y: r(y,root) ∧ s(root,z).
-    // The s-edge back-triggers at root.preds = ∅, so u(y,z) is never derived.
+    // root.preds = ∅, so `y` is found through the root's own edges (`far_edge_readers`).
     let mut cl = chain_and_consumer();
     cl.push(horn(
         vec![Atom::Class(cls(A), X)],
@@ -125,14 +123,13 @@ fn gap_a_root_behind_a_reverse_stored_edge() {
     ));
     cl.extend(late_exists(K, fwd(S), Z));
     // u(y,z) follows from r(y,root) ∧ s(root,z); Y ⊓ ∃u ⇒ Q clashes with Y.
-    assert_gap_caught_only_by_the_net(&cl);
+    assert_drain_finds(&cl);
 }
 
 #[test]
 fn gap_c_three_hop_body() {
     // A → ∃r.M, M → ∃s.N, N → ∃t.Z. Body r(X,1) ∧ s(1,2) ∧ t(2,3) → Q(X), rooted at the
-    // root. The t-edge (last to arrive) back-triggers at n.preds = {m}, one level up —
-    // never at the root.
+    // root, two levels above the t-edge that arrives last.
     let mut cl = vec![
         horn(
             vec![Atom::Class(cls(A), X)],
@@ -153,27 +150,16 @@ fn gap_c_three_hop_body() {
         horn(vec![Atom::Class(cls(A), X), Atom::Class(cls(Q), X)], vec![]),
     ];
     cl.extend(late_exists(N, fwd(T), Z));
-    assert_gap_caught_only_by_the_net(&cl);
+    assert_drain_finds(&cl);
 }
 
-/// `cl` is unsatisfiable. The incremental drain alone misses it (a KNOWN gap — if
-/// this starts failing on the `Sat` line, the gap closed: flip it to `Unsat`), and
-/// the #137 net recovers it, with and without edge pinning.
-fn assert_gap_caught_only_by_the_net(cl: &[DlClause]) {
+/// `cl` is unsatisfiable, and the incremental drain alone finds it.
+fn assert_drain_finds(cl: &[DlClause]) {
     for pin in [false, true] {
         assert_eq!(
             drain_only(cl, pin).decide(64),
-            HyperResult::Sat,
-            "pin={pin}: known trigger gap — the drain alone misses this clash"
-        );
-        let mut eng = HyperEngine::new(cl, cls(A))
-            .with_incremental_fixpoint()
-            .with_reseed_verify(true)
-            .with_edge_pin(pin);
-        assert_eq!(
-            eng.decide(64),
             HyperResult::Unsat,
-            "pin={pin}: the #137 net must catch it"
+            "pin={pin}"
         );
     }
 }
@@ -267,7 +253,7 @@ fn pinned_two_hop_body_through_the_parent() {
         horn(vec![Atom::Class(cls(Q), X), Atom::Class(cls(M), X)], vec![]),
     ];
     cl.extend(late_exists(A, fwd(S), Z));
-    assert_gap_caught_only_by_the_net(&cl);
+    assert_drain_finds(&cl);
 }
 
 #[test]

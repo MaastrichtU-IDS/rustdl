@@ -115,7 +115,7 @@ of both (which interprets the individuals) with a counter-model of `C ⊑ D` for
 also provides the ontology without its rules (`InternalOntology::beside_rules`), and `classify`,
 once the consistency check with the rules has passed, classifies that. An ontology with rules over
 a nominal-free TBox therefore costs one more consistency check, and keeps its fragment.
-`sat` and `subclass` on named classes do the same; there the consistency check with the rules is
+`sat`, `subclass` and their `-expr` forms do the same (an expression with a nominal turns it off); there the consistency check with the rules is
 the lazy one (#369), and it runs after a negative answer too, because a counter-model without
 the rules does not show the whole consistent.
 

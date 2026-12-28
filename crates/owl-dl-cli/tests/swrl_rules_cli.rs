@@ -554,7 +554,13 @@ fn a_class_query_beside_the_rules_still_sees_their_inconsistency() {
          SubClassOf(:D ObjectComplementOf(:B))",
     ));
     let path = bad.0.to_str().unwrap();
-    for args in [vec!["subclass", path, sub, sup], vec!["sat", path, sub]] {
+    let (one, other) = ("<http://e/C>", "<http://e/D>");
+    for args in [
+        vec!["subclass", path, sub, sup],
+        vec!["sat", path, sub],
+        vec!["subclass-expr", path, one, other],
+        vec!["sat-expr", path, one],
+    ] {
         let (code, out, err) = run(&args);
         assert_ne!(code, 0, "{args:?}: {out}");
         assert!(err.contains("inconsistent"), "{args:?}: {out} {err}");

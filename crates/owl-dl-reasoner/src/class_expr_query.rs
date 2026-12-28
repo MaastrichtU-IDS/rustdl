@@ -465,6 +465,9 @@ fn class_expression_satisfiable_unwrapped<A: ForIRI>(
         let dropped = internal.dropped.clone();
         let uro = owl_dl_core::top_bottom_roles::universal_role_ordinary(&internal);
         let dcs = owl_dl_core::convert::data_case_split_risk(&internal);
+        // Without the SWRL rules where these cannot matter. (An expression with a nominal,
+        // the universal role or a class of listed individuals turns that off in conversion.)
+        let (internal, closure, ruled) = crate::beside_rules(internal, closure, None);
         let (holds, stats, left) =
             match crate::is_class_satisfiable_keeping(internal, PROBE_IRI, closure) {
                 // #462: the sound direction of no verdict is "satisfiable".
@@ -475,7 +478,8 @@ fn class_expression_satisfiable_unwrapped<A: ForIRI>(
             };
         // #369: "unsatisfiable" on a KB only the wedge finds inconsistent is vacuous.
         let (lazy, lazy_sci) = crate::with_string_check_scope(|| {
-            crate::LazyCheck::run_if(!holds, || {
+            crate::LazyCheck::run_if(!holds || ruled.is_some(), || {
+                let left = ruled.as_ref().unwrap_or(&left);
                 left.lazy_inconsistency_check("class_expression_satisfiable")
             })
         });
@@ -546,6 +550,9 @@ fn class_expression_entailed_subclass_unwrapped<A: ForIRI>(
         let dropped = internal.dropped.clone();
         let uro = owl_dl_core::top_bottom_roles::universal_role_ordinary(&internal);
         let dcs = owl_dl_core::convert::data_case_split_risk(&internal);
+        // Without the SWRL rules where these cannot matter. (An expression with a nominal,
+        // the universal role or a class of listed individuals turns that off in conversion.)
+        let (internal, closure, ruled) = crate::beside_rules(internal, closure, None);
         let (holds, stats, left) =
             match crate::is_subclass_of_keeping(internal, PROBE_IRI, PROBE_IRI_2, closure) {
                 // #462: the sound direction of no verdict is "not entailed".
@@ -556,7 +563,8 @@ fn class_expression_entailed_subclass_unwrapped<A: ForIRI>(
             };
         // #369: as in `class_expression_satisfiable`.
         let (lazy, lazy_sci) = crate::with_string_check_scope(|| {
-            crate::LazyCheck::run_if(holds, || {
+            crate::LazyCheck::run_if(holds || ruled.is_some(), || {
+                let left = ruled.as_ref().unwrap_or(&left);
                 left.lazy_inconsistency_check("class_expression_entailed_subclass")
             })
         });

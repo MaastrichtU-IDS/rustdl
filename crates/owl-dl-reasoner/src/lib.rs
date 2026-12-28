@@ -11502,6 +11502,15 @@ pub(crate) enum QueryClass {
     Named(owl_dl_core::ClassId),
 }
 
+impl QueryClass {
+    fn id(self) -> Option<owl_dl_core::ir::ClassId> {
+        match self {
+            Self::Named(id) => Some(id),
+            Self::Top | Self::Bottom => None,
+        }
+    }
+}
+
 /// Resolve a named-class query argument. The built-in IRIs are matched BEFORE the
 /// vocabulary, so no vocabulary entry under those IRIs can ever answer for them.
 /// Callers resolve EVERY argument before any structural shortcut, so a typo still
@@ -11695,7 +11704,7 @@ fn is_class_satisfiable_internal_full(
             .map(|(sat, stats, _)| (sat, stats));
     }
     let closure = class_query_guard(&internal)?;
-    let (internal, closure, ruled) = beside_rules(internal, closure, class);
+    let (internal, closure, ruled) = beside_rules(internal, closure, class.id());
     let (sat, mut stats, left) = is_class_satisfiable_keeping(internal, class_iri, closure)?;
     // #428: "unsatisfiable" may be the vacuous answer of an inconsistent KB;
     // `owl:Nothing` is unsatisfiable in every KB. Neither check sets
@@ -11717,20 +11726,18 @@ fn is_class_satisfiable_internal_full(
 /// by an inconsistency ([`InternalOntology::beside_rules_for`]), that is the ontology without
 /// them, and the one with them is returned too: whatever the answer, the lazy consistency
 /// check must run on it, since a counter-model without the rules does not show it consistent.
-fn beside_rules(
+///
+/// `sub`: the class whose superclasses are asked for; `None` for `⊤`, `⊥` and an expression.
+pub(crate) fn beside_rules(
     internal: InternalOntology,
     closure: Option<owl_dl_saturation::Subsumers>,
-    sub: QueryClass,
+    sub: Option<owl_dl_core::ir::ClassId>,
 ) -> (
     InternalOntology,
     Option<owl_dl_saturation::Subsumers>,
     Option<QueryOntology>,
 ) {
-    let id = match sub {
-        QueryClass::Named(id) => Some(id),
-        QueryClass::Top | QueryClass::Bottom => None,
-    };
-    match internal.beside_rules_for(id) {
+    match internal.beside_rules_for(sub) {
         Some(plain) => (
             (**plain).clone(),
             None,
@@ -13656,7 +13663,7 @@ fn is_subclass_of_after_guard(
 ) -> Result<(bool, QueryStats), ReasonError> {
     let sub = resolve_query_class(&internal.vocabulary, sub_iri)?;
     let sup = resolve_query_class(&internal.vocabulary, super_iri)?;
-    let (internal, closure, ruled) = beside_rules(internal, closure, sub);
+    let (internal, closure, ruled) = beside_rules(internal, closure, sub.id());
     let (holds, mut stats, left) = is_subclass_of_keeping(internal, sub_iri, super_iri, closure)?;
     // #428: as in `is_class_satisfiable_internal_full`. `C ⊑ C`, `C ⊑ ⊤` and
     // `⊥ ⊑ C` hold in every KB, so they are never the vacuous answer.

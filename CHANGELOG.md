@@ -15,7 +15,7 @@ All notable changes to rustdl are documented here. Format is based on
   stops early, a note and the new `saturation_inverse_cuts` of the JSON outputs say so, and what it
   found stays. It does not change `completeness_guaranteed`. A command without a time limit can
   take minutes longer on an ontology made of many independent choices; `consistent` without one
-  uses a sixteenth of the bounds.
+  uses a sixteenth of the bounds, so that it takes some seconds there, not minutes.
 - SWRL rules are applied, by every command and in every input syntax, as DL-safe rules: their
   variables range over the named individuals. Class, object property, `sameAs`,
   `differentFrom` and data property atoms are supported. A rule with a built-in atom, or

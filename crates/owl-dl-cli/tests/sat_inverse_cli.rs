@@ -118,6 +118,25 @@ fn a_bound_is_told() {
     }
 }
 
+/// A command without a verdict exits early, and still tells of the bound, once.
+#[test]
+fn a_bound_is_told_without_a_verdict() {
+    let more = "SubClassOf(owl:Thing ObjectSomeValuesFrom(:r :A))
+SubClassOf(owl:Thing ObjectUnionOf(:A :B)) SubClassOf(:X :A)";
+    let f = Fixture::of("undecided", &SRC.replace("SubClassOf(:X :A)", more));
+    let env = [
+        ON,
+        ("RUSTDL_SAT_INVERSE_MAX", "1"),
+        ("RUSTDL_MAX_NODES", "1"),
+    ];
+    for (command, classes) in [("consistent", &[][..]), ("sat", &["A"][..])] {
+        let (out, note) = f.run(&env, &[command], classes);
+        assert_eq!(out.trim(), "unknown", "{command}: {note}");
+        let told = note.matches("RUSTDL_SAT_INVERSE stopped").count();
+        assert_eq!(told, 1, "{command}: {note}");
+    }
+}
+
 #[test]
 fn a_deadline_is_told_and_keeps_the_rest() {
     // Large enough to take more than a millisecond before the contexts start.

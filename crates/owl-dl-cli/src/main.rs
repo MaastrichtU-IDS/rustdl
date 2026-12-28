@@ -1543,7 +1543,7 @@ fn exit_unknown_node_cap() -> ! {
         "warning: the tableau probe hit the live-node cap and reached no verdict. \
          Raise RUSTDL_QUERY_MAX_NODES (default 500000; 0 disables the cap) for more room."
     );
-    std::process::exit(3);
+    exit_undecided();
 }
 
 /// #497: what bounds a consistency give-up, by route. With the consistency wedge (an
@@ -1575,7 +1575,7 @@ fn exit_unknown_consistency_gave_up() -> ! {
          within budget; that is not a verdict. {}",
         consistency_budget_advice("RUSTDL_QUERY_MAX_NODES (or RUSTDL_MAX_NODES, if set)")
     );
-    std::process::exit(3);
+    exit_undecided();
 }
 
 /// #510: the advice for a probe cut by the tableau's decision-depth limit (directly or
@@ -1631,7 +1631,7 @@ fn exit_unknown_probe_cut(
              RUSTDL_MAX_NODES, or with no probe deadline RUSTDL_QUERY_MAX_NODES.{hit}"
         );
     }
-    std::process::exit(3);
+    exit_undecided();
 }
 
 /// A list-valued answer (`instances`, `realize`) had at least one probe cut, so
@@ -2511,8 +2511,20 @@ fn main() -> Result<()> {
     }
 }
 
-/// `RUSTDL_SAT_INVERSE` stopped early, in any saturation of this run. Printed as the note below.
+/// Exit without a verdict. `main` does not get to print its notes then.
+fn exit_undecided() -> ! {
+    note_inverse_cuts();
+    std::process::exit(3)
+}
+
+/// `RUSTDL_SAT_INVERSE` stopped early, in any saturation of this run. Printed as the note below,
+/// once.
 fn note_inverse_cuts() {
+    static DONE: std::sync::Once = std::sync::Once::new();
+    DONE.call_once(print_inverse_cuts);
+}
+
+fn print_inverse_cuts() {
     let (bound, deadline) = owl_dl_reasoner::saturation_inverse_cuts();
     if bound > 0 {
         eprintln!(
@@ -2592,7 +2604,7 @@ const NO_VERDICT_NOTE: &str = "warning: the tableau reached an internal limit wi
 fn exit_unknown_no_verdict() -> ! {
     println!("unknown");
     eprintln!("{NO_VERDICT_NOTE}");
-    std::process::exit(3);
+    exit_undecided();
 }
 
 /// #462: the command's output is printed; if a deadline-free probe under it ended in
@@ -2601,7 +2613,7 @@ fn exit_unknown_no_verdict() -> ! {
 fn exit_if_no_verdict(no_verdict: bool) {
     if no_verdict {
         eprintln!("{NO_VERDICT_NOTE}");
-        std::process::exit(3);
+        exit_undecided();
     }
 }
 
@@ -2713,7 +2725,7 @@ fn run() -> Result<()> {
                     );
                     note_nonsimple_out_of_profile(oop);
                     eprintln!("{NO_VERDICT_NOTE}");
-                    std::process::exit(3);
+                    exit_undecided();
                 }
                 r => r.context("is_consistent")?,
             };
@@ -2758,7 +2770,7 @@ fn run() -> Result<()> {
                     warn_if_consistency_deferred(&stats);
                 }
                 if incomplete {
-                    std::process::exit(3);
+                    exit_undecided();
                 }
                 return Ok(());
             }
@@ -2777,7 +2789,7 @@ fn run() -> Result<()> {
                 note_universal_role(uro);
                 note_data_case_split(dcs);
                 note_nonsimple_out_of_profile(stats.nonsimple_out_of_profile);
-                std::process::exit(3);
+                exit_undecided();
             }
             println!(
                 "{}",
@@ -3284,7 +3296,7 @@ fn run() -> Result<()> {
                 warn_if_string_check_incomplete(v.string_check_incomplete(), "sat-expr");
                 exit_if_no_verdict(v.no_verdict());
                 if v.incomplete() {
-                    std::process::exit(3);
+                    exit_undecided();
                 }
                 return Ok(());
             }
@@ -3350,7 +3362,7 @@ fn run() -> Result<()> {
                 warn_if_string_check_incomplete(v.string_check_incomplete(), "subclass-expr");
                 exit_if_no_verdict(v.no_verdict());
                 if v.incomplete() {
-                    std::process::exit(3);
+                    exit_undecided();
                 }
                 return Ok(());
             }
@@ -3567,7 +3579,7 @@ fn run() -> Result<()> {
                 Err(owl_dl_reasoner::ReasonError::NoVerdict) => {
                     println!("{sub} ⊑ {sup} : unknown — the tableau reached an internal limit");
                     eprintln!("{NO_VERDICT_NOTE}");
-                    std::process::exit(3);
+                    exit_undecided();
                 }
                 r => r.context("is_subclass_of_with_stats")?,
             };
@@ -3651,12 +3663,12 @@ fn run() -> Result<()> {
                             "RUSTDL_QUERY_MAX_NODES (or RUSTDL_MAX_NODES, if set)"
                         )
                     );
-                    std::process::exit(3);
+                    exit_undecided();
                 }
                 println!(
                     "{sub} ⊑ {sup} : unknown — tableau gave up (node cap, RUSTDL_QUERY_MAX_NODES)"
                 );
-                std::process::exit(3);
+                exit_undecided();
             }
             if is_consistency_query {
                 note_trusted_wedge_sat(stats.relies_on_trusted_consistency);
@@ -3749,7 +3761,7 @@ fn run() -> Result<()> {
                     ))?
                 );
                 if warn_if_justify_gave_up(&outcome) {
-                    std::process::exit(3);
+                    exit_undecided();
                 }
                 return Ok(());
             }
@@ -3809,7 +3821,7 @@ fn run() -> Result<()> {
                 render(&js[0]);
             }
             if warn_if_justify_gave_up(&outcome) {
-                std::process::exit(3);
+                exit_undecided();
             }
         }
         Command::Repair {
@@ -3855,7 +3867,7 @@ fn run() -> Result<()> {
                 } else {
                     warn_top_level_gave_up(r.depth_capped);
                 }
-                std::process::exit(3);
+                exit_undecided();
             }
             if !r.entailed {
                 println!("not entailed; nothing to repair");
@@ -3997,7 +4009,7 @@ fn run() -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&prove_json)?);
                 warn_gave_up();
                 if unknown || flags.no_verdict {
-                    std::process::exit(3);
+                    exit_undecided();
                 }
                 return Ok(());
             }
@@ -4126,7 +4138,7 @@ fn run() -> Result<()> {
             }
             warn_gave_up();
             if unknown || flags.no_verdict {
-                std::process::exit(3);
+                exit_undecided();
             }
         }
         Command::Diagnose {
@@ -4205,7 +4217,7 @@ fn run() -> Result<()> {
             // once (a justification search already printed its own).
             let exit_if_diagnose_no_verdict = || {
                 if justify_no_verdict.get() {
-                    std::process::exit(3);
+                    exit_undecided();
                 }
                 exit_if_no_verdict(d.no_verdict);
             };
@@ -4815,7 +4827,7 @@ fn run() -> Result<()> {
         Command::SharedModel(args) => {
             let onto = parse_ofn(&args.file)?;
             if !shared_model::execute(&args, &onto)? {
-                std::process::exit(3);
+                exit_undecided();
             }
         }
         Command::VerifyEl {
@@ -4853,7 +4865,7 @@ fn run() -> Result<()> {
                     println!("unresolved: {reason}");
                 }
                 std::io::stdout().flush().ok();
-                std::process::exit(3);
+                exit_undecided();
             }
             let mut bounds = owl_dl_verify::Bounds::default();
             if let Some(limit) = max_rounds {

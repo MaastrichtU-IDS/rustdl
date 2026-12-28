@@ -3088,9 +3088,10 @@ mod tests {
     #[test]
     fn pairs_of_members_are_bounded() {
         let ontology = |n: usize| {
-            let members: String = (0..n)
-                .map(|i| format!("ObjectIntersectionOf(:X{i} :Y{i}) "))
-                .collect();
+            let mut members = String::new();
+            for i in 0..n {
+                write!(members, "ObjectIntersectionOf(:X{i} :Y{i}) ").expect("a string");
+            }
             ontology(&format!("{INV}{ROUND_TRIP}DisjointClasses({members})"))
         };
         for (n, cut) in [(20, false), (1_000, true)] {

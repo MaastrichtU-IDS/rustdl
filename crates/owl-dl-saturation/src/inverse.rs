@@ -1623,6 +1623,8 @@ pub(crate) fn round(
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
+
     use super::*;
     use crate::{
         Subsumers, build_role_super, collect_el_rules_with, freeze_role_super,
@@ -1636,10 +1638,10 @@ mod tests {
         src.push_str("Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n");
         src.push_str("Ontology(<http://rustdl.test/inverse>\n");
         for c in "ABCDEFKTUV".chars() {
-            src.push_str(&format!("Declaration(Class(:{c}))\n"));
+            writeln!(src, "Declaration(Class(:{c}))").expect("a string");
         }
         for r in "rsqtu".chars() {
-            src.push_str(&format!("Declaration(ObjectProperty(:{r}))\n"));
+            writeln!(src, "Declaration(ObjectProperty(:{r}))").expect("a string");
         }
         parse_internal(&format!("{src}{body}\n)\n"))
     }
@@ -2189,10 +2191,12 @@ mod tests {
                     }
                 };
                 let (x, y) = (at(i), at(i + 1));
-                out.push_str(&format!(
+                writeln!(
+                    out,
                     "SubClassOf(:{x} ObjectSomeValuesFrom(:q :{y}))\n\
-                     SubClassOf(ObjectSomeValuesFrom(:p :{x}) :{end}k{i})\n"
-                ));
+                     SubClassOf(ObjectSomeValuesFrom(:p :{x}) :{end}k{i})"
+                )
+                .expect("a string");
                 let last =
                     format!("SubClassOf(ObjectIntersectionOf(:{y} :{end}k{i}) :{end}b{i})\n");
                 let back = format!(

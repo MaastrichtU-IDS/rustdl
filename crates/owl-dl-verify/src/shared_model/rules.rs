@@ -99,6 +99,8 @@ pub(super) enum Head {
 pub(super) struct Rule {
     pub(super) body: Vec<u32>,
     pub(super) head: Head,
+    /// The axiom it comes from, or `NONE` for the definition of a prop.
+    pub(super) axiom: u32,
 }
 
 /// The compiled ontology.
@@ -115,6 +117,8 @@ pub(super) struct Rules {
     pub(super) starts: Vec<Vec<u32>>,
     /// By marker `(p, f)`: `(letter, marker (q, f))` for the moves `q -letter-> p`; sorted.
     pub(super) back: Vec<Vec<(u32, u32)>>,
+    /// By letter: the markers at the start of every edge.
+    pub(super) implied: Vec<Vec<u32>>,
     /// The `(state, filler)` of a marker, or `(NONE, 0)`.
     pub(super) marker_of: Vec<(u32, u32)>,
     pub(super) markers: HashMap<(u32, u32), u32>,
@@ -127,7 +131,12 @@ pub(super) struct Rules {
     /// The prop of each individual that needs an element, by individual index: those of the
     /// assertions, and all declared ones on request.
     pub(super) individuals: BTreeMap<u32, u32>,
-    pub(super) assertions: Vec<(u32, Signed, u32)>,
+    /// `(subject, role, object, axiom)`.
+    pub(super) assertions: Vec<(u32, Signed, u32, u32)>,
+    /// The axioms behind the automata and `functional`.
+    pub(super) role_axioms: Vec<u32>,
+    /// The axiom being read, or `NONE` while a prop is defined.
+    axiom: u32,
     known: HashMap<Nnf, u32>,
     wanted: HashMap<Nnf, u32>,
     joins: HashMap<Vec<u32>, u32>,
@@ -138,6 +147,19 @@ fn signed(r: Role) -> Signed {
         Role::Named(id) => 2 * id.index(),
         Role::Inverse(id) => 2 * id.index() + 1,
     }
+}
+
+/// Whether the automata depend on `axiom`.
+fn about_roles(axiom: &Axiom) -> bool {
+    matches!(
+        axiom,
+        Axiom::SubObjectPropertyOf { .. }
+            | Axiom::EquivalentObjectProperties(_)
+            | Axiom::InverseObjectProperties(..)
+            | Axiom::TransitiveRole(_)
+            | Axiom::SymmetricRole(_)
+            | Axiom::ReflexiveRole(_)
+    )
 }
 
 /// How much an axiom of the converted ontology grows when shared subexpressions are written
@@ -238,7 +260,7 @@ impl Rules {
             })
             .collect();
         let mut out = Self {
-            automata,
+            automata: automata.shared(),
             top,
             props: top + 1,
             rows,
@@ -248,8 +270,13 @@ impl Rules {
             known: HashMap::new(),
             room: MAX_GROWTH,
         };
-        for axiom in &o.axioms {
+        for (i, axiom) in (0u32..).zip(&o.axioms) {
+            out.axiom = i;
+            let functional = out.functional.len();
             out.axiom(&o.concepts, axiom, &mut growth)?;
+            if out.functional.len() > functional || about_roles(axiom) {
+                out.role_axioms.push(i);
+            }
             if out.list.len() > MAX_RULES || out.props > MAX_PROPS {
                 return Err(GaveUp::Rules);
             }
@@ -314,7 +341,7 @@ impl Rules {
                 let (x, y) = (subject.index(), object.index());
                 self.individual(x);
                 self.individual(y);
-                self.assertions.push((x, signed(*role), y));
+                self.assertions.push((x, signed(*role), y, self.axiom));
             }
             Axiom::NegativeObjectPropertyAssertion {
                 subject, object, ..
@@ -387,7 +414,16 @@ impl Rules {
 
     fn rule(&mut self, mut body: Vec<u32>, head: Head) {
         self.tidy(&mut body);
-        self.list.push(Rule { body, head });
+        let axiom = self.axiom;
+        self.list.push(Rule { body, head, axiom });
+    }
+
+    /// The rules that `make` adds define a prop and rest on no axiom.
+    fn define<T>(&mut self, make: impl FnOnce(&mut Self) -> T) -> T {
+        let axiom = std::mem::replace(&mut self.axiom, NONE);
+        let made = make(self);
+        self.axiom = axiom;
+        made
     }
 
     fn marker(&mut self, state: u32, filler: u32) -> u32 {
@@ -422,7 +458,7 @@ impl Rules {
                 let p = self.fresh();
                 for x in v {
                     let b = self.known(x);
-                    self.rule(vec![b], Head::Prop(p));
+                    self.define(|r| r.rule(vec![b], Head::Prop(p)));
                 }
                 p
             }
@@ -460,7 +496,7 @@ impl Rules {
         }
         let p = self.fresh();
         self.joins.insert(body.clone(), p);
-        self.rule(body, Head::Prop(p));
+        self.define(|r| r.rule(body, Head::Prop(p)));
         p
     }
 
@@ -476,7 +512,7 @@ impl Rules {
         }
         let p = self.fresh();
         self.wanted.insert(c.clone(), p);
-        self.imply(vec![p], c);
+        self.define(|r| r.imply(vec![p], c));
         p
     }
 
@@ -587,16 +623,14 @@ impl Rules {
     fn finish(&mut self) -> Result<(), GaveUp> {
         let mut asked: Vec<(u32, u32)> = self.markers.keys().copied().collect();
         asked.sort_unstable();
-        let mut letter_of = vec![0; self.automata.accepts.len()];
-        for a in 0..self.automata.letters() {
-            let a = u32::try_from(a).expect("few letters");
-            for q in self.automata.states(a) {
-                letter_of[q as usize] = a;
-            }
-        }
-        for (q, filler) in asked {
-            for p in self.automata.states(letter_of[q as usize]) {
-                self.marker(p, filler);
+        // With a marker, those that lead to it: of the states that its state can reach.
+        while let Some((q, filler)) = asked.pop() {
+            for i in 0..self.automata.next[q as usize].len() {
+                let p = self.automata.next[q as usize][i].1;
+                if !self.markers.contains_key(&(p, filler)) {
+                    self.marker(p, filler);
+                    asked.push((p, filler));
+                }
             }
             if self.props > MAX_PROPS {
                 return Err(GaveUp::Rules);
@@ -614,9 +648,11 @@ impl Rules {
             }
             self.back[m as usize] = self.automata.prev[q as usize]
                 .iter()
-                .map(|&(l, p)| (l, self.markers[&(p, filler)]))
+                // A state that is not asked for with this filler has no marker.
+                .filter_map(|&(l, p)| Some((l, *self.markers.get(&(p, filler))?)))
                 .collect();
         }
+        self.everywhere();
         for list in &mut self.starts {
             list.sort_unstable();
         }
@@ -632,6 +668,36 @@ impl Rules {
         self.wanted = HashMap::new();
         self.joins = HashMap::new();
         Ok(())
+    }
+
+    /// `(q, ⊤)` holds at every element if `q` accepts: leave it out of the labels. What it
+    /// would send over an edge goes to `implied`.
+    fn everywhere(&mut self) {
+        let everywhere = std::mem::take(&mut self.starts[self.top as usize]);
+        self.implied = vec![Vec::new(); self.automata.letters()];
+        for &m in &everywhere {
+            for (letter, to) in std::mem::take(&mut self.back[m as usize]) {
+                if everywhere.binary_search(&to).is_err() {
+                    self.implied[letter as usize].push(to);
+                }
+            }
+        }
+        for list in &mut self.implied {
+            list.sort_unstable();
+            list.dedup();
+        }
+        let top = self.top;
+        for rule in &mut self.list {
+            rule.body.retain(|p| everywhere.binary_search(p).is_err());
+            if rule.body.is_empty() {
+                rule.body.push(top);
+            }
+            if let Head::Choice(options) = &rule.head
+                && options.iter().any(|o| everywhere.binary_search(&o.0).is_ok())
+            {
+                rule.head = Head::Prop(top);
+            }
+        }
     }
 
     /// Whether every edge of letter `a` is one of letter `b`.
@@ -669,11 +735,13 @@ impl Rules {
         })
     }
 
-    /// The markers that `props` send over an edge read as letter `a`, sorted, distinct.
+    /// The markers that an element with `props` sends over an edge read as letter `a`, sorted,
+    /// distinct.
     pub(super) fn sent(&self, props: &[u32], a: u32) -> Vec<u32> {
         let mut out: Vec<u32> = props
             .iter()
             .flat_map(|&p| at(&self.back[p as usize], a).iter().map(|z| z.1))
+            .chain(self.implied[a as usize].iter().copied())
             .collect();
         out.sort_unstable();
         out.dedup();

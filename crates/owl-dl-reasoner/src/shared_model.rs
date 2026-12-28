@@ -42,7 +42,7 @@
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use horned_owl::model::ForIRI;
 use horned_owl::ontology::set::SetOntology;
@@ -52,7 +52,7 @@ use owl_dl_saturation::Subsumers;
 use owl_dl_verify::shared_model::checker::{Checker, Refusal};
 use owl_dl_verify::shared_model::{Limits, Report, run_on};
 
-use crate::{LabelOracle, LabelOrigin};
+use crate::{LabelOracle, LabelOrigin, PreparedOntology};
 
 /// `RUSTDL_SHARED_MODEL=1`: refute class pairs with a checked model shared by all classes.
 /// Experimental, **default OFF**. It does not affect `completeness_guaranteed`.
@@ -141,6 +141,45 @@ impl<'a> Source<'a> {
             |made| made.stats.clone(),
         )
     }
+}
+
+/// Longest search for one class in [`unsatisfiable_by`].
+const PROOF_BUDGET: Duration = Duration::from_secs(5);
+
+/// Which of `classes` the wedge or the tableau proves unsatisfiable from `axioms` alone
+/// (positions in `internal.axioms`). What follows from some of the axioms follows from all of
+/// them, so each class returned is unsatisfiable in `internal`. Nothing is said about the
+/// others: a model of some of the axioms need not be one of the rest.
+#[must_use]
+pub fn unsatisfiable_by(
+    internal: &InternalOntology,
+    axioms: &[u32],
+    classes: &[ClassId],
+    deadline: Option<Instant>,
+) -> Vec<ClassId> {
+    let all = std::iter::zip(0u32.., &internal.axioms);
+    let used = all.filter(|(i, _)| axioms.binary_search(i).is_ok());
+    let part = InternalOntology {
+        axioms: used.map(|(_, axiom)| axiom.clone()).collect(),
+        ..internal.clone()
+    };
+    let Ok(Some(prepared)) = PreparedOntology::from_internal_with_deadline(part, deadline, None)
+    else {
+        return Vec::new();
+    };
+    let empty = |&&c: &&ClassId| {
+        let stop =
+            |now: Instant| deadline.map_or(now + PROOF_BUDGET, |d| d.min(now + PROOF_BUDGET));
+        match prepared.classify_labels(c, Some(stop(Instant::now()))) {
+            LabelOracle::Unsat { .. } => true,
+            _ => {
+                let search = prepared
+                    .decide_classify_with_deadline(stop(Instant::now()), |pool| pool.atomic(c));
+                matches!(search, Ok(Some(false)))
+            }
+        }
+    };
+    classes.iter().filter(empty).copied().collect()
 }
 
 /// What the certificate says, by class id.

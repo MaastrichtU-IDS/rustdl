@@ -28,6 +28,35 @@ pub(crate) struct Args {
     /// Rounds of revising choices, per order of alternatives.
     #[arg(long)]
     choice_rounds: Option<usize>,
+    /// Ask the tableau whether the clashing classes are unsatisfiable by the axioms that the
+    /// construction used on the way to the clash. A class it proves is one.
+    #[arg(long)]
+    prove: bool,
+}
+
+fn prove(out: &mut impl Write, r: &Report, ontology: &SetOntology<RcStr>) -> Result<()> {
+    let internal = owl_dl_core::convert::convert_ontology(ontology)?;
+    let class = |&i: &u32| internal.vocabulary.class_id(&r.classes[i as usize]);
+    let classes: Vec<_> = r.clashing.iter().filter_map(class).collect();
+    let started = std::time::Instant::now();
+    let empty = owl_dl_reasoner::unsatisfiable_by(&internal, &r.clash_axioms, &classes, None);
+    writeln!(
+        out,
+        "# proved unsatisfiable: {} of {} clashing, by {} of {} axioms, {:.1} s",
+        empty.len(),
+        classes.len(),
+        r.clash_axioms.len(),
+        internal.axioms.len(),
+        started.elapsed().as_secs_f64()
+    )?;
+    for c in empty {
+        writeln!(
+            out,
+            "{} unsatisfiable (proved)",
+            internal.vocabulary.class_iri(c)
+        )?;
+    }
+    Ok(())
 }
 
 /// Whether something was certified, or could have been.
@@ -46,6 +75,9 @@ pub(crate) fn execute(args: &Args, ontology: &SetOntology<RcStr>) -> Result<bool
     match run(ontology, &limits) {
         Ok(report) => {
             print(&mut out, &report, args)?;
+            if args.prove {
+                prove(&mut out, &report, ontology)?;
+            }
             Ok(true)
         }
         Err(nothing) => {

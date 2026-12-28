@@ -29,14 +29,17 @@ use owl_dl_core::ontology::InternalOntology;
 
 use super::automata::{Signed, at};
 use super::checker::{Candidate, Edge};
-use super::rules::{Head, MAX_PROPS, NONE, Rules};
+use super::rules::{Head, NONE, Rules};
 use super::{Cost, GaveUp, Limits};
+use explain::{Reason, Trace};
+
+mod explain;
 
 /// Tags in the high bits of fillers and key entries; props stay below `MAX_PROPS`.
 const JOINT: u32 = 1 << 30;
 const PARENT: u32 = 1 << 30;
 const LETTER: u32 = 1 << 31;
-/// Packed keys: 26 bits of element, 13 of letter, 25 of prop.
+/// Elements stay below the tags too.
 const MAX_ELEMENTS: usize = (1 << 26) - 1;
 /// Private copies below an inverse-functional role: how deep, and copies of `≥n`.
 const MAX_PRIVATE: u8 = 3;
@@ -48,11 +51,6 @@ fn fact(e: u32, p: u32) -> u64 {
 
 fn element_of(fact: u64) -> u32 {
     u32::try_from(fact >> 32).expect("the high half")
-}
-
-fn sending(e: u32, letter: u32, marker: u32) -> u64 {
-    debug_assert!(letter < 1 << 13 && marker < MAX_PROPS);
-    u64::from(e) << 38 | u64::from(letter) << 25 | u64::from(marker)
 }
 
 fn small(n: usize) -> u32 {
@@ -148,7 +146,8 @@ impl Layered {
 struct Listeners {
     letter: u32,
     elements: Vec<u32>,
-    /// The distinct markers sent so far.
+    /// The markers sent so far. Each comes from one prop only, because the automata are
+    /// deterministic; it is here twice if the group was new when that prop was waiting.
     sent: Vec<u32>,
 }
 
@@ -204,7 +203,7 @@ struct Relevance {
 struct Merged<'a> {
     rules: &'a Rules,
     facts: Table,
-    sent: Table,
+    sent: usize,
     props: Vec<Vec<u32>>,
     fillers: Vec<u32>,
     contexts: HashMap<(u32, u32), u32>,
@@ -248,11 +247,7 @@ impl Merged<'_> {
             let (group, new) = listeners(&mut self.groups[y as usize], a);
             group.elements.push(x);
             if new {
-                for m in self.rules.sent(&self.props[y as usize], a) {
-                    if self.sent.add(sending(y, a, m)) {
-                        group.sent.push(m);
-                    }
-                }
+                group.sent = self.rules.sent(&self.props[y as usize], a);
             }
             for m in group.sent.clone() {
                 self.add(x, m);
@@ -275,8 +270,7 @@ impl Merged<'_> {
 
     fn bytes(&self) -> usize {
         self.facts.bytes()
-            + self.sent.bytes()
-            + 6 * (self.facts.len + self.sent.len)
+            + 6 * (self.facts.len + self.sent)
             + ELEMENT_BYTES * self.props.len()
             + 2 * LINK_BYTES * self.edges.len()
     }
@@ -296,11 +290,10 @@ impl Merged<'_> {
             let mut groups = std::mem::take(&mut self.groups[e as usize]);
             for group in &mut groups {
                 for &(_, m) in at(&rules.back[p as usize], group.letter) {
-                    if self.sent.add(sending(e, group.letter, m)) {
-                        group.sent.push(m);
-                        for &x in &group.elements {
-                            self.add(x, m);
-                        }
+                    group.sent.push(m);
+                    self.sent += 1;
+                    for &x in &group.elements {
+                        self.add(x, m);
                     }
                 }
             }
@@ -388,6 +381,18 @@ impl Merged<'_> {
                 if rules.with_body[p as usize].iter().any(|i| useful(&i)) {
                     mark(e, p, &mut queue);
                 }
+                // Whether an alternative holds already is read off these.
+                for &i in &rules.with_body[p as usize] {
+                    if let Head::Choice(options) = &rules.list[i as usize].head
+                        && fires(e, i, p)
+                    {
+                        for &(shown, _) in options {
+                            if shown != NONE && self.facts.has(fact(e, shown)) {
+                                mark(e, shown, &mut queue);
+                            }
+                        }
+                    }
+                }
             }
         }
         while let Some((e, h)) = queue.pop() {
@@ -466,13 +471,15 @@ struct Build<'a> {
     /// Take the alternatives of `⊔` in reverse order.
     reverse: bool,
     facts: Layered,
-    sent: Layered,
+    sent: usize,
     props: Vec<Vec<u32>>,
     /// Steps into an element: `(letter, source)`.
     creators: Vec<Vec<(u32, u32)>>,
     groups: Vec<Vec<Listeners>>,
     requests: Vec<Vec<Request>>,
     fillers: Vec<u32>,
+    /// The element of the over-approximation that covers this one, or `NONE`.
+    covers: Vec<u32>,
     private: Vec<u8>,
     contexts: HashMap<(u32, u32, u32), u32>,
     /// Interned sets of told facts.
@@ -502,6 +509,8 @@ struct Build<'a> {
     /// Per fact, where its causes start in `causes` (the first entry is their number).
     why: HashMap<u64, usize>,
     causes: Vec<u64>,
+    /// Why facts and edges are there, for [`Constructor::explain`].
+    trace: Option<Box<Trace>>,
 }
 
 impl<'a> Build<'a> {
@@ -512,12 +521,13 @@ impl<'a> Build<'a> {
             relevance,
             reverse: false,
             facts: Layered::default(),
-            sent: Layered::default(),
+            sent: 0,
             props: Vec::new(),
             creators: Vec::new(),
             groups: Vec::new(),
             requests: Vec::new(),
             fillers: Vec::new(),
+            covers: Vec::new(),
             private: Vec::new(),
             contexts: HashMap::new(),
             keys: HashMap::new(),
@@ -541,36 +551,94 @@ impl<'a> Build<'a> {
             cause: Vec::new(),
             why: HashMap::new(),
             causes: Vec::new(),
+            trace: None,
         }
+    }
+
+    /// Make an element for each of `classes`, in this order, and for each individual, whose
+    /// names and elements are returned.
+    fn populate(&mut self, ontology: &InternalOntology, classes: &[u32]) -> Vec<(String, u32)> {
+        let rules = self.rules;
+        for &c in classes {
+            self.element(c, 0, &[]);
+        }
+        let mut element_of: HashMap<u32, u32> = HashMap::new();
+        let mut individuals = Vec::new();
+        for (&i, &p) in &rules.individuals {
+            let e = self.element(p, 0, &[]);
+            element_of.insert(i, e);
+            let id = owl_dl_core::ir::IndividualId::new(i);
+            let iri = ontology.vocabulary.individual_iri(id);
+            // The checker's name for an anonymous individual is `_:` and its label.
+            let name = iri.strip_prefix(ANON_IRI_PREFIX);
+            let name = name.map_or_else(|| iri.to_owned(), |label| format!("_:{label}"));
+            individuals.push((name, e));
+        }
+        self.roots = small(self.props.len());
+        for &(x, role, y, axiom) in &rules.assertions {
+            let (x, y) = (element_of[&x], element_of[&y]);
+            let a = rules.automata.of(role);
+            self.fixed.push((x, role, y));
+            self.asked(x, y, Reason::Axiom(axiom));
+            self.asked(y, x, Reason::Axiom(axiom));
+            self.link(a, x, y);
+            self.link(rules.automata.inverse[a as usize], y, x);
+        }
+        individuals
     }
 
     fn has(&self, e: u32, p: u32) -> bool {
         self.facts.has(fact(e, p))
     }
 
+    /// Whether `p` can be left out at `e`, because nothing ever comes of it there.
+    fn idle(&self, e: u32, p: u32) -> bool {
+        let cover = self.covers[e as usize];
+        cover != NONE
+            && self.rules.marker_of[p as usize].0 != NONE
+            && self
+                .relevance
+                .as_ref()
+                .is_some_and(|r| !r.facts.has(fact(cover, p)))
+    }
+
     fn add(&mut self, e: u32, p: u32) {
-        if self.facts.add(fact(e, p)) {
+        if !self.idle(e, p) && self.facts.add(fact(e, p)) {
             if self.choosing {
                 self.why.insert(fact(e, p), self.causes.len());
                 self.causes.push(self.cause.len() as u64);
                 self.causes.extend(&self.cause);
+            }
+            if let Some(trace) = &mut self.trace {
+                let made = (trace.by, self.cause.clone());
+                trace.made.insert(fact(e, p), made);
             }
             self.props[e as usize].push(p);
             self.queue.push((e, p));
         }
     }
 
-    fn because(&mut self, facts: impl Iterator<Item = u64>) {
+    /// The facts added next follow by rule `by` (or `NONE`) from these.
+    fn because(&mut self, by: u32, facts: impl Iterator<Item = u64>) {
         self.cause.clear();
-        if self.choosing {
+        if self.choosing || self.trace.is_some() {
             self.cause.extend(facts);
+        }
+        if let Some(trace) = &mut self.trace {
+            trace.by = by;
+        }
+    }
+
+    fn asked(&mut self, x: u32, y: u32, why: Reason) {
+        if let Some(trace) = &mut self.trace {
+            trace.asked.entry((x, y)).or_default().push(why);
         }
     }
 
     /// Estimated heap bytes, with the copy kept for the next round of choices.
     fn bytes(&self) -> usize {
-        let shared = self.facts.bytes() + self.sent.bytes();
-        let cloned = 6 * (self.facts.len() + self.sent.len())
+        let shared = self.facts.bytes();
+        let cloned = 6 * (self.facts.len() + self.sent)
             + ELEMENT_BYTES * self.props.len()
             + LINK_BYTES * self.links
             + 8 * self.key_items;
@@ -616,7 +684,23 @@ impl<'a> Build<'a> {
         self.requests.push(Vec::new());
         self.dirty.push(false);
         self.fillers.push(filler);
+        let mut letters = key.iter().filter(|&k| k & LETTER != 0);
+        let letter = letters.next().map_or(NONE, |k| k ^ LETTER);
+        let cover = match &self.relevance {
+            // The trace needs the way to every fact.
+            Some(r) if self.trace.is_none() && letters.next().is_none() => {
+                r.contexts.get(&(filler, letter)).copied()
+            }
+            _ => None,
+        };
+        self.covers.push(cover.unwrap_or(NONE));
         self.add(e, self.rules.top);
+        if filler < self.rules.top && self.trace.is_none() {
+            // The way to a known superclass may be idle.
+            for &d in &self.rules.rows[filler as usize] {
+                self.add(e, d);
+            }
+        }
         if filler & JOINT == 0 {
             self.add(e, filler);
         } else {
@@ -640,20 +724,20 @@ impl<'a> Build<'a> {
         let (group, new) = listeners(&mut self.groups[y as usize], letter);
         group.elements.push(x);
         if new {
-            for m in rules.sent(&self.props[y as usize], letter) {
-                if self.sent.add(sending(y, letter, m)) {
-                    group.sent.push(m);
-                }
-            }
+            group.sent = rules.sent(&self.props[y as usize], letter);
         }
-        if !self.choosing {
+        if !self.choosing && self.trace.is_none() {
             for m in group.sent.clone() {
                 self.add(x, m);
             }
             return;
         }
+        self.because(NONE, std::iter::once(fact(y, rules.top)));
+        for &m in &rules.implied[letter as usize] {
+            self.add(x, m);
+        }
         for p in self.props[y as usize].clone() {
-            self.because(std::iter::once(fact(y, p)));
+            self.because(NONE, std::iter::once(fact(y, p)));
             for &(_, m) in at(&rules.back[p as usize], letter) {
                 self.add(x, m);
             }
@@ -690,7 +774,7 @@ impl<'a> Build<'a> {
 
     fn consequences(&mut self, e: u32, p: u32) {
         let rules = self.rules;
-        self.because(std::iter::once(fact(e, p)));
+        self.because(NONE, std::iter::once(fact(e, p)));
         for &m in &rules.starts[p as usize] {
             self.add(e, m);
         }
@@ -702,11 +786,10 @@ impl<'a> Build<'a> {
             let mut groups = std::mem::take(&mut self.groups[e as usize]);
             for group in &mut groups {
                 for &(_, m) in at(back, group.letter) {
-                    if self.sent.add(sending(e, group.letter, m)) {
-                        group.sent.push(m);
-                        for &x in &group.elements {
-                            self.add(x, m);
-                        }
+                    group.sent.push(m);
+                    self.sent += 1;
+                    for &x in &group.elements {
+                        self.add(x, m);
                     }
                 }
             }
@@ -719,7 +802,7 @@ impl<'a> Build<'a> {
             }
             match &rule.head {
                 Head::Prop(h) => {
-                    self.because(rule.body.iter().map(|&b| fact(e, b)));
+                    self.because(i, rule.body.iter().map(|&b| fact(e, b)));
                     self.add(e, *h);
                 }
                 Head::Clash => self.clashes.push((i, e)),
@@ -740,11 +823,12 @@ impl<'a> Build<'a> {
                 Head::Loop(role) => {
                     if !self.loops.contains(&(*role, e)) {
                         self.loops.push((*role, e));
+                        self.asked(e, e, Reason::Rule(i));
                         let a = rules.automata.of(*role);
                         let inverse = rules.automata.inverse[a as usize];
                         self.link(a, e, e);
                         self.link(inverse, e, e);
-                        self.because(rule.body.iter().map(|&b| fact(e, b)));
+                        self.because(i, rule.body.iter().map(|&b| fact(e, b)));
                         for &(c, p) in &rules.loops {
                             if rules.role_below(a, c) || rules.role_below(inverse, c) {
                                 self.add(e, p);
@@ -912,6 +996,10 @@ impl<'a> Build<'a> {
             }
             for &i in merged.iter().filter(|&&i| served[i]) {
                 self.cause.clear();
+                if self.trace.is_some() {
+                    let body = &rules.list[requests[i].rule as usize].body;
+                    self.because(requests[i].rule, body.iter().map(|&b| fact(x, b)));
+                }
                 for &p in &already {
                     self.add(p, requests[i].filler);
                 }
@@ -968,6 +1056,9 @@ impl<'a> Build<'a> {
                 } else {
                     let y = self.joint_child(x, &requests, &letters, &members);
                     joined.insert(group[i], y);
+                    for &j in &members {
+                        self.asked(x, y, Reason::Rule(requests[j].rule));
+                    }
                     y
                 };
                 if requests[i].children.first() != Some(&child) {
@@ -990,7 +1081,7 @@ impl<'a> Build<'a> {
 
     /// Facts told to a child are caused by the facts of `x` that send them.
     fn tell_causes(&mut self, x: u32, letter: u32) {
-        self.cause.clear();
+        self.because(NONE, std::iter::empty());
         if !self.choosing {
             return;
         }
@@ -1094,12 +1185,116 @@ impl<'a> Build<'a> {
         for copy in 0..count {
             self.tell_causes(x, letter);
             let y = self.element(filler, copy, &key);
+            self.asked(x, y, Reason::Rule(requests[i].rule));
             if requests[i].children.get(copy as usize) != Some(&y) {
                 self.link(letter, x, y);
             }
             children.push(y);
         }
         Ok(children)
+    }
+
+    fn debug_stats(&self, o: &InternalOntology) {
+        let r = self.rules;
+        let show = |p: u32| -> String {
+            if p == NONE {
+                return "-".into();
+            }
+            if p & JOINT != 0 {
+                return format!("joint{}", p ^ JOINT);
+            }
+            if p < r.top {
+                return o
+                    .vocabulary
+                    .class_iri(owl_dl_core::ir::ClassId::new(p))
+                    .rsplit('/')
+                    .next()
+                    .unwrap()
+                    .to_owned();
+            }
+            let (q, f) = r.marker_of[p as usize];
+            if q != NONE {
+                return format!(
+                    "m{q}:{}",
+                    if f < r.top {
+                        o.vocabulary
+                            .class_iri(owl_dl_core::ir::ClassId::new(f))
+                            .rsplit('/')
+                            .next()
+                            .unwrap()
+                            .to_owned()
+                    } else {
+                        format!("p{f}")
+                    }
+                );
+            }
+            format!("p{p}")
+        };
+        let (mut cls, mut mark, mut oth) = (0usize, 0usize, 0usize);
+        let mut by: HashMap<u32, (usize, usize)> = HashMap::new();
+        let mut freq: HashMap<u32, usize> = HashMap::new();
+        let mut states: HashMap<u32, usize> = HashMap::new();
+        for (e, ps) in self.props.iter().enumerate() {
+            let b = by.entry(self.fillers[e]).or_default();
+            b.0 += 1;
+            b.1 += ps.len();
+            for &p in ps {
+                *freq.entry(p).or_default() += 1;
+                if p <= r.top {
+                    cls += 1
+                } else if r.marker_of[p as usize].0 != NONE {
+                    mark += 1;
+                    *states.entry(r.marker_of[p as usize].0).or_default() += 1;
+                } else {
+                    oth += 1
+                }
+            }
+        }
+        eprintln!(
+            "DBG elements {} roots {} facts class {cls} marker {mark} other {oth}; links {} keys {} items {} sent {} fillers {}",
+            self.props.len(),
+            self.roots,
+            self.links,
+            self.keys.len(),
+            self.key_items,
+            self.sent,
+            by.len()
+        );
+        let mut v: Vec<_> = by.into_iter().collect();
+        v.sort_by_key(|x| std::cmp::Reverse(x.1.0));
+        for (f, (n, k)) in v.iter().take(25) {
+            eprintln!("DBG filler {} contexts {n} facts {k}", show(*f));
+        }
+        let mut v: Vec<_> = freq.into_iter().collect();
+        v.sort_by_key(|x| std::cmp::Reverse(x.1));
+        for (f, n) in v.iter().take(30) {
+            eprintln!("DBG prop {} in {n}", show(*f));
+        }
+        let mut v: Vec<_> = states.into_iter().collect();
+        v.sort_by_key(|x| std::cmp::Reverse(x.1));
+        for (q, n) in v.iter().take(25) {
+            eprintln!("DBG state {q} accepts {} {:?}: {n}", r.automata.accepts[*q as usize], r.automata.next[*q as usize].iter().map(|&(l, z)| (r.automata.letter.iter().position(|&x| x == l).map(|i| o.vocabulary.role_iri(RoleId::new(i as u32/2)).rsplit('/').next().unwrap().to_owned() + if i % 2 == 1 { "-" } else { "" }).unwrap_or_default(), z)).collect::<Vec<_>>());
+        }
+        let mut keyfreq: HashMap<u32, usize> = HashMap::new();
+        for k in self.keys.keys() {
+            for &x in k.iter() {
+                *keyfreq.entry(x).or_default() += 1;
+            }
+        }
+        let mut v: Vec<_> = keyfreq.into_iter().collect();
+        v.sort_by_key(|x| std::cmp::Reverse(x.1));
+        for (x, n) in v.iter().take(40) {
+            eprintln!(
+                "DBG key {} in {n}",
+                if x & LETTER != 0 {
+                    format!("LETTER{}", x ^ LETTER)
+                } else if x & PARENT != 0 {
+                    "PARENT".into()
+                } else {
+                    show(*x)
+                }
+            );
+        }
     }
 
     /// The elements that clash or need one that does.
@@ -1190,6 +1385,7 @@ pub(super) struct Constructor<'a> {
     start: Build<'a>,
     individuals: Vec<(String, u32)>,
     clashing: Vec<u32>,
+    explained: Vec<u32>,
 }
 
 impl<'a> Constructor<'a> {
@@ -1207,30 +1403,10 @@ impl<'a> Constructor<'a> {
             None
         };
         let mut b = Build::new(rules, limits, relevance);
-        for &c in classes {
-            b.element(c, 0, &[]);
-        }
-        let mut element_of: HashMap<u32, u32> = HashMap::new();
-        let mut individuals = Vec::new();
-        for (&i, &p) in &rules.individuals {
-            let e = b.element(p, 0, &[]);
-            element_of.insert(i, e);
-            let id = owl_dl_core::ir::IndividualId::new(i);
-            let iri = ontology.vocabulary.individual_iri(id);
-            // The checker's name for an anonymous individual is `_:` and its label.
-            let name = iri.strip_prefix(ANON_IRI_PREFIX);
-            let name = name.map_or_else(|| iri.to_owned(), |label| format!("_:{label}"));
-            individuals.push((name, e));
-        }
-        b.roots = small(b.props.len());
-        for &(x, role, y) in &rules.assertions {
-            let (x, y) = (element_of[&x], element_of[&y]);
-            let a = rules.automata.of(role);
-            b.fixed.push((x, role, y));
-            b.link(a, x, y);
-            b.link(rules.automata.inverse[a as usize], y, x);
-        }
-        b.run(cost)?;
+        let individuals = b.populate(ontology, classes);
+        let res = b.run(cost);
+        b.debug_stats(ontology);
+        res?; super::dbg("pre-choice");
         let dead = b.doomed();
         if individuals.iter().any(|(_, e)| dead.contains(e)) {
             return Err(GaveUp::IndividualClash);
@@ -1239,9 +1415,10 @@ impl<'a> Constructor<'a> {
             .zip(classes)
             .filter(|(e, _)| dead.contains(e))
             .map(|(_, &c)| c)
-            .collect();
+            .collect::<Vec<u32>>();
+        let explained = b.explain(ontology, &clashing);
+        super::dbg("explained");
         b.facts.freeze();
-        b.sent.freeze();
         b.dead = Rc::new(dead);
         b.early = small(b.props.len());
         b.choosing = true;
@@ -1250,6 +1427,7 @@ impl<'a> Constructor<'a> {
             start: b,
             individuals,
             clashing,
+            explained,
         })
     }
 
@@ -1304,6 +1482,13 @@ impl<'a> Constructor<'a> {
     pub(super) fn clashing(&self) -> &[u32] {
         &self.clashing
     }
+
+    /// Axioms (positions in the converted ontology) that the construction used on the way to
+    /// a clash for each of [`Self::clashing`]; sorted. A lead as well: whether they make the
+    /// classes unsatisfiable is for a sound reasoner to say.
+    pub(super) fn explained(&self) -> &[u32] {
+        &self.explained
+    }
 }
 
 fn relevance(
@@ -1315,7 +1500,7 @@ fn relevance(
     let mut m = Merged {
         rules,
         facts: Table::default(),
-        sent: Table::default(),
+        sent: 0,
         props: Vec::new(),
         fillers: Vec::new(),
         contexts: HashMap::new(),
@@ -1333,9 +1518,21 @@ fn relevance(
         .iter()
         .map(|(&i, &p)| (i, m.element(p, NONE)))
         .collect();
-    for &(x, role, y) in &rules.assertions {
+    for &(x, role, y, _) in &rules.assertions {
         m.edge(rules.automata.of(role), of[&x], of[&y]);
     }
-    m.run(limits, cost)?;
-    m.relevant(limits)
+    let res = m.run(limits, cost);
+    eprintln!(
+        "DBG merged elements {} facts {} edges {} sent {}",
+        m.props.len(),
+        m.facts.len,
+        m.edges.len(),
+        m.sent
+    );
+    res?;
+    super::dbg("merged");
+    let r = m.relevant(limits)?;
+    super::dbg("relevant");
+    eprintln!("DBG relevant facts {}", r.facts.len);
+    Ok(r)
 }

@@ -197,6 +197,9 @@ pub struct Report {
     pub closure_unsatisfiable: Vec<u32>,
     /// Uncertified classes whose element clashed before any choice. Leads, not results.
     pub clashing: Vec<u32>,
+    /// Axioms used on the way to these clashes, as positions in the converted ontology. A
+    /// lead too: a class is unsatisfiable only if a sound reasoner derives that from them.
+    pub clash_axioms: Vec<u32>,
     /// Certified facts that contradict the closure. Always empty unless there is a defect.
     pub contradictions: Vec<(u32, u32)>,
     pub attempts: Vec<Attempt>,
@@ -233,13 +236,16 @@ fn unaccounted(checker: &Checker, internal: &InternalOntology) -> Vec<(String, u
 /// # Errors
 ///
 /// When nothing is certified, and why.
+fn dbg_cpu() -> f64 { let s = std::fs::read_to_string("/proc/self/stat").unwrap(); let v: Vec<&str> = s.rsplit(')').next().unwrap().split_whitespace().collect(); v[11].parse::<f64>().unwrap() / 100.0 }
+pub(crate) fn dbg(w: &str) { eprintln!("DBG t {:.1} {w}", dbg_cpu()); }
+
 pub fn run_on(
     mut checker: Checker,
     internal: &InternalOntology,
     closure: &Subsumers,
     limits: &Limits,
 ) -> Result<Report, Nothing> {
-    checker.set_deadline(limits.deadline);
+    checker.set_deadline(limits.deadline); dbg("run_on");
     let left = unaccounted(&checker, internal);
     if !left.is_empty() {
         return Err(Nothing::Dropped(left));
@@ -265,6 +271,12 @@ pub fn run_on(
             None => {}
         }
     }
+    if let Ok(v) = std::env::var("SM_BATCH") {
+        let (k, n) = v.split_once('/').unwrap();
+        let (k, n): (usize, usize) = (k.parse().unwrap(), n.parse().unwrap());
+        let size = roots.len().div_ceil(n);
+        roots = roots.chunks(size).nth(k).unwrap().to_vec();
+    }
     let constructor =
         Constructor::new(internal, &rules, &roots, limits, &mut cost).map_err(gave_up)?;
     let mut certificate: Option<Certificate> = None;
@@ -272,10 +284,11 @@ pub fn run_on(
     for reverse in [false, true] {
         let mut first = true;
         let built = constructor.build(reverse, &mut cost, |candidate| {
+            dbg("built");
             let (work, rounds) = (limits.max_check_work, limits.max_check_rounds);
             match checker.certify(&candidate, work, rounds) {
                 Ok(new) => {
-                    attempts.push(Attempt::Checked);
+                    dbg(&format!("checked, certified {} rounds {} removed {} of {} violated {:?}", new.certified(), new.rounds, new.removed, new.elements, new.first_failing.len())); attempts.push(Attempt::Checked);
                     let failing = new.first_failing.clone();
                     let Some(c) = &mut certificate else {
                         certificate = Some(new);
@@ -300,6 +313,7 @@ pub fn run_on(
     let Some(certificate) = certificate else {
         return Err(Nothing::NoModel(attempts));
     };
+    dbg("all");
     let known = u32::try_from(internal.vocabulary.num_classes()).unwrap_or(u32::MAX);
     let position = |c: u32| checker.class(internal.vocabulary.class_iri(ClassId::new(c)));
     let mut open = BTreeMap::new();
@@ -340,6 +354,7 @@ pub fn run_on(
         open,
         closure_unsatisfiable,
         clashing,
+        clash_axioms: constructor.explained().to_vec(),
         contradictions,
         attempts,
         cost,

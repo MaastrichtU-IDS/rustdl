@@ -2,6 +2,7 @@
 
 use super::super::{HNode, HyperEngine, subset_sorted};
 use crate::model_view::ModelView;
+use owl_dl_core::ir::RoleId;
 use std::collections::{BTreeSet, HashMap};
 
 /// Pairs of nodes compared before all nodes without a name are identified instead.
@@ -32,9 +33,7 @@ impl HyperEngine<'_> {
             let Some(at) = number[n.index()] else {
                 continue;
             };
-            let node = &self.nodes[n.index()];
-            let back = node.preds.iter().map(|&(r, s)| (r.flip(), s));
-            for (role, to) in node.edges.iter().copied().chain(back) {
+            for &(role, to) in &self.nodes[n.index()].edges {
                 if let Some(to) = live(to) {
                     let (from, to) = if role.is_inverse() {
                         (to, at)
@@ -45,6 +44,10 @@ impl HyperEngine<'_> {
                 }
             }
         }
+        debug_assert!(
+            self.back_edges_are_edges(&live, &edges),
+            "an edge known at its end alone"
+        );
         if individuals as usize > self.nodes.len() {
             return None;
         }
@@ -57,6 +60,33 @@ impl HyperEngine<'_> {
             labels,
             edges: edges.into_iter().collect(),
             folded,
+        })
+    }
+
+    /// Whether `edges` has every entry of a live node's `preds`. The engine writes the forward
+    /// half of an edge wherever it writes the backward one, a merge copies the forward halves of
+    /// the node that goes, links into it are read through its representative, and a prune
+    /// takes both halves: the forward halves of the live nodes are all there is.
+    fn back_edges_are_edges(
+        &self,
+        live: &impl Fn(HNode) -> Option<u32>,
+        edges: &BTreeSet<(RoleId, u32, u32)>,
+    ) -> bool {
+        (0..self.nodes.len()).all(|i| {
+            let n = HNode(u32::try_from(i).expect("fits u32"));
+            let Some(at) = live(n).filter(|_| self.is_live(n)) else {
+                return true;
+            };
+            self.nodes[i].preds.iter().all(|&(role, from)| {
+                live(from).is_none_or(|from| {
+                    let (from, to) = if role.is_inverse() {
+                        (at, from)
+                    } else {
+                        (from, at)
+                    };
+                    edges.contains(&(role.role_id(), from, to))
+                })
+            })
         })
     }
 

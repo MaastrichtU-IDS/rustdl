@@ -543,7 +543,9 @@ seed (asserted + sub-property/inverse/symmetric/role-chain/transitive
 closure, `ObjectHasValue` ground edges, `SameIndividual` folding — a Horn-only
 fixpoint over named individuals) plus a BUDGETED, hard-bounded entailment
 extension over the seed's own individual-pair neighborhood (never the full
-`|individuals|² × |properties|` cross product). `data_property_values` = a
+`|individuals|² × |properties|` cross product). Where SWRL rules were applied, the assertions
+these may entail are tried too, between any named individuals: each one is proved like the
+others, at most 10,000 of them for at most a minute. `data_property_values` = a
 pure structural passthrough over the inferred data-property-assertion closure
 as 5-tuples (`[subject, property, lexical, datatype, lang]`, `lang` empty unless
 the datatype is `rdf:langString`, #72); no entailment probe.

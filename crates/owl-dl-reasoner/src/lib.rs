@@ -11380,6 +11380,11 @@ pub struct QueryStats {
     ///   If the `Sat` were ever wrong, the effect is a miss in the sound direction
     ///   ("satisfiable" / "not subsumed"), never a false positive.
     pub relies_on_trusted_consistency: bool,
+    /// The answer comes from a wedge model of the ontology without its SWRL rules, on which
+    /// the rules were then checked, or from there being none (`RUSTDL_RULES_LAST`; the single
+    /// queries only). It has the `ABox`: [`Self::relies_on_trusted_consistency`], set on a
+    /// counter-model, then means that model and not a dropped seed.
+    pub rules_checked_on_model: bool,
     /// #428: a positive answer ("unsatisfiable" / "subsumed") whose KB
     /// consistency stayed undetermined (the #369 lazy check's wedge stalled or was
     /// cut). On an inconsistent KB that answer holds vacuously. Set only by
@@ -11800,6 +11805,7 @@ pub(crate) fn rules_last_answer(
     let lazy = LazyCheck::run_if(!found, || lazy_inconsistency_check_light(internal, surface))?;
     let stats = QueryStats {
         relies_on_trusted_consistency: found,
+        rules_checked_on_model: true,
         consistency_undetermined: lazy.undetermined,
         no_verdict: lazy.no_verdict,
         dropped_axioms: internal.dropped.total(),
@@ -12067,6 +12073,7 @@ fn is_class_satisfiable_keeping_inner(
                 wedge_clauses_deferred: 0,
                 complex_disjoint_unverified: 0,
                 relies_on_trusted_consistency: false,
+                rules_checked_on_model: false,
                 consistency_undetermined: false,
                 no_verdict: false,
                 dropped_axioms: 0,
@@ -12090,6 +12097,7 @@ fn is_class_satisfiable_keeping_inner(
                 wedge_clauses_deferred: 0,
                 complex_disjoint_unverified: 0,
                 relies_on_trusted_consistency: false,
+                rules_checked_on_model: false,
                 consistency_undetermined: false,
                 no_verdict: false,
                 dropped_axioms: 0,
@@ -12121,6 +12129,7 @@ fn is_class_satisfiable_keeping_inner(
             wedge_clauses_deferred: deferred,
             complex_disjoint_unverified: cd_unverified,
             relies_on_trusted_consistency: trusted,
+            rules_checked_on_model: false,
             consistency_undetermined: false,
             no_verdict: false,
             dropped_axioms: 0,
@@ -13000,6 +13009,7 @@ fn is_consistent_internal_full_inner(
                 wedge_clauses_deferred: 0,
                 complex_disjoint_unverified: 0,
                 relies_on_trusted_consistency: false,
+                rules_checked_on_model: false,
                 consistency_undetermined: false,
                 no_verdict: false,
                 dropped_axioms: 0,
@@ -13042,6 +13052,7 @@ fn is_consistent_internal_full_inner(
                 wedge_clauses_deferred: 0,
                 complex_disjoint_unverified: 0,
                 relies_on_trusted_consistency: false,
+                rules_checked_on_model: false,
                 consistency_undetermined: false,
                 no_verdict: false,
                 dropped_axioms: 0,
@@ -13085,6 +13096,7 @@ fn is_consistent_internal_full_inner(
                 wedge_clauses_deferred: 0,
                 complex_disjoint_unverified: 0,
                 relies_on_trusted_consistency: false,
+                rules_checked_on_model: false,
                 consistency_undetermined: false,
                 no_verdict: false,
                 dropped_axioms: 0,
@@ -13111,6 +13123,7 @@ fn is_consistent_internal_full_inner(
                 wedge_clauses_deferred: 0,
                 complex_disjoint_unverified: 0,
                 relies_on_trusted_consistency: false,
+                rules_checked_on_model: false,
                 consistency_undetermined: false,
                 no_verdict: false,
                 dropped_axioms: 0,
@@ -13148,6 +13161,7 @@ fn is_consistent_internal_full_inner(
                     wedge_clauses_deferred: deferred,
                     complex_disjoint_unverified: 0,
                     relies_on_trusted_consistency: false,
+                    rules_checked_on_model: false,
                     consistency_undetermined: false,
                     no_verdict: false,
                     dropped_axioms: 0,
@@ -13180,6 +13194,7 @@ fn is_consistent_internal_full_inner(
                     wedge_clauses_deferred: deferred,
                     complex_disjoint_unverified: 0,
                     relies_on_trusted_consistency: false,
+                    rules_checked_on_model: false,
                     consistency_undetermined: false,
                     no_verdict: false,
                     dropped_axioms: 0,
@@ -13212,6 +13227,7 @@ fn is_consistent_internal_full_inner(
                     wedge_clauses_deferred: deferred,
                     complex_disjoint_unverified: 0,
                     relies_on_trusted_consistency: trusted && !open,
+                    rules_checked_on_model: false,
                     consistency_undetermined: false,
                     no_verdict: false,
                     dropped_axioms: 0,
@@ -13323,6 +13339,7 @@ fn is_consistent_internal_full_inner(
             wedge_clauses_deferred: deferred,
             complex_disjoint_unverified: 0,
             relies_on_trusted_consistency: false,
+            rules_checked_on_model: false,
             consistency_undetermined: false,
             no_verdict: false,
             dropped_axioms: 0,
@@ -13902,6 +13919,7 @@ fn is_subclass_of_keeping_inner(
         wedge_clauses_deferred: 0,
         complex_disjoint_unverified: 0,
         relies_on_trusted_consistency: false,
+        rules_checked_on_model: false,
         consistency_undetermined: false,
         no_verdict: false,
         dropped_axioms: 0,
@@ -13966,6 +13984,7 @@ fn is_subclass_of_keeping_inner(
                 wedge_clauses_deferred: 0,
                 complex_disjoint_unverified: 0,
                 relies_on_trusted_consistency: false,
+                rules_checked_on_model: false,
                 consistency_undetermined: false,
                 no_verdict: false,
                 dropped_axioms: 0,
@@ -14003,6 +14022,7 @@ fn is_subclass_of_keeping_inner(
             wedge_clauses_deferred: deferred,
             complex_disjoint_unverified: cd_unverified,
             relies_on_trusted_consistency: trusted,
+            rules_checked_on_model: false,
             consistency_undetermined: false,
             no_verdict: false,
             dropped_axioms: 0,
@@ -18806,6 +18826,8 @@ pub struct ProveFlags {
     /// on it: dropping the `ABox` can only lose entailments, so an entailment
     /// found without it holds regardless. Separate from `incomplete`.
     pub relies_on_trusted_consistency: bool,
+    /// [`QueryStats::rules_checked_on_model`], of a [`ProveEntailmentResult::NotEntailed`].
+    pub rules_checked_on_model: bool,
     /// #428: the ontology was found inconsistent, by the named class queries'
     /// guard ([`class_query_guard`], run before anything else) or by the #369 lazy
     /// check after the entailment held. The entailment then holds vacuously and
@@ -18919,6 +18941,7 @@ fn prove_entailment_rcstr_reporting_unwrapped(
                 ProveEntailmentResult::NotEntailed,
                 ProveFlags {
                     relies_on_trusted_consistency: stats.relies_on_trusted_consistency,
+                    rules_checked_on_model: stats.rules_checked_on_model,
                     ..ProveFlags::default()
                 },
             )

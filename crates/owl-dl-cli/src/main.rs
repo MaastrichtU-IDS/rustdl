@@ -1414,14 +1414,25 @@ fn warn_if_incomplete(
 /// a trusted wedge `Sat` for consistency. Not a give-up: the answer stands and the
 /// exit code is unchanged; this only says what it rests on.
 fn note_trusted_consistency(stats: &owl_dl_reasoner::QueryStats) {
-    note_trusted_consistency_flag(stats.relies_on_trusted_consistency);
+    note_trusted_consistency_flag(
+        stats.relies_on_trusted_consistency,
+        stats.rules_checked_on_model,
+    );
     // #613: that consistency is the weaker tier's wedge `Sat` (the full tier was cut).
     warn_if_complex_disjoint_unverified(stats.complex_disjoint_unverified, "the query");
     warn_if_string_check_incomplete(stats.string_check_incomplete, "the query");
 }
 
-fn note_trusted_consistency_flag(relies: bool) {
-    if relies {
+/// `rules_checked`: the answer is a counter-model on which the SWRL rules were checked, `ABox`
+/// and all.
+fn note_trusted_consistency_flag(relies: bool, rules_checked: bool) {
+    if relies && rules_checked {
+        eprintln!(
+            "note: answered by a model that the wedge found without the SWRL rules and that \
+             satisfies them; the wedge is not proven complete and no main-tableau model was \
+             built. RUSTDL_RULES_LAST=0 reasons with the rules from the start instead."
+        );
+    } else if relies {
         eprintln!(
             "note: answered without the ABox, which cannot affect it here (no nominals); \
              that relies on the KB being consistent, which the wedge found but did not \
@@ -3242,7 +3253,10 @@ fn run() -> Result<()> {
                     "{}",
                     serde_json::to_string_pretty(&json_out::build_sat_expr_json(&v))?
                 );
-                note_trusted_consistency_flag(v.relies_on_trusted_consistency());
+                note_trusted_consistency_flag(
+                    v.relies_on_trusted_consistency(),
+                    v.rules_checked_on_model(),
+                );
                 warn_if_string_check_incomplete(v.string_check_incomplete(), "sat-expr");
                 exit_if_no_verdict(v.no_verdict());
                 if v.incomplete() {
@@ -3269,7 +3283,10 @@ fn run() -> Result<()> {
                     "unsatisfiable"
                 }
             );
-            note_trusted_consistency_flag(v.relies_on_trusted_consistency());
+            note_trusted_consistency_flag(
+                v.relies_on_trusted_consistency(),
+                v.rules_checked_on_model(),
+            );
             warn_consistency_undetermined("sat-expr", v.consistency_undetermined());
             warn_if_complex_disjoint_unverified(v.complex_disjoint_unverified(), "sat-expr");
             warn_if_string_check_incomplete(v.string_check_incomplete(), "sat-expr");
@@ -3302,7 +3319,10 @@ fn run() -> Result<()> {
                     "{}",
                     serde_json::to_string_pretty(&json_out::build_subclass_expr_json(&v))?
                 );
-                note_trusted_consistency_flag(v.relies_on_trusted_consistency());
+                note_trusted_consistency_flag(
+                    v.relies_on_trusted_consistency(),
+                    v.rules_checked_on_model(),
+                );
                 warn_if_string_check_incomplete(v.string_check_incomplete(), "subclass-expr");
                 exit_if_no_verdict(v.no_verdict());
                 if v.incomplete() {
@@ -3320,7 +3340,10 @@ fn run() -> Result<()> {
                 exit_unknown_node_cap();
             }
             println!("{}", if v.holds() { "yes" } else { "no" });
-            note_trusted_consistency_flag(v.relies_on_trusted_consistency());
+            note_trusted_consistency_flag(
+                v.relies_on_trusted_consistency(),
+                v.rules_checked_on_model(),
+            );
             warn_consistency_undetermined("subclass-expr", v.consistency_undetermined());
             warn_if_complex_disjoint_unverified(v.complex_disjoint_unverified(), "subclass-expr");
             warn_if_string_check_incomplete(v.string_check_incomplete(), "subclass-expr");
@@ -3496,8 +3519,8 @@ fn run() -> Result<()> {
                 if signals.rule_values_may_be_missing {
                     eprintln!(
                         "note: realize --properties: the ontology has SWRL rules, and the property \
-                         section does not list what they derive; ask `property-values`, or \
-                         `justify` for one assertion."
+                         section does not list what they derive; `property-values` looks for that too, \
+                         and `justify` answers for one assertion."
                     );
                 }
             }
@@ -3531,6 +3554,8 @@ fn run() -> Result<()> {
                 "structure"
             } else if stats.answered_by_saturation {
                 "saturation"
+            } else if stats.rules_checked_on_model {
+                "the wedge"
             } else {
                 "tableau"
             };
@@ -3554,6 +3579,12 @@ fn run() -> Result<()> {
                     " (closure produced a positive witness)"
                 } else {
                     " (closure didn't witness it; tableau adjudicated)"
+                }
+            } else if stats.rules_checked_on_model {
+                if verdict {
+                    " (holds already without the SWRL rules)"
+                } else {
+                    " (a counter-model found without the SWRL rules satisfies them)"
                 }
             } else if stats.completeness_guaranteed() {
                 // #552: the shared predicate (`dropped` empty, no give-up, consistency
@@ -3917,7 +3948,10 @@ fn run() -> Result<()> {
                          the justification shown may not be minimal, or none was found."
                     );
                 }
-                note_trusted_consistency_flag(flags.relies_on_trusted_consistency);
+                note_trusted_consistency_flag(
+                    flags.relies_on_trusted_consistency,
+                    flags.rules_checked_on_model,
+                );
                 if flags.kb_inconsistent {
                     eprintln!(
                         "note: the ontology is inconsistent, so {sub} ⊑ {sup} holds vacuously; \

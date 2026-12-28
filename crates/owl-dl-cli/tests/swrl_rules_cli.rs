@@ -43,11 +43,37 @@ fn onto(body: &str) -> Fixture {
     file("rule.ofn", &format!("{HEAD}{text}\n)"))
 }
 
+/// These tests are about answers, not about time: no budget may cut one on a busy host.
+const NO_HURRY: [(&str, &str); 9] = [
+    ("RUSTDL_REALIZE_PAIR_TIMEOUT_MS", "600000"),
+    ("RUSTDL_CONSISTENCY_FALLBACK_MS", "600000"),
+    ("RUSTDL_CLASSIFY_INCONSISTENCY_MS", "600000"),
+    ("RUSTDL_CLASSIFY_CONSISTENCY_PROBE_MS", "600000"),
+    ("RUSTDL_QUERY_LAZY_CONSISTENCY_MS", "600000"),
+    ("RUSTDL_PROPERTY_CONSISTENCY_MS", "600000"),
+    ("RUSTDL_PROPERTY_HIERARCHY_CONSISTENCY_MS", "600000"),
+    ("RUSTDL_WEDGE_BLOCK_VERIFY_MS", "600000"),
+    ("RUSTDL_LABEL_CACHE_TIMEOUT_MS", "600000"),
+];
+
+/// The command line `args` without a time limit.
+fn unhurried(args: &[&str]) -> Command {
+    let mut c = Command::new(env!("CARGO_BIN_EXE_rustdl"));
+    c.args(args).envs(NO_HURRY);
+    if matches!(
+        args[0],
+        "classify" | "individuals" | "property-values" | "disjoint"
+    ) {
+        c.args(["--pair-timeout-ms", "600000"]);
+    }
+    if args[0] == "classify" {
+        c.args(["--global-timeout-ms", "0"]);
+    }
+    c
+}
+
 fn run(args: &[&str]) -> (i32, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_rustdl"))
-        .args(args)
-        .output()
-        .unwrap();
+    let out = unhurried(args).output().unwrap();
     (
         out.status.code().unwrap_or(-1),
         String::from_utf8(out.stdout).unwrap(),
@@ -319,7 +345,9 @@ fn role_and_equality_heads_reach_the_property_and_individual_commands() {
     };
     assert!(rows.contains(&row("b", "s", "a")), "{v}");
     assert!(!rows.contains(&row("a", "s", "b")), "{v}");
-    assert_eq!(v["incomplete"], true, "it does not look for `s(c,a)`: {v}");
+    assert!(rows.contains(&row("c", "s", "a")), "b = c: {v}");
+    assert!(!rows.contains(&row("a", "s", "c")), "{v}");
+    assert_eq!(v["incomplete"], true, "no claim to have all: {v}");
     // The data values are read off the assertions: a rule can add one, and that is said.
     assert_eq!(v["structural_gaps"], json!(["data-rules"]), "{v}");
     let v = ask("individuals", &f, &[]);
@@ -371,9 +399,8 @@ fn an_equality_that_would_fire_a_rule_is_refuted() {
 #[test]
 fn classify_reports_what_the_consistency_check_left_open() {
     let classify = |f: &Fixture, env: &[(&str, &str)]| -> Value {
-        let out = Command::new(env!("CARGO_BIN_EXE_rustdl"))
+        let out = unhurried(&["classify", "--json", f.0.to_str().unwrap()])
             .envs(env.iter().copied())
-            .args(["classify", "--json", f.0.to_str().unwrap()])
             .output()
             .unwrap();
         serde_json::from_slice(&out.stdout).unwrap()
@@ -746,5 +773,150 @@ fn rules_that_hold_in_a_model_without_them_change_no_answer() {
     for (sup, answer) in [("A", "no"), ("B", "no"), ("D", "yes")] {
         let (_, out, _) = run(&["subclass", path, "http://e/L", &format!("http://e/{sup}")]);
         assert_eq!(out.lines().next(), Some(answer), "{sup}");
+    }
+}
+
+/// These answers are read off a model of everything, the individuals included, and say so. A
+/// rule-free query that leaves the individuals out keeps its own note.
+#[test]
+fn an_answer_from_the_rules_check_says_what_it_rests_on() {
+    let f = onto(
+        "Declaration(Class(:L)) EquivalentClasses(:L ObjectOneOf(:a :b))
+         ObjectPropertyAssertion(:r :a :a) ObjectPropertyAssertion(:r :b :b)
+         SubClassOf(:L ObjectUnionOf(:C ObjectComplementOf(:A)))
+         DLSafeRule(Body(ObjectPropertyAtom(:r ?x ?y)) Head(ClassAtom(:B ?x)))",
+    );
+    let path = f.0.to_str().unwrap();
+    let (listed, other) = ("http://e/L", "http://e/C");
+    let (le, ce) = ("<http://e/L>", "<http://e/C>");
+    for args in [
+        vec!["sat", path, listed],
+        vec!["subclass", path, listed, other],
+        vec!["explain", path, listed, other],
+        vec!["prove", path, listed, other],
+        vec!["sat-expr", path, le],
+        vec!["subclass-expr", path, le, ce],
+    ] {
+        let (_, out, err) = run(&args);
+        assert!(err.contains("RUSTDL_RULES_LAST=0"), "{args:?}: {out}{err}");
+        assert!(!err.contains("without the ABox"), "{args:?}: {err}");
+        assert!(!out.contains("tableau"), "{args:?}: {out}");
+        let old = unhurried(&args).env("RUSTDL_RULES_LAST", "0").output();
+        let old = String::from_utf8(old.unwrap().stderr).unwrap();
+        assert!(!old.contains("RUSTDL_RULES_LAST"), "{args:?}: {old}");
+    }
+    for (command, rest) in [("sat-expr", vec![le]), ("subclass-expr", vec![le, ce])] {
+        let v = ask(command, &f, &rest);
+        assert_eq!(v["relies_on_trusted_consistency"], json!(true), "{v}");
+        assert_eq!(v["completeness_guaranteed"], json!(false), "{v}");
+    }
+    // Found without the rules, a subsumption rests on nothing.
+    let yes = onto(
+        "Declaration(Class(:L)) EquivalentClasses(:L ObjectOneOf(:a :b))
+         ClassAssertion(ObjectUnionOf(:C :A) :a) SubClassOf(:A :C) ClassAssertion(:C :b)
+         ObjectPropertyAssertion(:r :a :b)
+         DLSafeRule(Body(ObjectPropertyAtom(:r ?x ?y)) Head(ClassAtom(:B ?x)))",
+    );
+    let (_, out, err) = run(&["explain", yes.0.to_str().unwrap(), listed, other]);
+    assert!(out.contains(": yes") && !out.contains("tableau"), "{out}");
+    assert!(!err.contains("RUSTDL_RULES_LAST"), "{err}");
+    // No rule: the individuals are left out, and that is what is said.
+    let plain = onto(
+        "SubClassOf(:A ObjectUnionOf(:C :D)) ClassAssertion(:A :a)
+         ObjectPropertyAssertion(:r :a :b)",
+    );
+    let out = unhurried(&[
+        "subclass",
+        plain.0.to_str().unwrap(),
+        "http://e/A",
+        "http://e/D",
+    ])
+    .env("RUSTDL_QUERY_SEEDED_FIRST_MS", "0")
+    .output();
+    let err = String::from_utf8(out.unwrap().stderr).unwrap();
+    assert!(err.contains("without the ABox"), "{err}");
+    assert!(!err.contains("RUSTDL_RULES_LAST"), "{err}");
+}
+
+/// The object property values of `body`, as `subject property object`.
+fn property_values(body: &str, env: &[(&str, &str)]) -> Vec<String> {
+    let f = onto(body);
+    let out = unhurried(&["property-values", "--json", f.0.to_str().unwrap()])
+        .envs(env.iter().copied())
+        .output()
+        .unwrap();
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["incomplete"], true, "{v}");
+    let rows = v["object_property_values"].as_array().unwrap();
+    rows.iter()
+        .map(|r| {
+            let name = |i: usize| r[i].as_str().unwrap().replace("http://e/", "");
+            format!("{} {} {}", name(0), name(1), name(2))
+        })
+        .collect()
+}
+
+/// `property-values` lists what a rule derives between individuals that nothing else links,
+/// with the model that the rules were checked on and without one.
+#[test]
+fn a_property_value_that_only_a_rule_gives_is_listed() {
+    let uncle =
+        "DLSafeRule(Body(ObjectPropertyAtom(:parent ?x ?y) ObjectPropertyAtom(:brother ?y ?z))
+        Head(ObjectPropertyAtom(:uncle ?x ?z)))";
+    let family = format!(
+        "ObjectPropertyAssertion(:parent :anna :bram) ObjectPropertyAssertion(:brother :bram :carl) {uncle}"
+    );
+    let told = ["anna parent bram", "bram brother carl"];
+    let with = |more: &[&str]| {
+        let mut all: Vec<String> = told.iter().chain(more).map(|&s| s.to_owned()).collect();
+        all.sort();
+        all
+    };
+    for env in [&[][..], &[("RUSTDL_RULES_LAST", "0")]] {
+        assert_eq!(
+            property_values(&family, env),
+            with(&["anna uncle carl"]),
+            "{env:?}"
+        );
+        // A second rule goes on from there, and the role has a super-role and an inverse.
+        let more = format!(
+            "{family} ObjectPropertyAssertion(:parent :dirk :carl) ClassAssertion(:A :anna)
+             SubObjectPropertyOf(:uncle :relative) InverseObjectProperties(:uncle :nephew)
+             DLSafeRule(Body(ObjectPropertyAtom(:uncle ?x ?y) ObjectPropertyAtom(:parent ?z ?y)
+             ClassAtom(:A ?x)) Head(ObjectPropertyAtom(:cousin ?x ?z)))"
+        );
+        assert_eq!(
+            property_values(&more, env),
+            with(&[
+                "anna cousin dirk",
+                "anna relative carl",
+                "anna uncle carl",
+                "carl nephew anna",
+                "dirk parent carl",
+            ]),
+            "{env:?}"
+        );
+        // Nobody is named as the parent; the body holds in some models only; the brother is
+        // another person's.
+        for body in [
+            format!(
+                "ClassAssertion(ObjectSomeValuesFrom(:parent ObjectHasValue(:brother :carl)) :anna)
+                 ClassAssertion(:A :bram) {uncle}"
+            ),
+            format!(
+                "ObjectPropertyAssertion(:brother :bram :carl) ClassAssertion(ObjectUnionOf(
+                 ObjectHasValue(:parent :bram) ObjectHasValue(:parent :emma)) :anna) {uncle}"
+            ),
+            format!(
+                "ObjectPropertyAssertion(:parent :anna :bram)
+                 ObjectPropertyAssertion(:brother :emma :carl) {uncle}"
+            ),
+        ] {
+            let rows = property_values(&body, env);
+            assert!(
+                !rows.iter().any(|r| r.contains("uncle")),
+                "{body}: {rows:?}"
+            );
+        }
     }
 }

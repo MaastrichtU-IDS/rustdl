@@ -44,6 +44,8 @@ use crate::{ConsistencyCache, WedgeWitness, wedge_input};
 const ROUNDS: usize = 12;
 /// Steps of one check: role pairs derived, and candidates tried for a variable.
 const STEPS: usize = 20_000_000;
+/// Steps between two looks at the clock.
+const TICK: usize = 10_000;
 /// Individuals tried for a query before an unnamed element.
 const MEMBERS: usize = 16;
 /// Assertions added in all.
@@ -63,6 +65,7 @@ pub(crate) struct RulesModel {
     pub(crate) witness: WedgeWitness,
     /// [`ConsistencyCache::weaker_kb_gaps`].
     pub(crate) gaps: (usize, usize),
+    view: ModelView,
 }
 
 pub(crate) enum RulesLast {
@@ -90,11 +93,19 @@ pub(crate) fn rules_last(
     probe: Option<Probe>,
     deadline: Option<Instant>,
 ) -> RulesLast {
+    rules_last_until(internal, probe, share(deadline))
+}
+
+/// [`rules_last`] with the check's own deadline.
+fn rules_last_until(
+    internal: &InternalOntology,
+    probe: Option<Probe>,
+    deadline: Instant,
+) -> RulesLast {
     let Some(check) = internal.rule_check.as_ref().filter(|_| applies(internal)) else {
         return RulesLast::Open;
     };
     let started = Instant::now();
-    let deadline = budget(deadline);
     let mut rounds = 0;
     let result = decide(check, probe, deadline, &mut rounds);
     if std::env::var_os("RUSTDL_TRACE").is_some() {
@@ -135,7 +146,7 @@ pub(crate) fn rules_last_query(
     {
         return None;
     }
-    let deadline = Some(budget(None));
+    let deadline = share(None);
     let within = |of: Option<IndividualId>| {
         let probe = of.is_some() || sub.is_some() || sup.is_some();
         let probe = probe.then_some(Probe {
@@ -143,7 +154,7 @@ pub(crate) fn rules_last_query(
             within: sub,
             outside: sup,
         });
-        match rules_last(internal, probe, deadline) {
+        match rules_last_until(internal, probe, deadline) {
             RulesLast::Consistent(m) if m.gaps == (0, 0) => Ok(m.witness),
             RulesLast::Inconsistent => Err(Some(false)),
             RulesLast::Consistent(_) | RulesLast::Open => Err(None),
@@ -154,7 +165,7 @@ pub(crate) fn rules_last_query(
     };
     // An individual of any model will do, and is much easier to reason with than another
     // element that a class of listed individuals must merge with one of these.
-    let any = match rules_last(internal, None, deadline) {
+    let any = match rules_last_until(internal, None, deadline) {
         RulesLast::Consistent(m) if m.gaps == (0, 0) => m.witness,
         RulesLast::Inconsistent => return Some(false),
         RulesLast::Consistent(_) | RulesLast::Open => return None,
@@ -185,9 +196,15 @@ fn individual(at: usize) -> IndividualId {
     IndividualId::new(u32::try_from(at).expect("fits u32"))
 }
 
-fn budget(deadline: Option<Instant>) -> Instant {
-    let own = Instant::now() + std::time::Duration::from_millis(crate::consistency_fallback_ms());
-    deadline.map_or(own, |d| d.min(own))
+/// The deadline of a check whose caller has until `deadline`: half of that time, and half of a
+/// consistency check's. After `Open` the caller starts over with the lowered rules, on the whole
+/// of its own budget, which is not cut: where the wedge stalls without the rules it may not
+/// stall with them.
+fn share(deadline: Option<Instant>) -> Instant {
+    let now = Instant::now();
+    let own = std::time::Duration::from_millis(crate::consistency_fallback_ms());
+    let whole = deadline.map_or(own, |d| d.saturating_duration_since(now).min(own));
+    now + whole / 2
 }
 
 /// What the rules may add to a classification without them: each class of `classes` in
@@ -203,7 +220,7 @@ pub(crate) fn listed_classes_unchanged(
     known: impl Fn(ClassId, ClassId) -> bool,
     deadline: Option<Instant>,
 ) -> Option<usize> {
-    let deadline = Some(budget(deadline));
+    let deadline = share(deadline);
     let mut refuted = 0;
     for &c in internal
         .beside_except
@@ -225,7 +242,7 @@ pub(crate) fn listed_classes_unchanged(
                     within: Some(c),
                     outside: Some(d),
                 };
-                match rules_last(internal, Some(probe), deadline) {
+                match rules_last_until(internal, Some(probe), deadline) {
                     RulesLast::Consistent(m) => Some(m.witness),
                     RulesLast::Inconsistent | RulesLast::Open => None,
                 }
@@ -237,6 +254,140 @@ pub(crate) fn listed_classes_unchanged(
         }
     }
     Some(refuted)
+}
+
+/// Assertions `role(from, to)` between named individuals that the rules may entail.
+pub(crate) struct PossibleEdges {
+    /// Those with a role that some rule head reaches come first.
+    pub(crate) edges: Vec<(IndividualId, RoleId, IndividualId)>,
+    /// Some were not found.
+    pub(crate) cut: bool,
+}
+
+/// Which `role(from, to)` with a role of `roles` is worth a proof. `None` without rules.
+///
+/// An assertion that is entailed holds in every model, so with a model at hand its edges are all
+/// there is to try. Without one: the edges that the rules derive from `known`, each class atom
+/// taken as true, and what the role axioms make of them; that can miss some.
+///
+/// Nothing here is a proof.
+pub(crate) fn possible_edges(
+    internal: &InternalOntology,
+    known: &[(IndividualId, RoleId, IndividualId)],
+    roles: &HashSet<RoleId>,
+) -> Option<PossibleEdges> {
+    let check = internal.rule_check.as_ref()?;
+    let axioms = RoleAxioms::of(&check.ontology, &check.rules, roles);
+    let deadline = share(None);
+    let model = match rules_last_until(internal, None, deadline) {
+        RulesLast::Consistent(m) => Some(m.view),
+        RulesLast::Inconsistent | RulesLast::Open => None,
+    };
+    let steps = || Steps::new(STEPS, share(None));
+    let read = model.and_then(|view| {
+        let pairs = folded_pairs(&axioms, &view, &mut steps())?;
+        Some((view, pairs, false))
+    });
+    let (view, pairs, cut) = if let Some(read) = read {
+        read
+    } else {
+        let individuals = u32::try_from(internal.vocabulary.num_individuals()).ok()?;
+        let view = ModelView {
+            individuals: (0..individuals).collect(),
+            labels: Vec::new(),
+            edges: known
+                .iter()
+                .map(|&(a, r, b)| (r, a.index(), b.index()))
+                .collect(),
+            folded: (0..individuals).collect(),
+        };
+        let (pairs, cut) = derivable(check, &axioms, &view, &mut steps());
+        (view, pairs, cut)
+    };
+    let mut names: HashMap<u32, Vec<IndividualId>> = HashMap::new();
+    for &i in &check.named {
+        if let Some(&n) = view.individuals.get(i.index() as usize) {
+            names.entry(view.folded[n as usize]).or_default().push(i);
+        }
+    }
+    let headed = axioms.reached(check.rules.iter().filter_map(|r| match r.head {
+        CheckHead::Role(role, _, _) => Some(role),
+        _ => None,
+    }));
+    let mut edges = Vec::new();
+    for &(role, x, y) in pairs.all.iter().filter(|(r, _, _)| roles.contains(r)) {
+        let (Some(from), Some(to)) = (names.get(&x), names.get(&y)) else {
+            continue;
+        };
+        for &a in from {
+            edges.extend(to.iter().map(|&b| (a, role, b)));
+        }
+    }
+    edges.sort_unstable_by_key(|&(a, r, b)| (!headed.contains(&r), a, r, b));
+    Some(PossibleEdges { edges, cut })
+}
+
+fn folded_pairs(axioms: &RoleAxioms, view: &ModelView, steps: &mut Steps) -> Option<Pairs> {
+    let fold = |n: u32| view.folded[n as usize];
+    Pairs::new(
+        axioms,
+        view.folded.iter().copied(),
+        view.edges.iter().map(|&(r, x, y)| (r, fold(x), fold(y))),
+        steps,
+    )
+}
+
+/// The edges of `view` with all that the role heads of the rules add, whatever the classes are,
+/// and whether the steps ran out before the end.
+fn derivable(
+    check: &RuleCheck,
+    axioms: &RoleAxioms,
+    view: &ModelView,
+    steps: &mut Steps,
+) -> (Pairs, bool) {
+    let Some(pairs) = folded_pairs(axioms, view, steps) else {
+        return (Pairs::default(), true);
+    };
+    let named: Vec<u32> = check.named.iter().map(|i| i.index()).collect();
+    let mut reading = Reading {
+        view,
+        name: (0..)
+            .zip(&view.individuals)
+            .map(|(i, &n)| (n, IndividualId::new(i)))
+            .collect(),
+        unfold: named.iter().map(|&n| (n, vec![n])).collect(),
+        named,
+        classes: None,
+        // Each node is a name here: what may hold and what does are the same.
+        certain: Pairs::default(),
+        possible: pairs,
+    };
+    loop {
+        let mut heads = Vec::new();
+        let rules = check
+            .rules
+            .iter()
+            .filter(|r| matches!(r.head, CheckHead::Role(..)));
+        let mut done = true;
+        for rule in rules {
+            done &= reading.instances(rule, steps, &mut heads).is_some();
+        }
+        let mut open: Vec<_> = heads
+            .into_iter()
+            .filter_map(|h| match h {
+                CheckHead::Role(r, CheckTerm::Ind(a), CheckTerm::Ind(b)) => {
+                    Some((r, a.index(), b.index()))
+                }
+                _ => None,
+            })
+            .collect();
+        open.retain(|&(r, x, y)| !reading.possible.has(r, x, y));
+        let news = !open.is_empty();
+        done &= reading.possible.add(axioms, open, steps).is_some();
+        if !(done && news) {
+            return (reading.possible, !done);
+        }
+    }
 }
 
 fn applies(internal: &InternalOntology) -> bool {
@@ -293,7 +444,7 @@ fn decide(
     if crate::reflexive_empty_clause_inconsistent(&ontology) {
         return RulesLast::Inconsistent;
     }
-    let roles = RoleAxioms::of(&ontology, &check.rules);
+    let roles = RoleAxioms::of(&ontology, &check.rules, &HashSet::new());
     let mut asserted: HashSet<Axiom> = HashSet::new();
     while *rounds < ROUNDS && Instant::now() < deadline {
         *rounds += 1;
@@ -305,7 +456,8 @@ fn decide(
             (HyperResult::Sat, Some(m)) => m,
             _ => return RulesLast::Open,
         };
-        let Some(missing) = violated(check, &roles, &view, &mut ontology, STEPS) else {
+        let mut steps = Steps::new(STEPS, deadline);
+        let Some(missing) = violated(check, &roles, &view, &mut ontology, &mut steps) else {
             return RulesLast::Open;
         };
         if missing.is_empty() {
@@ -315,7 +467,11 @@ fn decide(
                 types.retain(|c| c.index() < check.classes);
             }
             let gaps = cache.weaker_kb_gaps();
-            return RulesLast::Consistent(Box::new(RulesModel { witness, gaps }));
+            return RulesLast::Consistent(Box::new(RulesModel {
+                witness,
+                gaps,
+                view,
+            }));
         }
         for axiom in missing {
             // Asserted, and still not in the model: the engine does not say why.
@@ -326,6 +482,34 @@ fn decide(
         }
     }
     RulesLast::Open
+}
+
+/// What is left to one check. Run out of either, the check says nothing.
+struct Steps {
+    left: usize,
+    look: usize,
+    deadline: Instant,
+}
+
+impl Steps {
+    fn new(left: usize, deadline: Instant) -> Self {
+        Self {
+            left,
+            look: left,
+            deadline,
+        }
+    }
+
+    fn take(&mut self, n: usize) -> Option<()> {
+        if self.left <= self.look {
+            if Instant::now() >= self.deadline {
+                return None;
+            }
+            self.look = self.left.saturating_sub(TICK);
+        }
+        self.left = self.left.checked_sub(n)?;
+        Some(())
+    }
 }
 
 /// A role, read backwards if the flag is set.
@@ -346,7 +530,8 @@ struct RoleAxioms {
 }
 
 impl RoleAxioms {
-    fn of(ontology: &InternalOntology, rules: &[CheckRule]) -> Self {
+    /// Those of the rules and `also`.
+    fn of(ontology: &InternalOntology, rules: &[CheckRule], also: &HashSet<RoleId>) -> Self {
         let mut all: Vec<(Vec<Letter>, Letter)> = Vec::new();
         let mut reflexive = HashSet::new();
         let flip = |(r, back): Letter| (r, !back);
@@ -378,7 +563,7 @@ impl RoleAxioms {
                 _ => {}
             }
         }
-        let mut used: HashSet<RoleId> = HashSet::new();
+        let mut used: HashSet<RoleId> = also.clone();
         for rule in rules {
             used.extend(rule.roles.iter().map(|(r, _, _)| *r));
             if let CheckHead::Role(r, _, _) = rule.head {
@@ -412,6 +597,24 @@ impl RoleAxioms {
     }
 }
 
+impl RoleAxioms {
+    /// `from` and every role that some axiom makes of them.
+    fn reached(&self, from: impl Iterator<Item = RoleId>) -> HashSet<RoleId> {
+        let mut out: HashSet<RoleId> = from.collect();
+        loop {
+            let before = out.len();
+            for (word, sup) in &self.words {
+                if word.iter().any(|l| out.contains(&l.0)) {
+                    out.insert(sup.0);
+                }
+            }
+            if out.len() == before {
+                return out;
+            }
+        }
+    }
+}
+
 /// Role pairs, closed under [`RoleAxioms`].
 #[derive(Default)]
 struct Pairs {
@@ -425,7 +628,7 @@ impl Pairs {
         axioms: &RoleAxioms,
         nodes: impl Iterator<Item = u32>,
         edges: impl Iterator<Item = (RoleId, u32, u32)>,
-        steps: &mut usize,
+        steps: &mut Steps,
     ) -> Option<Self> {
         let mut out = Self::default();
         let mut open: Vec<_> = edges.filter(|(r, _, _)| axioms.used.contains(r)).collect();
@@ -451,14 +654,14 @@ impl Pairs {
         &self,
         word: impl Iterator<Item = Letter>,
         start: u32,
-        steps: &mut usize,
+        steps: &mut Steps,
     ) -> Option<Vec<u32>> {
         let mut at = vec![start];
         for l in word {
             let mut next: Vec<u32> = Vec::new();
             for &n in &at {
                 let ends = self.from(l, n);
-                *steps = steps.checked_sub(ends.len() + 1)?;
+                steps.take(ends.len() + 1)?;
                 next.extend(ends);
             }
             next.sort_unstable();
@@ -473,10 +676,10 @@ impl Pairs {
         &mut self,
         axioms: &RoleAxioms,
         mut open: Vec<(RoleId, u32, u32)>,
-        steps: &mut usize,
+        steps: &mut Steps,
     ) -> Option<()> {
         while let Some((role, x, y)) = open.pop() {
-            *steps = steps.checked_sub(1)?;
+            steps.take(1)?;
             if !self.all.insert((role, x, y)) {
                 continue;
             }
@@ -488,7 +691,7 @@ impl Pairs {
                 let before = word[..at].iter().rev().map(|&(r, back)| (r, !back));
                 let starts = self.follow(before, first, steps)?;
                 let ends = self.follow(word[at + 1..].iter().copied(), last, steps)?;
-                *steps = steps.checked_sub(starts.len().saturating_mul(ends.len()))?;
+                steps.take(starts.len().saturating_mul(ends.len()))?;
                 for &s in &starts {
                     for &e in &ends {
                         let (s, e) = if sup.1 { (e, s) } else { (s, e) };
@@ -511,7 +714,8 @@ struct Reading<'a> {
     name: HashMap<u32, IndividualId>,
     /// The named nodes behind a folded one.
     unfold: HashMap<u32, Vec<u32>>,
-    classes: HashMap<u32, HashSet<ClassId>>,
+    /// `None`: not known, so that every class atom of a body may hold.
+    classes: Option<HashMap<u32, HashSet<ClassId>>>,
     /// Over folded nodes.
     possible: Pairs,
     /// Over nodes of individuals.
@@ -520,15 +724,14 @@ struct Reading<'a> {
 
 /// The heads that no model of the rules like `view` may lack, as assertions: all it takes
 /// between named individuals, except what only the engine can derive from them. `None` when a
-/// body holds whose head is a contradiction, or the steps run out.
+/// body holds whose head is a contradiction, or the steps or the time run out.
 fn violated(
     check: &RuleCheck,
     axioms: &RoleAxioms,
     view: &ModelView,
     ontology: &mut InternalOntology,
-    mut steps: usize,
+    steps: &mut Steps,
 ) -> Option<Vec<Axiom>> {
-    let steps = &mut steps;
     let node = |i: IndividualId| view.individuals.get(i.index() as usize).copied();
     let mut name: HashMap<u32, IndividualId> = HashMap::new();
     let mut named = Vec::new();
@@ -549,12 +752,7 @@ fn violated(
         unfold.entry(view.folded[n as usize]).or_default().push(n);
     }
     let fold = |n: u32| view.folded[n as usize];
-    let possible = Pairs::new(
-        axioms,
-        view.folded.iter().copied(),
-        view.edges.iter().map(|&(r, x, y)| (r, fold(x), fold(y))),
-        steps,
-    )?;
+    let possible = folded_pairs(axioms, view, steps)?;
     let certain = Pairs::new(
         axioms,
         of_individuals.iter().copied(),
@@ -573,7 +771,7 @@ fn violated(
         named,
         name,
         unfold,
-        classes,
+        classes: Some(classes),
         possible,
         certain,
     };
@@ -598,7 +796,7 @@ fn violated(
                 CheckHead::Class(c, t) => {
                     let individual = id(t);
                     let at = node(individual)?;
-                    if reading.classes.entry(at).or_default().insert(c) {
+                    if reading.add_class(at, c) {
                         let class = ontology.concepts.atomic(c);
                         out.push(Axiom::ClassAssertion { class, individual });
                     }
@@ -635,6 +833,19 @@ fn violated(
 }
 
 impl Reading<'_> {
+    fn has_class(&self, node: u32, class: ClassId) -> bool {
+        let Some(classes) = &self.classes else {
+            return true;
+        };
+        classes.get(&node).is_some_and(|cs| cs.contains(&class))
+    }
+
+    /// Whether that is new.
+    fn add_class(&mut self, node: u32, class: ClassId) -> bool {
+        let classes = self.classes.as_mut();
+        classes.is_some_and(|cs| cs.entry(node).or_default().insert(class))
+    }
+
     fn node(&self, t: CheckTerm, bound: &[Option<u32>]) -> Option<u32> {
         match t {
             CheckTerm::Var(v) => bound[v],
@@ -647,7 +858,7 @@ impl Reading<'_> {
     fn instances(
         &self,
         rule: &CheckRule,
-        steps: &mut usize,
+        steps: &mut Steps,
         out: &mut Vec<CheckHead>,
     ) -> Option<()> {
         self.extend(rule, &mut vec![None; rule.variables], steps, out)
@@ -657,12 +868,13 @@ impl Reading<'_> {
     fn refuted(&self, rule: &CheckRule, bound: &[Option<u32>]) -> bool {
         let node = |t| self.node(t, bound);
         let fold = |n: u32| self.view.folded[n as usize];
-        rule.classes.iter().any(|&(c, t)| {
-            node(t).is_some_and(|n| self.classes.get(&n).is_none_or(|cs| !cs.contains(&c)))
-        }) || rule
-            .differ
+        rule.classes
             .iter()
-            .any(|&(a, b)| node(a).is_some() && node(a) == node(b))
+            .any(|&(c, t)| node(t).is_some_and(|n| !self.has_class(n, c)))
+            || rule
+                .differ
+                .iter()
+                .any(|&(a, b)| node(a).is_some() && node(a) == node(b))
             || rule.roles.iter().any(|&(r, s, o)| {
                 matches!((node(s), node(o)), (Some(s), Some(o))
                     if !self.possible.has(r, fold(s), fold(o)))
@@ -673,10 +885,10 @@ impl Reading<'_> {
         &self,
         rule: &CheckRule,
         bound: &mut Vec<Option<u32>>,
-        steps: &mut usize,
+        steps: &mut Steps,
         out: &mut Vec<CheckHead>,
     ) -> Option<()> {
-        *steps = steps.checked_sub(1 + rule.roles.len() + rule.classes.len())?;
+        steps.take(1 + rule.roles.len() + rule.classes.len())?;
         if self.refuted(rule, bound) {
             return Some(());
         }
@@ -690,7 +902,7 @@ impl Reading<'_> {
         });
         let (v, candidates): (usize, Vec<u32>) = if let Some((v, l, n)) = next {
             let ends = self.possible.from(l, self.view.folded[n as usize]);
-            *steps = steps.checked_sub(ends.len())?;
+            steps.take(ends.len())?;
             let named = ends.iter().filter_map(|e| self.unfold.get(e)).flatten();
             (v, named.copied().collect())
         } else {
@@ -728,7 +940,7 @@ impl Reading<'_> {
             CheckHead::Never => out.push(CheckHead::Never),
             CheckHead::Class(c, t) => {
                 let (n, t) = ground(t)?;
-                if !self.classes[&n].contains(&c) {
+                if !self.has_class(n, c) {
                     out.push(CheckHead::Class(c, t));
                 }
             }
@@ -751,8 +963,11 @@ impl Reading<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::{RulesLast, rules_last, rules_last_query};
+    use super::{RoleAxioms, RulesLast, STEPS, Steps, rules_last, rules_last_query, share};
     use owl_dl_core::InternalOntology;
+    use owl_dl_core::ontology::Axiom;
+    use std::collections::HashSet;
+    use std::time::{Duration, Instant};
 
     fn read(body: &str) -> InternalOntology {
         let mut text = body.to_owned();
@@ -880,5 +1095,132 @@ mod tests {
         assert_eq!(ask("A", "B"), Some(true), "b need not be in B");
         // `A ⊑ C` holds, by the first rule.
         assert_ne!(ask("A", "C"), Some(true));
+    }
+
+    /// Seven unions in an antecedent are more alternatives than the clausifier writes out, so
+    /// the wedge does not see that `a` and `b` are in `B`.
+    #[test]
+    fn a_wedge_that_left_out_an_axiom_answers_no_class_query() {
+        let mut body = String::from(
+            "EquivalentClasses(:A ObjectOneOf(:a :b)) ObjectPropertyAssertion(:r :a :b)
+             ClassAssertion(:C :a) ClassAssertion(ObjectUnionOf(:C :B) :b)
+             DLSafeRule(Body(ObjectPropertyAtom(:r ?x ?y)) Head(ClassAtom(:C ?y)))",
+        );
+        let ask = |body: &str| {
+            let o = read(body);
+            let id = |c: &str| o.vocabulary.class_id(&format!("http://e/{c}"));
+            rules_last_query(&o, id("A"), id("B"), None)
+        };
+        assert_eq!(ask(&body), Some(true), "nothing puts them in B");
+        let mut unions = String::new();
+        for i in 0..7 {
+            use std::fmt::Write as _;
+            let _ = write!(unions, "ObjectUnionOf(:L{i} :R{i}) ");
+            let _ = write!(body, " ClassAssertion(:L{i} :a) ClassAssertion(:L{i} :b)");
+        }
+        let more = format!("{body} SubClassOf(ObjectIntersectionOf({unions}) :B)");
+        assert_eq!(ask(&more), None);
+    }
+
+    #[test]
+    fn an_axiom_added_after_conversion_is_not_overlooked() {
+        let mut o = read(
+            "ClassAssertion(:A :a) ClassAssertion(:B :b)
+             DLSafeRule(Body(ClassAtom(:A ?x)) Head(ClassAtom(:B ?x)))",
+        );
+        assert!(matches!(
+            rules_last(&o, None, None),
+            RulesLast::Consistent(_)
+        ));
+        let id = |c: &str| {
+            o.vocabulary
+                .class_id(&format!("http://e/{c}"))
+                .expect("used")
+        };
+        let (sub, sup) = (id("A"), id("B"));
+        let sup = o.concepts.atomic(sup);
+        let sup = o.concepts.not(sup);
+        let sub = o.concepts.atomic(sub);
+        o.axioms.push(Axiom::SubClassOf { sub, sup });
+        assert!(matches!(rules_last(&o, None, None), RulesLast::Open));
+    }
+
+    /// Their wedge runs in two tiers, and the usual route reports which of them decided.
+    #[test]
+    fn complex_disjointness_is_left_to_the_usual_route() {
+        let rule =
+            "ClassAssertion(:A :a) DLSafeRule(Body(ClassAtom(:A ?x)) Head(ClassAtom(:B ?x)))";
+        assert_eq!(verdict(rule), "consistent");
+        assert_eq!(
+            verdict(&format!(
+                "{rule} DisjointUnion(:C :D ObjectSomeValuesFrom(:r :A))"
+            )),
+            "not checked"
+        );
+    }
+
+    /// Classify and realize take their consistency from this check, and say so.
+    #[test]
+    fn the_pre_check_marks_what_it_trusts() {
+        // `take_…` clears the thread's flag for the next case.
+        let ask = |body: &str, capture: bool| {
+            let o = read(body);
+            let closure = owl_dl_saturation::saturate(&o);
+            let _ = crate::take_consistency_trusted_wedge();
+            let mut model = None;
+            let inconsistent = crate::classify_inconsistency_precheck_capturing(
+                &o,
+                &closure,
+                None,
+                &mut None,
+                capture.then_some(&mut model),
+            );
+            assert_eq!(model.is_some(), capture && !inconsistent);
+            (inconsistent, crate::take_consistency_trusted_wedge())
+        };
+        let rule = "ClassAssertion(:A :a) ClassAssertion(ObjectUnionOf(:B :C) :b)
+            DLSafeRule(Body(ClassAtom(:A ?x)) Head(ClassAtom(:B ?x)))";
+        assert_eq!(verdict(rule), "consistent");
+        for capture in [false, true] {
+            assert_eq!(ask(rule, capture), (false, true));
+        }
+        let clash = format!(
+            "{rule} SubClassOf(:B ObjectComplementOf(:C)) SubClassOf(:C ObjectComplementOf(:C))
+             ClassAssertion(ObjectComplementOf(:B) :b)"
+        );
+        assert_eq!(ask(&clash, false), (true, false));
+    }
+
+    #[test]
+    fn a_check_out_of_time_says_nothing_and_leaves_time_for_the_rest() {
+        let o = read(
+            "ClassAssertion(:A :a) ClassAssertion(:B :a) ObjectPropertyAssertion(:r :a :b)
+             DLSafeRule(Body(ClassAtom(:A ?x)) Head(ClassAtom(:B ?x)))",
+        );
+        let check = o.rule_check.as_ref().expect("a rule");
+        let mut plain = (*check.ontology).clone();
+        let roles = RoleAxioms::of(&plain, &check.rules, &HashSet::new());
+        let now = Instant::now();
+        let hour = now + Duration::from_secs(3600);
+        let mut cache = crate::ConsistencyCache::build(&crate::wedge_input(&plain));
+        let (_, model) = cache.decide_viewing(hour);
+        let view = model.expect("a model").0;
+        let mut ask = |deadline| {
+            let steps = &mut Steps::new(STEPS, deadline);
+            super::violated(check, &roles, &view, &mut plain, steps)
+        };
+        assert_eq!(ask(hour), Some(Vec::new()));
+        assert_eq!(ask(now), None);
+        // And later on, not at the start alone.
+        let mut steps = Steps::new(STEPS, hour);
+        assert_eq!(steps.take(super::TICK), Some(()));
+        steps.deadline = now;
+        assert_eq!(steps.take(1), None);
+
+        let whole = Duration::from_secs(4);
+        let before = Instant::now();
+        let end = share(Some(before + whole));
+        assert!(end <= before + whole / 2 + before.elapsed(), "half of it");
+        assert!(end >= before + whole / 2);
     }
 }

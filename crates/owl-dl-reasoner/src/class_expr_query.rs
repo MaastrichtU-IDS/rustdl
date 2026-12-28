@@ -28,6 +28,7 @@ pub struct CeVerdict {
     incomplete: bool,
     completeness_guaranteed: bool,
     relies_on_trusted_consistency: bool,
+    rules_checked_on_model: bool,
     consistency_undetermined: bool,
     no_verdict: bool,
     dropped: DroppedAxioms,
@@ -89,6 +90,7 @@ impl CeVerdict {
             incomplete: true,
             completeness_guaranteed: false,
             relies_on_trusted_consistency: false,
+            rules_checked_on_model: false,
             consistency_undetermined: false,
             no_verdict: true,
             dropped,
@@ -108,6 +110,7 @@ impl CeVerdict {
             incomplete,
             completeness_guaranteed,
             relies_on_trusted_consistency: stats.relies_on_trusted_consistency,
+            rules_checked_on_model: stats.rules_checked_on_model,
             consistency_undetermined: stats.consistency_undetermined,
             no_verdict: stats.no_verdict,
             dropped,
@@ -150,6 +153,12 @@ impl CeVerdict {
     #[must_use]
     pub fn relies_on_trusted_consistency(&self) -> bool {
         self.relies_on_trusted_consistency
+    }
+
+    /// [`QueryStats::rules_checked_on_model`].
+    #[must_use]
+    pub fn rules_checked_on_model(&self) -> bool {
+        self.rules_checked_on_model
     }
 
     /// #369: the answer was positive ("unsatisfiable" / "subsumed") and the KB's
@@ -528,6 +537,7 @@ fn class_expression_satisfiable_unwrapped<A: ForIRI>(
             incomplete,
             completeness_guaranteed,
             relies_on_trusted_consistency: stats.relies_on_trusted_consistency,
+            rules_checked_on_model: stats.rules_checked_on_model,
             consistency_undetermined: lazy.undetermined,
             // #493: the lazy check's own probe stalled (a likely bug); the answer stands.
             no_verdict: lazy.no_verdict,
@@ -629,6 +639,7 @@ fn class_expression_entailed_subclass_unwrapped<A: ForIRI>(
             incomplete,
             completeness_guaranteed,
             relies_on_trusted_consistency: stats.relies_on_trusted_consistency,
+            rules_checked_on_model: stats.rules_checked_on_model,
             consistency_undetermined: lazy.undetermined,
             // #493: as in `class_expression_satisfiable`.
             no_verdict: lazy.no_verdict,

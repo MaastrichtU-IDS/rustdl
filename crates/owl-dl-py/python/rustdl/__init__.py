@@ -847,7 +847,10 @@ class TrustedConsistencyWarning(UserWarning):
       the ABox, which is exact when the KB is consistent and has no nominals. If
       that consistency were ever wrong the answer could only be a miss
       ("satisfiable" / "not subsumed"), never a false positive.
-      `RUSTDL_QUERY_TBOX_ONLY=0` seeds the ABox instead.
+      `RUSTDL_QUERY_TBOX_ONLY=0` seeds the ABox instead. With SWRL rules that can
+      matter to the query, the answer is a wedge model of the ontology, ABox
+      included, that satisfies the rules; `RUSTDL_RULES_LAST=0` reasons with the
+      rules from the start instead.
     - `classify`, `classify_bytes`, `realize`, `diagnose` and the
       `materialize_*` functions over them (#429): the classification took the
       ontology as consistent on the consistency wedge's model alone. If that model
@@ -869,9 +872,9 @@ class TrustedConsistencyWarning(UserWarning):
 def _warn_if_trusted_consistency(name: str, relies: bool) -> None:
     if relies:
         _warnings.warn(
-            f"{name} was answered without the ABox; that relies on the KB being "
-            "consistent, which the wedge found but did not prove "
-            "(see TrustedConsistencyWarning).",
+            f"{name} was answered without the ABox, or on a model that satisfies the SWRL "
+            "rules; that relies on the KB being consistent, which the wedge found but did "
+            "not prove (see TrustedConsistencyWarning).",
             TrustedConsistencyWarning,
             stacklevel=3,
         )
@@ -1386,7 +1389,7 @@ def materialize_inferred_property_assertions(path):
     inverse / symmetric / role chains / transitivity). Sound under-approximation
     (no anonymous-witness, disjunctive-derived or rule-derived edges). Raises if the
     ontology is inconsistent. Emits `StructuralGapWarning` when SWRL rules were applied,
-    whose edges are not listed, `ConsistencyUndeterminedWarning` when its consistency
+    whose edges are not listed (`object_property_values` looks for them), `ConsistencyUndeterminedWarning` when its consistency
     could not be decided within the budget, and `TrustedConsistencyWarning` when it
     rests on an unproven model (#739)."""
     rows, gaps, undetermined, trusted, str_cut = (
@@ -1494,7 +1497,8 @@ def different_individuals(path):
 
 def object_property_values(path):
     """Inferred object property values `(subject, property, object)` over
-    named individuals. Bounded by a 1s per-pair deadline; emits
+    named individuals, with those that SWRL rules derive (each one proved; at most
+    10,000 are tried, for at most a minute). Bounded by a 1s per-pair deadline; emits
     `IncompleteQueryWarning` when the budget was exhausted, an axiom lies outside
     the edge-complete whitelist, the bounded extension ran, or (#579) conversion
     dropped an axiom (see `IncompleteQueryWarning`), and

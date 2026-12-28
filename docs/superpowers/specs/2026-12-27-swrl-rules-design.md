@@ -159,6 +159,10 @@ takes the classification without the rules, and shows for each listed class, by 
 the rules add no superclass; these pairs count as `trusted_sat_refutations`. If one is left open it
 classifies with the lowered rules.
 
+The check has half of the time its caller would give the wedge, and the evaluation of the rules reads
+the same deadline. The usual route after it has its whole budget: where the wedge finds no model
+without the rules in time, a query costs at most half as much again, not twice as much.
+
 **Rules cut at a grounded variable.** The fold of a body normally goes on from a grounded
 variable to all its neighbours. In a cycle through that variable this needs a second grounded
 variable. The planner also tries the fold that stops there, where each neighbour states its

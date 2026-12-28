@@ -18,7 +18,9 @@ All notable changes to rustdl are documented here. Format is based on
   as `relies_on_trusted_consistency`. `RUSTDL_RULES_LAST=0` turns the check off. On an ontology
   with many individuals or nominals, applying rules can still take much longer than skipping them did.
   A rule that closes a role under itself, such as `r(x,y), r(y,z) → r(x,z)`, is slow on long
-  chains: `consistent` gives no verdict on 300 individuals in a row. `realize --properties` and
+  chains: `consistent` gives no verdict on 300 individuals in a row. `property-values` (Python:
+  `object_property_values`) lists the object property assertions that rules derive; it proves
+  each one and tries at most 10,000, for at most a minute. `realize --properties` and
   Python's `materialize_inferred_property_assertions` and
   `materialize_inferred_data_property_assertions` do not list the assertions that rules derive;
   they say so with a note or a `StructuralGapWarning`.

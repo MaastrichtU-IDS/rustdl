@@ -97,8 +97,8 @@ DLSafeRule(
   Head(ObjectPropertyAtom(:hasUncle Variable(<urn:swrl:var#x>) Variable(<urn:swrl:var#z>))))
 ```
 
-`rustdl realize` reports that Anna is a `HasDoctorUncle`. To ask whether Carl is Anna's uncle,
-and which axioms and rules make it so (with full IRIs):
+`rustdl realize` reports that Anna is a `HasDoctorUncle`, and `rustdl property-values` lists that
+Carl is her uncle. To ask which axioms and rules make it so (with full IRIs):
 
 ```sh
 rustdl justify family.ofn property <Anna> <hasUncle> <Carl>
@@ -126,9 +126,11 @@ parent.
   off. Ontologies with many individuals or nominals can still take much longer than without rules.
 - **Long chains.** A rule that extends its own property, such as `r(x, y), r(y, z) -> r(x, z)`,
   is slow on long chains. With 300 individuals in a row, `consistent` gives no verdict.
-- **Lists of property assertions.** `realize --properties` doesn't list the assertions that rules
-  derive, and `property-values` only lists those between individuals that some other assertion
-  already links. Both say that something may be missing. `justify` answers for a single assertion.
+- **Lists of property assertions.** `property-values` also lists the object property assertions
+  that rules derive. It proves each one, and tries at most 10,000 assertions in at most a minute
+  for the rules, so it says that some may be missing. It doesn't look for data values that rules
+  derive. `realize --properties` lists neither, and says so. `justify` answers for a single
+  assertion.
 
 [The design](docs/superpowers/specs/2026-12-27-swrl-rules-design.md) has the exact semantics and
 the reasons behind them.

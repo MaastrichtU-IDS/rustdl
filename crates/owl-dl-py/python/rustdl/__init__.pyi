@@ -522,7 +522,8 @@ def different_individuals(path: str) -> list[tuple[str, str]]:
 
 def object_property_values(path: str) -> list[tuple[str, str, str]]:
     """Inferred object property values (subject, property, object) over named
-    individuals. Bounded by a 1s per-pair deadline; emits `IncompleteQueryWarning`
+    individuals, with those that SWRL rules derive (each one proved; at most 10,000
+    are tried, for at most a minute). Bounded by a 1s per-pair deadline; emits `IncompleteQueryWarning`
     if the budget was exhausted, an axiom fell outside the edge-complete whitelist,
     the bounded extension ran, or conversion dropped an axiom (#579)."""
     ...

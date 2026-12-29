@@ -534,6 +534,11 @@ pub(crate) struct WedgeBlockValidationJson {
     /// `distrusted`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) repaired: Option<u64>,
+    /// #896, with `RUSTDL_WEDGE_DISTRUST_GAPS`: exits that did not count as `invalid` and
+    /// were dropped all the same, because the graph touches something the wedge's clauses
+    /// leave out. Not in the counts above, but in `distrusted`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) uncovered: Option<u64>,
 }
 
 /// #896: what `classify` did about wedge models that are not models.
@@ -575,6 +580,8 @@ pub(crate) fn wedge_block_validation_json(
                 undecided: s.wedge_invalid_undecided,
             }),
             repaired: distrust.then_some(v.repaired),
+            uncovered: (distrust && owl_dl_reasoner::wedge_distrust_gaps_enabled())
+                .then_some(v.uncovered),
         }
     })
 }

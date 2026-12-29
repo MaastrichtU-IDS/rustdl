@@ -86,6 +86,10 @@ All notable changes to rustdl are documented here. Format is based on
   turns this off). `repaired` in `wedge_block_validation` counts those. The check itself no longer
   matches the domain and range axioms of every property at every node. The text output of
   `classify` now also says how many models the check could not judge.
+- `RUSTDL_WEDGE_DISTRUST_GAPS=1` (off by default, used with `RUSTDL_WEDGE_DISTRUST_INVALID`)
+  also lets the main tableau decide where the hypertableau's model touches something that
+  its clauses leave out: an axiom with too many cases, a data range, a nominal. `uncovered`
+  in `wedge_block_validation` counts those models.
 
 ### Fixed
 - `classify` no longer misses superclasses of a class that needs several values of a data

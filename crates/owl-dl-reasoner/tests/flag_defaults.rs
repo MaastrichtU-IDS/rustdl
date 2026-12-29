@@ -405,6 +405,12 @@ fn expected() -> Vec<FlagRow> {
             owl_dl_tableau::wedge_invalid_repair_enabled,
             true,
         ),
+        // Under it only: also drop a model that touches what the clauses leave out.
+        (
+            "RUSTDL_WEDGE_DISTRUST_GAPS",
+            owl_dl_tableau::wedge_distrust_gaps_enabled,
+            false,
+        ),
         // Its level 2.
         (
             "RUSTDL_WEDGE_DISTRUST_INVALID",

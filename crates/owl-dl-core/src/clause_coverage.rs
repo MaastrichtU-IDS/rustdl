@@ -9,11 +9,12 @@
 //! What conversion already dropped is not listed: no engine sees it, and
 //! [`InternalOntology::dropped`] reports it.
 
-use crate::clause::ClauseStats;
-use crate::ir::{ConceptExpr, ConceptId, Role, RoleId};
+use crate::clause::{ClauseStats, Deferred};
+use crate::ir::{ClassId, ConceptExpr, ConceptId, Role, RoleId};
 use crate::nonsimple::Marker;
 use crate::ontology::{Axiom, InternalOntology, SubRolePath};
-use std::collections::{BTreeSet, HashSet};
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// What [`gaps`] cannot read off the ontology.
 #[allow(clippy::struct_excessive_bools)] // independent facts, each read once
@@ -37,12 +38,17 @@ pub struct Clausified<'a> {
 /// Why a graph satisfying the clauses need not be a model of `o`; empty if it is one.
 #[must_use]
 pub fn gaps(o: &InternalOntology, wedge: &Clausified<'_>) -> BTreeSet<&'static str> {
+    scan(o, wedge).gaps
+}
+
+fn scan<'a>(o: &'a InternalOntology, wedge: &Clausified<'_>) -> Scan<'a> {
     let mut scan = Scan {
         o,
         seen: HashSet::new(),
         ranged: HashSet::new(),
         generated: HashSet::new(),
         gaps: BTreeSet::new(),
+        bare_key: false,
     };
     scan.note(wedge.stats.deferred > 0, "deferred clause");
     scan.note(wedge.stats.refused > 0, "refused clause");
@@ -63,7 +69,199 @@ pub fn gaps(o: &InternalOntology, wedge: &Clausified<'_>) -> BTreeSet<&'static s
     }
     scan.data_values();
     scan.functional(wedge.given, bounds);
-    scan.gaps
+    scan
+}
+
+/// #896: which of the [`gaps`] can matter to one graph the wedge found.
+///
+/// The argument: the graph satisfies the clauses, so its (unravelled) model `M`, where a
+/// class holds at a node exactly if it is a label, satisfies every axiom the clauses state.
+/// A gap is harmless if `M` satisfies the rest too:
+/// - *Deferred axioms* are evaluated on `M` with two one-sided tests, `may` (it might hold)
+///   and `must` (it does hold). Unravelling only repeats the labels of the graph's nodes,
+///   so what is said about all nodes is said about `M`.
+/// - *Data ranges*: with no edge of a property whose values some axiom restricts, no value
+///   exists that the clauses could have judged wrongly. Cardinalities of data values are
+///   not in the clauses at all, so an axiom with one is evaluated like a deferred one.
+/// - *Nominals*: where no node carries one, `M` beside any model of the ontology is again a
+///   model of it, as every axiom but the ones listed in `always` looks at one connected part.
+///
+/// Any other gap always matters, except the universal role: the main tableau does not
+/// know it either, so asking there decides nothing.
+#[derive(Debug, Default)]
+pub struct GapCheck {
+    always: bool,
+    deferred: Deferred,
+    /// The properties whose values some axiom restricts by a data range.
+    ranged: HashSet<RoleId>,
+    /// The label ids of the nominals.
+    nominals: std::ops::Range<u32>,
+    /// The `TBox` or `RBox` has a nominal.
+    nominal_gap: bool,
+    keys: HashSet<ClassId>,
+}
+
+/// The labels of every node of a graph, and the roles on its edges.
+pub struct Graph<'a> {
+    nodes: Vec<&'a [ClassId]>,
+    roles: HashSet<RoleId>,
+    /// Per concept: whether it may hold, or need not hold, at some node.
+    somewhere: RefCell<HashMap<(ConceptId, bool), bool>>,
+}
+
+impl<'a> Graph<'a> {
+    #[must_use]
+    pub fn new(nodes: Vec<&'a [ClassId]>, roles: HashSet<RoleId>) -> Self {
+        Self {
+            nodes,
+            roles,
+            somewhere: RefCell::default(),
+        }
+    }
+}
+
+impl GapCheck {
+    /// `None` if no gap can matter to any graph.
+    #[must_use]
+    pub fn new(
+        o: &InternalOntology,
+        wedge: &Clausified<'_>,
+        deferred: Deferred,
+        any_gap_counts: bool,
+    ) -> Option<Self> {
+        let scan = scan(o, wedge);
+        let mut gaps = scan.gaps;
+        gaps.remove("universal role");
+        if gaps.is_empty() {
+            return None;
+        }
+        // The clausifier numbers the nominals after the classes of what it was given.
+        let start = u32::try_from(wedge.given.vocabulary.num_classes()).unwrap_or(u32::MAX);
+        let count = u32::try_from(wedge.given.vocabulary.num_individuals()).unwrap_or(u32::MAX);
+        let narrow = ["deferred clause", "nominal", "data range"];
+        Some(Self {
+            always: any_gap_counts
+                || deferred.other
+                || scan.bare_key
+                || gaps.iter().any(|g| !narrow.contains(g)),
+            ranged: scan.ranged,
+            nominals: start..start.saturating_add(count),
+            nominal_gap: gaps.contains("nominal"),
+            keys: wedge
+                .given
+                .vocabulary
+                .classes()
+                .filter(|(_, iri)| crate::is_dkey_iri(iri))
+                .map(|(id, _)| id)
+                .collect(),
+            deferred,
+        })
+    }
+
+    /// Whether some gap can keep `graph` from being a model of the ontology.
+    #[must_use]
+    pub fn matters(&self, graph: &Graph<'_>) -> bool {
+        self.always
+            || graph.roles.iter().any(|r| self.ranged.contains(r))
+            || self.nominal_gap && self.names_an_individual(graph)
+            || self.deferred.axioms.iter().any(|ax| !self.holds(ax, graph))
+    }
+
+    fn names_an_individual(&self, g: &Graph<'_>) -> bool {
+        let mut labels = g.nodes.iter().copied().flatten();
+        labels.any(|c| self.nominals.contains(&c.index()))
+    }
+
+    /// Whether `c` is a data range. No node has a value in one: [`Self::matters`] has
+    /// already judged a graph with an edge of a property that is restricted by one.
+    fn is_key(&self, c: ConceptId) -> bool {
+        matches!(self.deferred.pool.get(c), ConceptExpr::Atomic(a) if self.keys.contains(a))
+    }
+
+    /// Whether `ax` is seen to hold in the whole graph.
+    fn holds(&self, ax: &Axiom, g: &Graph<'_>) -> bool {
+        let edges = !g.roles.is_empty();
+        let below = |n: &[ClassId], sub, sup| !self.may(sub, n, g) || self.must(sup, n, g);
+        let disjoint = |n: &[ClassId], cs: &[ConceptId]| {
+            cs.iter().filter(|&&c| self.may(c, n, g)).count() <= 1
+        };
+        g.nodes.iter().all(|n| match ax {
+            Axiom::SubClassOf { sub, sup } => below(n, *sub, *sup),
+            Axiom::EquivalentClasses(cs) => {
+                cs.iter().all(|&c| self.must(c, n, g)) || !cs.iter().any(|&c| self.may(c, n, g))
+            }
+            Axiom::DisjointClasses(cs) => disjoint(n, cs),
+            Axiom::DisjointUnion { class, members } => {
+                let whole = n.contains(class);
+                disjoint(n, members)
+                    && if whole {
+                        members.iter().any(|&m| self.must(m, n, g))
+                    } else {
+                        !members.iter().any(|&m| self.may(m, n, g))
+                    }
+            }
+            Axiom::ObjectPropertyDomain { domain: c, .. }
+            | Axiom::ObjectPropertyRange { range: c, .. } => !edges || self.must(*c, n, g),
+            _ => false,
+        })
+    }
+
+    /// Whether some node may have `c`, or (`lack`) may lack it.
+    fn somewhere(&self, c: ConceptId, lack: bool, g: &Graph<'_>) -> bool {
+        if let Some(&known) = g.somewhere.borrow().get(&(c, lack)) {
+            return known;
+        }
+        let found = g.nodes.iter().any(|n| {
+            if lack {
+                !self.must(c, n, g)
+            } else {
+                self.may(c, n, g)
+            }
+        });
+        g.somewhere.borrow_mut().insert((c, lack), found);
+        found
+    }
+
+    /// Whether `c` might hold at a node with these labels.
+    fn may(&self, c: ConceptId, n: &[ClassId], g: &Graph<'_>) -> bool {
+        crate::nesting::deep(|| match self.deferred.pool.get(c) {
+            ConceptExpr::Top | ConceptExpr::All(..) | ConceptExpr::Max(..) => true,
+            ConceptExpr::Bot => false,
+            ConceptExpr::Atomic(a) => self.keys.contains(a) || n.contains(a),
+            ConceptExpr::Nominal(i) => n.contains(&ClassId::new(self.nominals.start + i.index())),
+            ConceptExpr::Not(d) => !self.must(*d, n, g),
+            ConceptExpr::And(ds) => ds.iter().all(|&d| self.may(d, n, g)),
+            ConceptExpr::Or(ds) => ds.iter().any(|&d| self.may(d, n, g)),
+            ConceptExpr::SelfRestriction(_) => !g.roles.is_empty(),
+            ConceptExpr::Min(0, ..) => true,
+            ConceptExpr::Some(_, d) | ConceptExpr::Min(_, _, d) => {
+                !g.roles.is_empty() && !self.is_key(*d) && self.somewhere(*d, false, g)
+            }
+        })
+    }
+
+    /// Whether `c` certainly holds at a node with these labels.
+    fn must(&self, c: ConceptId, n: &[ClassId], g: &Graph<'_>) -> bool {
+        crate::nesting::deep(|| match self.deferred.pool.get(c) {
+            ConceptExpr::Top | ConceptExpr::Min(0, ..) => true,
+            ConceptExpr::Bot
+            | ConceptExpr::SelfRestriction(_)
+            | ConceptExpr::Some(..)
+            | ConceptExpr::Min(..) => false,
+            ConceptExpr::Atomic(a) => !self.keys.contains(a) && n.contains(a),
+            ConceptExpr::Nominal(i) => n.contains(&ClassId::new(self.nominals.start + i.index())),
+            ConceptExpr::Not(d) => !self.may(*d, n, g),
+            ConceptExpr::And(ds) => ds.iter().all(|&d| self.must(d, n, g)),
+            ConceptExpr::Or(ds) => ds.iter().any(|&d| self.must(d, n, g)),
+            ConceptExpr::All(_, d) | ConceptExpr::Max(_, _, d)
+                if g.roles.is_empty() || self.is_key(*d) =>
+            {
+                true
+            }
+            ConceptExpr::All(_, d) => !self.somewhere(*d, true, g),
+            ConceptExpr::Max(_, _, d) => !self.somewhere(*d, false, g),
+        })
+    }
 }
 
 struct Scan<'a> {
@@ -74,6 +272,8 @@ struct Scan<'a> {
     /// Roles some axiom asks a successor of.
     generated: HashSet<RoleId>,
     gaps: BTreeSet<&'static str>,
+    /// A data range stands outside a restriction, so no property shows where it matters.
+    bare_key: bool,
 }
 
 impl Scan<'_> {
@@ -178,7 +378,11 @@ impl Scan<'_> {
             }
             match o.concepts.get(c) {
                 // Conversion puts a data range only below a restriction.
-                ConceptExpr::Atomic(_) => self.note(self.is_data_key(c), "data range"),
+                ConceptExpr::Atomic(_) => {
+                    let bare = self.is_data_key(c);
+                    self.bare_key |= bare;
+                    self.note(bare, "data range");
+                }
                 ConceptExpr::Top | ConceptExpr::Bot => {}
                 ConceptExpr::Nominal(_) => self.note(true, "nominal"),
                 ConceptExpr::SelfRestriction(r) => self.role(*r),
@@ -514,5 +718,120 @@ mod tests {
             gaps_of("TransitiveObjectProperty(:r) SubClassOf(:A ObjectMaxCardinality(1 :r))"),
             ["counting on a non-simple role"]
         );
+    }
+
+    /// Whether the gaps of `body` matter to a graph with these nodes (each a list of class
+    /// names, `{a}` for a nominal) and edges of these roles.
+    fn matters(body: &str, nodes: &[&[&str]], roles: &[&str]) -> bool {
+        let o = convert(body);
+        let (_, stats, deferred) = crate::clause::clausify_with_deferred(&o);
+        let wedge = Clausified {
+            given: &o,
+            stats: &stats,
+            complex_disjoint: true,
+            chains: Marker::Applied,
+            hierarchy: true,
+            skips_disjunctions: false,
+            individuals: false,
+        };
+        let v = &o.vocabulary;
+        let id = |name: &&str| {
+            if let Some(i) = name.strip_prefix('{') {
+                let i = v
+                    .individual_id(&format!("http://t/{}", i.trim_end_matches('}')))
+                    .unwrap();
+                ClassId::new(u32::try_from(v.num_classes()).unwrap() + i.index())
+            } else {
+                v.class_id(&format!("http://t/{name}")).unwrap()
+            }
+        };
+        let nodes: Vec<Vec<ClassId>> = nodes.iter().map(|n| n.iter().map(id).collect()).collect();
+        let roles = roles
+            .iter()
+            .map(|r| v.role_id(&format!("http://t/{r}")).unwrap())
+            .collect();
+        let graph = Graph::new(nodes.iter().map(Vec::as_slice).collect(), roles);
+        GapCheck::new(&o, &wedge, deferred, false).is_some_and(|gaps| gaps.matters(&graph))
+    }
+
+    const ORS: &str = "ObjectUnionOf(:Aa :Ab :Ac) ObjectUnionOf(:Ba :Bb :Bc)
+        ObjectUnionOf(:Ca :Cb :Cc) ObjectUnionOf(:Da :Db :Dc)";
+
+    #[test]
+    fn a_deferred_axiom_matters_where_it_is_not_seen_to_hold() {
+        let wide = format!(
+            "SubClassOf(ObjectIntersectionOf({ORS}) :D) SubClassOf(:X ObjectSomeValuesFrom(:r :X))"
+        );
+        for (node, expected) in [
+            (&["Aa", "Ba", "Ca"][..], false),
+            (&["Aa", "Ba", "Ca", "Da"], true),
+            (&["Aa", "Ba", "Ca", "Da", "D"], false),
+        ] {
+            assert_eq!(matters(&wide, &[node], &[]), expected, "{node:?}");
+            assert_eq!(matters(&wide, &[&[], node], &["r"]), expected, "{node:?}");
+        }
+    }
+
+    #[test]
+    fn a_deferred_restriction_reads_the_whole_graph() {
+        let full: &[&str] = &["Aa", "Ba", "Ca", "Da"];
+        let sub = |c: &str| format!("SubClassOf(ObjectIntersectionOf({ORS} {c}) :D)");
+        let some = sub("ObjectSomeValuesFrom(:r :E)");
+        assert!(!matters(&some, &[full, &[]], &["r"]), "no E anywhere");
+        assert!(matters(&some, &[full, &["E"]], &["r"]));
+        assert!(!matters(&some, &[full, &["E"]], &[]), "no edge");
+        let all = sub("ObjectAllValuesFrom(:r :E)");
+        assert!(matters(&all, &[full, &[]], &["r"]));
+        let not = sub("ObjectComplementOf(:E)");
+        assert!(matters(&not, &[full], &[]));
+        assert!(!matters(&not, &[&["Aa", "Ba", "Ca", "Da", "E"]], &[]));
+        // What the axiom demands must be certain.
+        let head = |c: &str| format!("SubClassOf(ObjectIntersectionOf({ORS}) {c})");
+        assert!(matters(
+            &head("ObjectSomeValuesFrom(:r :E)"),
+            &[full, &["E"]],
+            &["r"]
+        ));
+        assert!(matters(
+            &head("ObjectAllValuesFrom(:r :E)"),
+            &[full, &["E"]],
+            &["r"]
+        ));
+        assert!(matters(&head("ObjectUnionOf(:D :E)"), &[full], &[]));
+        assert!(!matters(
+            &head("ObjectUnionOf(:D :E)"),
+            &[&["Aa", "Ba", "Ca", "Da", "E"]],
+            &[]
+        ));
+    }
+
+    #[test]
+    fn nominals_and_values_matter_where_the_graph_has_them() {
+        let nominal = "SubClassOf(:A ObjectUnionOf(:B ObjectSomeValuesFrom(:r ObjectOneOf(:a))))";
+        assert!(!matters(nominal, &[&["A", "B"]], &[]));
+        assert!(matters(nominal, &[&["A"], &["{a}"]], &["r"]));
+        let value = format!(
+            "SubClassOf(:A DataSomeValuesFrom(:d {RANGE})) SubClassOf(:B ObjectSomeValuesFrom(:r :B))"
+        );
+        assert!(!matters(&value, &[&["B"]], &["r"]));
+        assert!(matters(&value, &[&["A"]], &["d"]));
+        // The clauses have nothing of a cardinality, so the graph shows no edge for it.
+        let count = format!(
+            "SubClassOf(:A ObjectUnionOf(:B DataMinCardinality(2 :d {RANGE})))
+             SubClassOf(:C DataMaxCardinality(1 :d {RANGE}))"
+        );
+        assert!(matters(&count, &[&["A"]], &[]));
+        assert!(!matters(&count, &[&["A", "B"], &["C"]], &[]));
+    }
+
+    #[test]
+    fn other_gaps_always_matter_but_not_the_universal_role() {
+        assert!(matters(
+            "ReflexiveObjectProperty(:r) SubClassOf(:A :B)",
+            &[&["A"]],
+            &[]
+        ));
+        let top = "SubClassOf(:A ObjectAllValuesFrom(owl:topObjectProperty :B))";
+        assert!(!matters(top, &[&["A"]], &[]));
     }
 }

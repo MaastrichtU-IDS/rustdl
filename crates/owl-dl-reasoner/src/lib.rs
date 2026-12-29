@@ -1070,7 +1070,7 @@ pub use owl_dl_tableau::hyper::{HyperResult, SearchStats};
 pub use owl_dl_tableau::unencoded_chain_block_sats;
 pub use owl_dl_tableau::{
     WedgeBlockValidation, wedge_block_validate_enabled, wedge_block_validation,
-    wedge_distrust_invalid_enabled,
+    wedge_distrust_gaps_enabled, wedge_distrust_invalid_enabled,
 };
 
 /// Per-class concept-satisfiability result from the hypertableau
@@ -6919,6 +6919,9 @@ pub(crate) struct HyperCache {
     /// #896: a graph that satisfies the clauses is a model of the ontology
     /// ([`clauses_cover`]). Read only with `repair_invalid`.
     clauses_cover: bool,
+    /// #896: what the clauses leave out that can matter to a graph, if `RUSTDL_WEDGE_DISTRUST_GAPS`
+    /// is on and there is something.
+    gaps: Option<owl_dl_core::clause_coverage::GapCheck>,
     /// #896: the nodes of the class models the repair found, `None` without it or where
     /// such a graph need not be a model.
     verified_nodes: Option<std::sync::Arc<owl_dl_tableau::hyper::VerifiedNodes>>,
@@ -7238,25 +7241,34 @@ fn clauses_cover(
     hierarchy: bool,
     individuals: bool,
 ) -> bool {
-    let o = enc.ontology();
-    let gaps = owl_dl_core::clause_coverage::gaps(
-        o,
-        &owl_dl_core::clause_coverage::Clausified {
-            given,
-            stats,
-            complex_disjoint: o
-                .complex_disjoint
-                .unwrap_or_else(owl_dl_core::clause::complex_disjoint_clausify_enabled),
-            chains: enc.marker(),
-            hierarchy,
-            skips_disjunctions: tautology_skip_enabled(),
-            individuals,
-        },
-    );
+    let wedge = clausified(enc, given, stats, hierarchy, individuals);
+    let gaps = owl_dl_core::clause_coverage::gaps(enc.ontology(), &wedge);
     if !gaps.is_empty() && std::env::var_os("RUSTDL_TRACE").is_some() {
         eprintln!("wedge: a repaired model is not enough here: {gaps:?}");
     }
     gaps.is_empty()
+}
+
+/// What [`owl_dl_core::clause_coverage`] has to be told about this wedge.
+fn clausified<'a>(
+    enc: &owl_dl_core::nonsimple::Encoded<'_>,
+    given: &'a InternalOntology,
+    stats: &'a owl_dl_core::clause::ClauseStats,
+    hierarchy: bool,
+    individuals: bool,
+) -> owl_dl_core::clause_coverage::Clausified<'a> {
+    owl_dl_core::clause_coverage::Clausified {
+        given,
+        stats,
+        complex_disjoint: enc
+            .ontology()
+            .complex_disjoint
+            .unwrap_or_else(owl_dl_core::clause::complex_disjoint_clausify_enabled),
+        chains: enc.marker(),
+        hierarchy,
+        skips_disjunctions: tautology_skip_enabled(),
+        individuals,
+    }
 }
 
 /// Whether a classify wedge without Layer A misses something of the role hierarchy: it
@@ -7329,9 +7341,20 @@ impl HyperCache {
         engine: &owl_dl_tableau::hyper::HyperEngine<'_>,
         verdict: owl_dl_tableau::hyper::HyperResult,
     ) -> bool {
-        self.distrust_invalid
-            && verdict == owl_dl_tableau::hyper::HyperResult::Sat
-            && engine.last_block_verdict() == Some(owl_dl_tableau::hyper::BlockExitVerdict::Invalid)
+        if !self.distrust_invalid || verdict != owl_dl_tableau::hyper::HyperResult::Sat {
+            return false;
+        }
+        if engine.last_block_verdict() == Some(owl_dl_tableau::hyper::BlockExitVerdict::Invalid) {
+            return true;
+        }
+        let uncovered = self
+            .gaps
+            .as_ref()
+            .is_some_and(|gaps| gaps.matters(&engine.touched()));
+        if uncovered {
+            owl_dl_tableau::note_wedge_model_uncovered();
+        }
+        uncovered
     }
 
     /// #564: wedge fixpoints the merge-churn guard stopped so far.
@@ -7443,7 +7466,7 @@ impl HyperCache {
                 eprintln!("classify wedge: {added} declined inverse-functional bound(s) added");
             }
         }
-        let (base, clause_stats) = owl_dl_core::clause::clausify_with_stats(&internal);
+        let (base, clause_stats, deferred) = owl_dl_core::clause::clausify_with_deferred(&internal);
         // Build the role hierarchy from the clausified ontology so
         // `domain(p⁻, C)` and symmetric-role domain/range fire on generated
         // successors in the classify subsumption oracle. The hierarchy is built
@@ -7457,10 +7480,20 @@ impl HyperCache {
         let deferred_clauses = clause_stats.deferred;
         let repair_invalid =
             wedge_distrust_invalid_enabled() && owl_dl_tableau::wedge_invalid_repair_enabled();
-        let clauses_cover = repair_invalid && {
-            let reads_hierarchy = !blind_to_hierarchy(layer_a, &sub_roles);
-            clauses_cover(enc, &internal, &clause_stats, reads_hierarchy, false)
-        };
+        let reads_hierarchy = !blind_to_hierarchy(layer_a, &sub_roles);
+        let clauses_cover =
+            repair_invalid && clauses_cover(enc, &internal, &clause_stats, reads_hierarchy, false);
+        let gaps = (wedge_distrust_invalid_enabled()
+            && owl_dl_tableau::wedge_distrust_gaps_enabled())
+        .then(|| {
+            owl_dl_core::clause_coverage::GapCheck::new(
+                enc.ontology(),
+                &clausified(enc, &internal, &clause_stats, reads_hierarchy, false),
+                deferred,
+                owl_dl_tableau::wedge_distrust_any_gap(),
+            )
+        })
+        .flatten();
         // #533: a pushed fact the clausifier deferred is not in the wedge either.
         let abox_unfed = abox_unfed || (!abox_fed.is_empty() && clause_stats.deferred > 0);
         internal.axioms.truncate(n_axioms);
@@ -7715,6 +7748,7 @@ impl HyperCache {
             distrust_invalid: wedge_distrust_invalid_enabled(),
             repair_invalid,
             clauses_cover,
+            gaps,
             verified_nodes: clauses_cover
                 .then(|| std::sync::Arc::new(owl_dl_tableau::hyper::VerifiedNodes::new(fresh_q))),
             check_unravelling: owl_dl_tableau::wedge_check_unravelling_enabled()

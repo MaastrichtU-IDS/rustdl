@@ -11547,6 +11547,24 @@ impl<'c> HyperEngine<'c> {
         out
     }
 
+    /// #896: the labels and roles of this graph, to tell which parts of the ontology it
+    /// touches. Pruned nodes are included: that can only make it touch more.
+    #[must_use]
+    pub fn touched(&self) -> owl_dl_core::clause_coverage::Graph<'_> {
+        let live = |&(i, _): &(usize, &HyperNode)| {
+            let n = HNode(u32::try_from(i).unwrap_or(u32::MAX));
+            self.resolve(n) == n
+        };
+        let nodes = || self.nodes.iter().enumerate().filter(live);
+        owl_dl_core::clause_coverage::Graph::new(
+            nodes().map(|(_, n)| n.labels.as_slice()).collect(),
+            nodes()
+                .flat_map(|(_, n)| n.edges.iter().chain(&n.preds))
+                .map(|(r, _)| r.role_id())
+                .collect(),
+        )
+    }
+
     /// The seed (root) node — node `0`, where [`Self::new`] asserts the
     /// probed concept. Callers in other crates cannot name `HNode`
     /// directly, so this hands them the root to pass to

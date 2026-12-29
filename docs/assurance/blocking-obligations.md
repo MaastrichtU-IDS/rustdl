@@ -250,6 +250,29 @@ exits are right. `wedge_block_validation.unvalidatable` counts them and
 `wedge_block_validation.distrusted` says how many classes and pairs were dropped and
 how many of these stayed undecided.
 
+**What the clauses leave out (`RUSTDL_WEDGE_DISTRUST_GAPS=1`, default off).** A graph that
+passes the check, or that the check cannot judge, still says nothing about an axiom that
+is not in the clauses. With this flag beside `RUSTDL_WEDGE_DISTRUST_INVALID`, `classify`
+and the subsumption queries treat a `Sat` whose graph touches one of the gaps listed above
+like an invalid one: the main tableau decides, and a cut is `incomplete`.
+`wedge_block_validation.uncovered` counts these exits. `GapCheck` in the same module says
+which gaps a graph touches. Let $M$ be the graph's unravelling, with a class true at a node
+exactly if it is a label there.
+
+- *Deferred axioms*: evaluated on the labels, with "may hold" and "must hold" kept apart.
+  The gap is harmless if the axiom must hold at every node. Unravelling only repeats the
+  labels of nodes, so it then holds in $M$.
+- *Data ranges*: touched if the graph has an edge of a property that some axiom asks
+  a value of, or if a range is used outside a restriction. The clauses have no
+  cardinality of data values at all, so an axiom with one is evaluated like a deferred one.
+- *Nominals*: touched if a node carries one. Without one, $M$ can be put beside any model
+  of the ontology, since every axiom but those of the next point is about one connected part.
+- *Everything else in the list* is touched by every graph, except the universal role:
+  the main tableau does not know it either, so nothing would be gained by asking it.
+
+`=any` treats every gap as touched. It exists to measure what telling them apart is worth.
+The consistency wedge is not covered; `relies_on_trusted_consistency` reports that one.
+
 **`=2`: the unravelled model too.** #892's two inputs lose an empty class behind an
 unvalidatable exit. With `RUSTDL_WEDGE_DISTRUST_INVALID=2`, where the block check has no
 answer, [`unravel.rs`](../../crates/owl-dl-tableau/src/hyper/unravel.rs) matches every

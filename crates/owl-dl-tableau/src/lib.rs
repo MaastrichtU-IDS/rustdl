@@ -9547,10 +9547,27 @@ pub fn wedge_invalid_repair_enabled() -> bool {
     std::env::var_os("RUSTDL_WEDGE_INVALID_REPAIR").is_none_or(|v| v != "0")
 }
 
+/// #896 `RUSTDL_WEDGE_DISTRUST_GAPS` (default OFF, `=1` or `=any` turns it on). It does
+/// nothing without [`wedge_distrust_invalid_enabled`]. `classify` and the subsumption
+/// queries then also drop a wedge `Sat` where its graph touches something the wedge's
+/// clauses leave out (`owl_dl_core::clause_coverage::GapCheck`), as they drop an invalid
+/// one: the main tableau decides. With `=any` a gap anywhere in the ontology is enough
+/// (to measure what telling them apart is worth).
+#[must_use]
+pub fn wedge_distrust_gaps_enabled() -> bool {
+    std::env::var_os("RUSTDL_WEDGE_DISTRUST_GAPS").is_some_and(|v| v == "1" || v == "any")
+}
+
+/// `RUSTDL_WEDGE_DISTRUST_GAPS=any` ([`wedge_distrust_gaps_enabled`]).
+#[must_use]
+pub fn wedge_distrust_any_gap() -> bool {
+    std::env::var_os("RUSTDL_WEDGE_DISTRUST_GAPS").is_some_and(|v| v == "any")
+}
+
 /// #661: process-wide counts of [`wedge_block_validate_enabled`]'s verdicts. The CLI runs
 /// one command per process and reports them.
-static WEDGE_BLOCK_COUNTS: [std::sync::atomic::AtomicU64; 8] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+static WEDGE_BLOCK_COUNTS: [std::sync::atomic::AtomicU64; 9] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 9];
 
 /// #661: the verdicts of `RUSTDL_WEDGE_BLOCK_VALIDATE` over this process, cumulative.
 /// All zero with the flag off.
@@ -9580,6 +9597,9 @@ pub struct WedgeBlockValidation {
     /// answer that was used ([`wedge_invalid_repair_enabled`]), and those of a class
     /// that a model found that way already has at some node. Counted in `invalid` too.
     pub repaired: u64,
+    /// #896: exits not counted in `invalid` that were dropped because the graph touches
+    /// something the clauses leave out ([`wedge_distrust_gaps_enabled`]).
+    pub uncovered: u64,
 }
 
 /// #661: [`WedgeBlockValidation`] so far.
@@ -9596,11 +9616,17 @@ pub fn wedge_block_validation() -> WedgeBlockValidation {
         not_star_exits: c(5),
         back_readable_exits: c(6),
         repaired: c(7),
+        uncovered: c(8),
     }
 }
 
 pub(crate) fn note_wedge_model_repaired() {
     WEDGE_BLOCK_COUNTS[7].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Count one [`WedgeBlockValidation::uncovered`].
+pub fn note_wedge_model_uncovered() {
+    WEDGE_BLOCK_COUNTS[8].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 pub(crate) fn note_wedge_block_verdict(

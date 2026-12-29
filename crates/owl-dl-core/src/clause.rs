@@ -191,6 +191,8 @@ struct Clausifier {
     /// (refute-only — the wedge can never gain a false clash from a
     /// missing constraint).
     dkey_classes: std::collections::HashSet<ClassId>,
+    /// #896: how many cardinality heads were left out because of [`Self::dkey_classes`].
+    uncounted: usize,
     /// `RUSTDL_CARD_DISJUNCT_ATOMS` (**default ON**, `=0` reverts): emit a
     /// `Min`/`Max` head *disjunct* as a first-class evaluatable
     /// `AtLeast`/`AtMost` atom instead of an opaque structural class `Q`. An
@@ -242,6 +244,7 @@ impl Clausifier {
             deferred_kinds: std::collections::BTreeMap::new(),
             inverse_canon,
             dkey_classes,
+            uncounted: 0,
             card_disjunct_atoms: std::env::var_os("RUSTDL_CARD_DISJUNCT_ATOMS")
                 .is_none_or(|v| v != "0" && !v.is_empty()),
             max_qualifier_cover: max_qualifier_fix_enabled(),
@@ -1010,6 +1013,7 @@ impl Clausifier {
                     // head — the main tableau counts it via `card_sat`. See
                     // `dkey_classes`. Sound (refute-only): drops a constraint.
                     if matches!(qual, Some(c) if self.dkey_classes.contains(&c)) {
+                        self.uncounted += 1;
                         return;
                     }
                     self.clauses.push(DlClause {
@@ -1042,6 +1046,7 @@ impl Clausifier {
                     // DKey class: conversion lowers every data filler to one atomic DKey
                     // class (or `⊤`), never a compound, so a fresh `Q` is never DKey.
                     if matches!(qual, Some(c) if self.dkey_classes.contains(&c)) {
+                        self.uncounted += 1;
                         return;
                     }
                     self.clauses.push(DlClause {
@@ -1680,9 +1685,29 @@ fn add_functional_self_consequences(clausifier: &mut Clausifier, axioms: &[Axiom
     clausifier.clauses.extend(extra);
 }
 
+/// What the clauses leave out (#896): each axiom with a deferred part or a cardinality of
+/// data values, over `pool`.
+#[derive(Debug, Default)]
+pub struct Deferred {
+    pub pool: ConceptPool,
+    pub axioms: Vec<Axiom>,
+    /// Something was deferred that belongs to no single axiom.
+    pub other: bool,
+}
+
 /// Clausify and also return the coverage [`ClauseStats`].
 #[must_use]
 pub fn clausify_with_stats(internal: &InternalOntology) -> (Vec<DlClause>, ClauseStats) {
+    let (clauses, stats, _) = clausify_with_deferred(internal);
+    (clauses, stats)
+}
+
+/// [`clausify_with_stats`] and the axioms behind [`ClauseStats::deferred`], with those that
+/// lose a cardinality of data values, which the statistics do not count.
+#[must_use]
+pub fn clausify_with_deferred(
+    internal: &InternalOntology,
+) -> (Vec<DlClause>, ClauseStats, Deferred) {
     let mut internal = internal.clone();
     let normalized = nnf_axioms(&mut internal);
     let num_classes =
@@ -1713,9 +1738,15 @@ pub fn clausify_with_stats(internal: &InternalOntology) -> (Vec<DlClause>, Claus
         dkey_classes,
         complex_disjoint,
     );
+    let mut left_out = Vec::new();
     for ax in &normalized {
+        let before = c.deferred + c.uncounted;
         c.clausify_axiom(ax);
+        if c.deferred + c.uncounted > before {
+            left_out.push(ax.clone());
+        }
     }
+    let by_axiom = c.deferred;
     add_functional_self_consequences(&mut c, &normalized);
     let reflexive = reflexive_role_ids(&normalized, &c);
     if !reflexive.is_empty() {
@@ -1732,7 +1763,12 @@ pub fn clausify_with_stats(internal: &InternalOntology) -> (Vec<DlClause>, Claus
     let mut stats = ClauseStats::of(&c.clauses, c.deferred);
     stats.decomposed = decomposed;
     stats.complex_disjoint_sites = c.complex_disjoint_sites;
-    (c.clauses, stats)
+    let deferred = Deferred {
+        other: c.deferred > by_axiom,
+        pool: c.pool,
+        axioms: left_out,
+    };
+    (c.clauses, stats, deferred)
 }
 
 /// Split every clause body over [`MAX_BODY_VARS`] into named branches (#353; see

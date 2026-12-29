@@ -644,3 +644,39 @@ fn a_model_that_cannot_be_checked_is_mentioned() {
     assert!(on.contains("the block check could not judge"), "{on}");
     assert!(!off.contains("the block check could not judge"), "{off}");
 }
+
+const GAPS: &[(&str, &str)] = &[
+    ("RUSTDL_WEDGE_DISTRUST_INVALID", "1"),
+    ("RUSTDL_WEDGE_DISTRUST_GAPS", "1"),
+];
+
+/// A model that passes the check is still no model of what the clauses leave out: here a
+/// definition with too many cases (deferred), and two values of a functional data property.
+#[test]
+fn a_model_that_touches_a_gap_is_not_trusted() {
+    let ors = "ObjectUnionOf(:Aa :Ab :Ac) ObjectUnionOf(:Ba :Bb :Bc)
+        ObjectUnionOf(:Ca :Cb :Cc) ObjectUnionOf(:Da :Db :Dc)";
+    let wide = format!(
+        "SubClassOf(:A ObjectIntersectionOf({ors})) SubClassOf(ObjectIntersectionOf({ors}) :D)
+         SubClassOf(:X ObjectUnionOf(:Y :Z))"
+    );
+    let data = "FunctionalDataProperty(:d) SubClassOf(:X ObjectUnionOf(:Y :Z))
+        SubClassOf(:A ObjectSomeValuesFrom(:r :B)) SubClassOf(ObjectSomeValuesFrom(:r :E) :D)
+        SubClassOf(:B ObjectUnionOf(:E DataMinCardinality(2 :d
+            DatatypeRestriction(xsd:integer xsd:minInclusive \"0\"^^xsd:integer))))";
+    let uncovered = |v: &serde_json::Value| v["wedge_block_validation"]["uncovered"].as_u64();
+    for (name, body) in [("gap_wide", wide.as_str()), ("gap_data", data)] {
+        assert!(!has(&classify(name, body, ON), "A", "D"), "{name}");
+        let v = classify(name, body, GAPS);
+        assert!(has(&v, "A", "D"), "{name}: {v}");
+        assert_eq!(v["incomplete"], false, "{name}: {v}");
+        assert!(uncovered(&v) > Some(0), "{name}: {v}");
+        let any = [GAPS[0], ("RUSTDL_WEDGE_DISTRUST_GAPS", "any")];
+        let all = classify(name, body, &any);
+        assert!(has(&all, "A", "D"), "{name}: {all}");
+        assert!(uncovered(&all) > uncovered(&v), "{name}: {all}");
+        // Alone it does nothing.
+        let v = classify(name, body, &GAPS[1..]);
+        assert!(!has(&v, "A", "D"), "{name}: {v}");
+    }
+}

@@ -31,7 +31,7 @@ conjunctions of classes, and the rule with inverses is
 ## Rules, compiled once (`inverse.rs`, `compile`)
 
 First `rewrite` adds what the lowering has no rule for in a form it has: an axiom with an anonymous
-inverse also with a (declared or new) name for it, `C ⊑ ∀R.D` with a complex `D` also into `∃R⁻.C ⊑ D`, and
+inverse also with a (declared or new) name for it, `C ⊑ ∀R.D` with a complex `C` or `D` also into `∃R⁻.C ⊑ D`, and
 `DisjointClasses` of expressions into `Cᵢ ⊓ Cⱼ ⊑ ⊥`. The original axioms stay, so the flag never loses an answer.
 
 Everything is a **signed trigger** `∃σ.G ⊑ H`, `σ` a role or an inverse, `G` a class or ⊤:

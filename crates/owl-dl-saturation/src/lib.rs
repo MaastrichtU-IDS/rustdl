@@ -1163,10 +1163,10 @@ struct WorklistEngine {
     existential_triggers_by_body: Vec<Vec<usize>>,
     /// Dense per-class list of classes disjoint from each class.
     disjoints_by_class: Vec<Vec<ClassId>>,
-    /// The classes disjoint from a disjunct of an atomic disjunction.
-    excludes_disjunct: FixedBitSet,
-    /// Disjuncts looked at and exclusions marked by [`Self::forced_disjuncts`] so far.
-    /// Diagnostic only.
+    /// The atomic disjunctions, indexed for [`Self::forced_disjuncts`].
+    disjunctions: DisjunctionIndex,
+    /// Steps of [`Self::forced_disjuncts`] so far: disjunctions, disjuncts and disjoint
+    /// classes looked at. Diagnostic only.
     union_work: u64,
     /// #297: class ↦ classes known distinct from it (disjoint classes and
     /// `DifferentIndividuals` nominals). Built only when some `MinKey` exists.
@@ -1262,7 +1262,10 @@ struct WorklistEngine {
 ///   both the disjointness form and the `Sᵢ` form, together with `forall_keys_by_filler`).
 ///   The other rules conclude about `C` itself, or about a class below `C` or with a
 ///   successor in `C`, which is then empty too; what a nominal passes on is the exception,
-///   but an empty nominal makes the ontology inconsistent.
+///   but an empty nominal makes the ontology inconsistent.  Outside the engine, a reader of
+///   the closure must not use what is recorded above an empty class either: the sweep for
+///   `C ≡ D₁ ⊔ … ⊔ Dₙ` in `classify` intersects the subsumers of the `Dᵢ`, and leaves the
+///   empty ones out.
 ///
 /// The list is complete for `process_subsumer`, `process_fact`, `process_unsat` and what
 /// they call: the other rules (transitivity, conjunctions, disjointness, unsatisfiability,
@@ -1275,6 +1278,107 @@ fn order_is_free(rules: &ElRules) -> bool {
         && rules.min_keys_by_role.is_empty()
         && rules.poisoned_roles.is_empty()
         && (rules.disjunctions_by_class.is_empty() || rules.forall_keys_by_filler.is_empty())
+}
+
+/// `class ⊑ D₁ ⊔ … ⊔ Dₙ`, all atomic.
+#[derive(Clone)]
+struct Disjunction {
+    class: ClassId,
+    disjuncts: Box<[ClassId]>,
+    /// The number of classes disjoint from a disjunct, summed over the disjuncts.
+    scan_steps: usize,
+}
+
+/// The disjunctions with a disjunct that a class is disjoint from, ascending.
+#[derive(Clone)]
+enum ExcludedFrom {
+    Few(Box<[usize]>),
+    /// More than [`DisjunctionIndex::FEW_MAX`]: not listed, to bound the memory.
+    Many,
+}
+
+/// The atomic disjunctions, in the order of their classes, and which of them the
+/// disjointness of a class bears on.
+#[derive(Clone)]
+struct DisjunctionIndex {
+    all: Vec<Disjunction>,
+    by_class: HashMap<ClassId, std::ops::Range<usize>>,
+    /// Per class; empty if there are no disjunctions.
+    excluded_by: Vec<Option<ExcludedFrom>>,
+}
+
+/// What the subsumers of a class exclude from the affected disjunctions, marked at the
+/// first use.
+struct MarkedExclusions {
+    by: Vec<ClassId>,
+    steps: usize,
+    excluded: Option<hashbrown::HashSet<ClassId>>,
+}
+
+impl DisjunctionIndex {
+    /// Up to so many steps, look for the disjoint classes without asking if marking is less.
+    const SCAN_MAX: usize = 256;
+    const FEW_MAX: usize = 256;
+
+    fn new(
+        by_class: &HashMap<ClassId, Vec<Box<[ClassId]>>>,
+        disjoints_by_class: &[Vec<ClassId>],
+    ) -> Self {
+        let mut classes: Vec<ClassId> = by_class.keys().copied().collect();
+        classes.sort_unstable_by_key(|c| c.index());
+        let mut index = Self {
+            all: Vec::new(),
+            by_class: HashMap::new(),
+            excluded_by: Vec::new(),
+        };
+        if classes.is_empty() {
+            return index;
+        }
+        let mut excluding: Vec<Vec<usize>> = vec![Vec::new(); disjoints_by_class.len()];
+        for class in classes {
+            let start = index.all.len();
+            for disjuncts in &by_class[&class] {
+                let u = index.all.len();
+                let mut scan_steps = 0;
+                for di in disjuncts {
+                    let others = &disjoints_by_class[di.index() as usize];
+                    scan_steps += others.len();
+                    for &g in others {
+                        let list = &mut excluding[g.index() as usize];
+                        if list.last() != Some(&u) && list.len() <= Self::FEW_MAX {
+                            list.push(u);
+                        }
+                    }
+                }
+                index.all.push(Disjunction {
+                    class,
+                    disjuncts: disjuncts.clone(),
+                    scan_steps,
+                });
+            }
+            index.by_class.insert(class, start..index.all.len());
+        }
+        index.excluded_by = excluding
+            .into_iter()
+            .map(|list| match list.len() {
+                0 => None,
+                1..=Self::FEW_MAX => Some(ExcludedFrom::Few(list.into_boxed_slice())),
+                _ => Some(ExcludedFrom::Many),
+            })
+            .collect();
+        index
+    }
+
+    /// The disjunctions with a disjunct that `class` is disjoint from.
+    fn excluded_by(&self, class: ClassId) -> Option<&ExcludedFrom> {
+        // Classes made at run time have no disjoint classes and no entry.
+        self.excluded_by.get(class.index() as usize)?.as_ref()
+    }
+
+    /// The disjunctions declared on `class`.
+    fn of_class(&self, class: ClassId) -> std::ops::Range<usize> {
+        self.by_class.get(&class).cloned().unwrap_or_default()
+    }
 }
 
 /// Conjunctions by body class: `(b₁ ⊓ … ⊓ bₙ)` number `i` is listed under each `bₖ`.
@@ -1440,15 +1544,7 @@ impl WorklistEngine {
             disjoints_by_class[a.index() as usize].push(b);
             disjoints_by_class[b.index() as usize].push(a);
         }
-        let mut excludes_disjunct = FixedBitSet::with_capacity(num_total_classes);
-        let mut seen_disjuncts = FixedBitSet::with_capacity(num_total_classes);
-        for disjunct in rules.disjunctions_by_class.values().flatten().flatten() {
-            if !seen_disjuncts.put(disjunct.index() as usize) {
-                for other in &disjoints_by_class[disjunct.index() as usize] {
-                    excludes_disjunct.insert(other.index() as usize);
-                }
-            }
-        }
+        let disjunctions = DisjunctionIndex::new(&rules.disjunctions_by_class, &disjoints_by_class);
         let mut distinct_of: HashMap<ClassId, Vec<ClassId>> = HashMap::new();
         if !rules.min_keys_by_role.is_empty() {
             // `A ⊓ B ⊑ ⊥` is disjointness too; `RUSTDL_NEG_TO_BOT_GCI` writes `A ⊑ ¬B` that way.
@@ -1538,7 +1634,7 @@ impl WorklistEngine {
             conjunctive_unsat_by_body,
             existential_triggers_by_body,
             disjoints_by_class,
-            excludes_disjunct,
+            disjunctions,
             union_work: 0,
             distinct_of,
             num_user_classes,
@@ -2230,32 +2326,86 @@ impl WorklistEngine {
         }
     }
 
-    /// SP-B1: whether a disjunction of `c` has no disjunct left, and the disjuncts that are
-    /// the only one left of theirs.
+    /// SP-B1, for the new subsumer `d` of `c`: whether a disjunction of `c` has no disjunct
+    /// left, and the disjuncts that are the only one left of theirs.
     ///
-    /// Marks what the subsumers of `c` exclude once, for all disjunctions: asking for each
-    /// disjunct whether one of its disjoint classes subsumes `c` takes `n²` steps for one
-    /// `DisjointUnion` of `n` classes, for each of its `n` classes.
-    fn forced_disjuncts(&mut self, c: ClassId) -> (bool, Vec<ClassId>) {
+    /// Looks only at the disjunctions of `d` and at those with a disjunct that `d` excludes;
+    /// `d` changes no other. A deep hierarchy of unions has many others.
+    fn forced_disjuncts(&mut self, c: ClassId, d: ClassId) -> (bool, Vec<ClassId>) {
+        let index = &self.disjunctions;
+        let excluded = index.excluded_by(d);
+        let own = index.of_class(d);
+        if own.is_empty() && excluded.is_none() {
+            return (false, Vec::new());
+        }
+        let mut work = 0;
+        let mut affected: Vec<usize> = own.collect();
+        match excluded {
+            Some(ExcludedFrom::Few(few)) => {
+                work += few.len() as u64;
+                affected.extend(few.iter().copied().filter(|&u| {
+                    let class = index.all[u].class;
+                    class != d && self.subsumers.contains(c, class)
+                }));
+            }
+            Some(ExcludedFrom::Many) => {
+                let supers = self.supers_of_class(c);
+                affected = supers.iter().flat_map(|&g| index.of_class(g)).collect();
+            }
+            None => {}
+        }
+        // The order of the declaring classes, as if all disjunctions of `c` were looked at.
+        affected.sort_unstable();
         let mut force_unsat = false;
         let mut force_subs: Vec<ClassId> = Vec::new();
-        let supers = self.supers_of_class(c);
-        let disjunctions = &self.rules.disjunctions_by_class;
-        if !supers.iter().any(|g| disjunctions.contains_key(g)) {
-            return (force_unsat, force_subs);
-        }
-        let mut excluded: HashSet<ClassId> = HashSet::new();
-        for g in &supers {
-            if self.excludes_disjunct.contains(g.index() as usize) {
-                let others = &self.disjoints_by_class[g.index() as usize];
-                self.union_work += others.len() as u64;
-                excluded.extend(others);
-            }
-        }
-        for disj in supers.iter().filter_map(|g| disjunctions.get(g)).flatten() {
-            let mut left = disj.iter().filter(|di| {
-                self.union_work += 1;
-                !excluded.contains(di)
+        let mut marked: Option<MarkedExclusions> = None;
+        for &u in &affected {
+            let Disjunction {
+                disjuncts,
+                scan_steps,
+                ..
+            } = &index.all[u];
+            // Two ways to ask whether a subsumer of `c` excludes a disjunct: look for the
+            // classes disjoint from it among the subsumers, or mark all that the subsumers
+            // exclude. For a union of `n` disjoint classes the first takes `n²` steps, below
+            // `n` unions the second does.
+            let mark = *scan_steps > DisjunctionIndex::SCAN_MAX && {
+                let marked = marked.get_or_insert_with(|| {
+                    let mut by = self.supers_of_class(c);
+                    by.retain(|&g| match index.excluded_by(g) {
+                        Some(ExcludedFrom::Few(few)) => {
+                            few.iter().any(|u| affected.binary_search(u).is_ok())
+                        }
+                        Some(ExcludedFrom::Many) => true,
+                        None => false,
+                    });
+                    let others = |g: &ClassId| self.disjoints_by_class[g.index() as usize].len();
+                    MarkedExclusions {
+                        steps: by.iter().map(others).sum(),
+                        by,
+                        excluded: None,
+                    }
+                });
+                marked.steps < *scan_steps
+            };
+            let excluded = marked.as_mut().filter(|_| mark).map(|m| {
+                &*m.excluded.get_or_insert_with(|| {
+                    work += m.steps as u64;
+                    let others = |g: &ClassId| &self.disjoints_by_class[g.index() as usize];
+                    m.by.iter().flat_map(others).copied().collect()
+                })
+            });
+            let mut left = disjuncts.iter().filter(|&di| {
+                work += 1;
+                match excluded {
+                    Some(excluded) => !excluded.contains(di),
+                    None => !self.disjoints_by_class[di.index() as usize]
+                        .iter()
+                        .any(|&g| {
+                            work += 1;
+                            self.subsumers.contains(c, g)
+                        }),
+                }
             });
             match (left.next(), left.next()) {
                 (None, _) => force_unsat = true,
@@ -2263,6 +2413,7 @@ impl WorklistEngine {
                 _ => {}
             }
         }
+        self.union_work += work;
         (force_unsat, force_subs)
     }
 
@@ -2668,12 +2819,10 @@ impl WorklistEngine {
         // on `c` or on any subsumer of `c`) is excluded iff some subsumer of `c` is disjoint
         // from it; one survivor ⟹ force it, none ⟹ `c` unsat. Uses the DERIVED subsumer
         // closure (vs SP-A's told-only) and fires inside the fixpoint, so forcing one disjunct
-        // can force the next. Only a `d` with a disjunction, or one that excludes a disjunct,
-        // can change the outcome: every subsumer comes by here once, the reflexive one too.
-        if self.rules.disjunctions_by_class.contains_key(&d)
-            || self.excludes_disjunct.contains(d.index() as usize)
-        {
-            let (force_unsat, force_subs) = self.forced_disjuncts(c);
+        // can force the next. Every subsumer comes by here once, the reflexive one too, so it
+        // is enough to look at the disjunctions that `d` brings or changes.
+        if !self.disjunctions.all.is_empty() {
+            let (force_unsat, force_subs) = self.forced_disjuncts(c, d);
             if force_unsat {
                 self.beyond_contexts |=
                     !self.contexts_have_unions && !self.subsumers.is_unsatisfiable(c);
@@ -9453,6 +9602,34 @@ mod tests {
             assert!(steps > 0);
             assert!(steps <= 8 * u64::from(n * n), "{steps}");
         }
+    }
+
+    /// Unions in unions: `Nₖ` is split into `Nₖ₊₁` and `width - 1` others. A class at the bottom
+    /// has a union and an exclusion on each level, and each is looked at for itself, so the
+    /// steps grow with the pairs of a class and a level above it: twice the depth, four times.
+    /// Sabotage: looking at all disjunctions of the class for each subsumer (`Many`) fails.
+    #[test]
+    fn nested_unions_look_only_at_what_a_subsumer_changes() {
+        use std::fmt::Write as _;
+        let (depth, width) = (40, 6);
+        let mut src = format!("{HEADER}Ontology(\n");
+        for k in 0..depth {
+            let others: Vec<String> = (1..width).map(|i| format!(":S{k}_{i}")).collect();
+            let others = others.join(" ");
+            let _ = writeln!(src, "DisjointUnion(:N{k} :N{} {others})", k + 1);
+        }
+        src.push(')');
+        let internal = parse_internal(&src);
+        let mut engine = prepared_engine(&internal);
+        engine.seed(&internal);
+        engine.run();
+        let bottom = class(&internal, &format!("N{depth}"));
+        assert!(engine.subsumers.contains(bottom, class(&internal, "N0")));
+        assert!(!engine.subsumers.is_unsatisfiable(bottom));
+        let pairs = depth * depth * width;
+        let steps = engine.union_work;
+        assert!(steps > 0);
+        assert!(steps <= 60 * pairs, "{steps} for {pairs}");
     }
 
     /// Every pair id belongs to a fact.  Tails of a chain without a head used to get one per

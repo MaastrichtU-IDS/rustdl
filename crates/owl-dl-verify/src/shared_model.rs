@@ -18,6 +18,12 @@
 //! either order, choices revised after clashes), each checked by itself. A class certified by
 //! one of them is certified; a possible superclass remains only if no candidate refutes it.
 //!
+//! *Alternatives* that are classes. The two orders begin with the first and the last. If all
+//! classes are built for together and at most 1,000 stay undecided, up to four passes begin with
+//! the second to the fifth, whatever the passes before them brought. The others are taken only
+//! where those before them clash. In batches there are no such passes. Successors are shared
+//! under an at-most bound up to a size only.
+//!
 //! *Batches.* If all classes together are too many, the construction starts from some of them
 //! at a time. Each batch gives interpretations that are checked against all axioms by
 //! themselves, so their certificates are united like those of several candidates.
@@ -45,7 +51,7 @@ use owl_dl_core::ontology::InternalOntology;
 use owl_dl_saturation::{Subsumers, saturate};
 
 use checker::{Certificate, CheckFailure, Checker, Refusal};
-use construct::Constructor;
+use construct::{Constructor, Way};
 use rules::Rules;
 
 /// How the reasons start under which conversion records a rule that it does not apply.
@@ -262,6 +268,33 @@ const SMALL_BATCH: usize = 10;
 /// Stop after this many of those in a row that are still too large.
 const MAX_HOPELESS: usize = 3;
 
+/// At most this many passes that begin with an alternative between the first and the last.
+const MAX_SHIFTS: usize = 4;
+/// These passes are for at most this many classes that are not decided yet.
+const MAX_LEFT: usize = 1000;
+
+const FORWARD: Way = Way {
+    reverse: false,
+    shift: 0,
+    bounds: true,
+};
+const REVERSED: Way = Way {
+    reverse: true,
+    ..FORWARD
+};
+/// The two orders without a look at at-most bounds. What looks better at one element can be
+/// worse for another, so classes that are left get these as well.
+const UNBOUNDED: [Way; 2] = [
+    Way {
+        bounds: false,
+        ..REVERSED
+    },
+    Way {
+        bounds: false,
+        ..FORWARD
+    },
+];
+
 /// What the batches of a run share.
 struct Run<'a> {
     checker: &'a Checker,
@@ -287,10 +320,10 @@ impl Run<'_> {
         supers.is_some_and(|s| s.len() == self.rules.rows[id as usize].len())
     }
 
-    /// Build and check models with an element for each of `roots`, with the alternatives taken
-    /// in each of these orders (`true`: reversed). An error: no candidate was
+    /// Build and check models with an element for each of `roots`, with the choices made in
+    /// each of these ways. An error: no candidate was
     /// checked, for this reason.
-    fn batch(&mut self, roots: &[(u32, u32)], orders: &[bool]) -> Result<(), GaveUp> {
+    fn batch(&mut self, roots: &[(u32, u32)], ways: &[Way]) -> Result<(), GaveUp> {
         let limits = self.limits;
         let classes: Vec<u32> = roots.iter().map(|r| r.1).collect();
         let names = self.checker.individuals();
@@ -309,13 +342,13 @@ impl Run<'_> {
         }
         let mut cost = self.cost;
         let mut tried = false;
-        for &reverse in orders {
+        for &way in ways {
             let done = !roots.is_empty() && roots.iter().all(|&root| self.decided(root));
             if self.over || done {
                 break;
             }
             let mut first = true;
-            let built = constructor.build(reverse, orders.len() > 1, &mut cost, |candidate| {
+            let built = constructor.build(way, ways.len() > 1, &mut cost, |candidate| {
                 tried = true;
                 self.check(&candidate, roots, std::mem::take(&mut first))
             });
@@ -329,12 +362,38 @@ impl Run<'_> {
         Ok(())
     }
 
+    /// Further passes for the `roots` that both orders leave undecided. Their number is fixed.
+    /// One that certifies nothing new does not end them: the next begins with another
+    /// alternative.
+    fn further(&mut self, roots: &[(u32, u32)]) {
+        // The first and the last alternative had their turn.
+        let between = self.rules.widest.saturating_sub(2).min(MAX_SHIFTS);
+        for shift in 1..=between {
+            self.pass(roots, &[Way { shift, ..FORWARD }], MAX_LEFT);
+        }
+        if !self.rules.bounds.is_empty() {
+            self.pass(roots, &UNBOUNDED, usize::MAX);
+        }
+    }
+
+    /// Try these ways for the undecided ones of `roots`, unless there are more than `most`.
+    fn pass(&mut self, roots: &[(u32, u32)], ways: &[Way], most: usize) {
+        let left = |r: &(u32, u32)| !self.clashing.contains_key(&r.1) && !self.decided(*r);
+        let left: Vec<(u32, u32)> = roots.iter().copied().filter(left).collect();
+        if self.over || left.is_empty() || left.len() > most {
+            return;
+        }
+        if let Err(reason) = self.batch(&left, ways) {
+            self.attempts.push(Attempt::GaveUp(reason));
+        }
+    }
+
     /// Whether a structure for the individuals alone stays within the bounds.
     fn individuals_fit(&mut self) -> bool {
         if self.rules.individuals.is_empty() {
             return true;
         }
-        let made = self.batch(&[], &[true]);
+        let made = self.batch(&[], &[REVERSED]);
         if let Err(reason) = made {
             self.attempts.push(Attempt::GaveUp(reason));
         }
@@ -386,10 +445,21 @@ impl Run<'_> {
 ///
 /// When nothing is certified, and why.
 pub fn run_on(
+    checker: Checker,
+    internal: &InternalOntology,
+    closure: &Subsumers,
+    limits: &Limits,
+) -> Result<Report, Nothing> {
+    run_with(checker, internal, closure, limits, |_| {})
+}
+
+/// `change` is for tests: what a run is without some of what the rules know.
+fn run_with(
     mut checker: Checker,
     internal: &InternalOntology,
     closure: &Subsumers,
     limits: &Limits,
+    change: impl Fn(&mut Rules),
 ) -> Result<Report, Nothing> {
     checker.set_deadline(limits.deadline);
     let left = unaccounted(&checker, internal);
@@ -402,7 +472,9 @@ pub fn run_on(
     let gave_up = |reason| Nothing::NoModel(vec![Attempt::GaveUp(reason)]);
     let roles = internal.vocabulary.roles().map(|(_, iri)| iri);
     let automata = checker.automata(roles);
-    let rules = Rules::new(internal, closure, automata, checker.rules() > 0).map_err(gave_up)?;
+    let mut rules =
+        Rules::new(internal, closure, automata, checker.rules() > 0).map_err(gave_up)?;
+    change(&mut rules);
     // The classes to build for, with their positions: those of the source that the closure
     // leaves satisfiable.
     let mut ids: Vec<Option<ClassId>> = Vec::new();
@@ -431,8 +503,11 @@ pub fn run_on(
     };
     // Every batch gives models of the whole ontology, so what they certify can be united.
     if limits.batch == 0 {
-        match run.batch(&roots, &[false, true]) {
-            Ok(()) => roots.clear(),
+        match run.batch(&roots, &[FORWARD, REVERSED]) {
+            Ok(()) => {
+                run.further(&roots);
+                roots.clear();
+            }
             Err(reason) => {
                 run.attempts.push(Attempt::GaveUp(reason));
                 // Every batch has all individuals. If these are too many, no batch is small
@@ -451,7 +526,8 @@ pub fn run_on(
     } else {
         limits.batch
     };
-    for reverse in [true, false] {
+    let unbounded = UNBOUNDED.iter().filter(|_| !rules.bounds.is_empty());
+    for way in [REVERSED, FORWARD].iter().chain(unbounded) {
         let mut batches: Vec<Vec<(u32, u32)>> =
             roots.chunks(size).rev().map(<[_]>::to_vec).collect();
         while let Some(mut batch) = batches.pop() {
@@ -459,7 +535,7 @@ pub fn run_on(
             if batch.is_empty() || run.over {
                 continue;
             }
-            if let Err(reason) = run.batch(&batch, &[reverse]) {
+            if let Err(reason) = run.batch(&batch, std::slice::from_ref(way)) {
                 run.attempts.push(Attempt::GaveUp(reason));
                 if !reason.by_size() {
                     run.over = true;

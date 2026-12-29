@@ -104,7 +104,17 @@ seconds on a busy machine; rustdl's come from other runs, so read them as rough.
 | wine | 653 | 1.0 | 2.2 | 2.1 |
 | `ore_ont_16444` | 1,189,232 | 11 | 529, `incomplete` | 24 |
 | `ore_ont_4208` | 372,314 | 23 | 401, `incomplete` | 188 |
-| `ore_ont_1066` | 141,380 | 120 | not done | not done in 97 s |
+| `ore_ont_1066` | 141,380 | 120 | not done | 55 with `RUSTDL_SAT_INVERSE=1` as well |
+
+`ore_ont_1066` (measured on 2026-12-29) has definitions by exact cardinalities. The shared model
+now decides them, and with inverse roles in saturation the answer is KM's pair by pair, with nothing
+cut. Without the inverse roles it takes 51 CPU seconds and misses 66 pairs, with `incomplete` set.
+The two flags work well together, but neither turns the other on. Of a union, the model tries the
+first and the last member and up to four between them, not every member of a longer one.
+
+On full Uberon without its three `ObjectOneOf` axioms, the `shared-model` command now takes 6,535 CPU
+seconds instead of 7,356 (one run each) and certifies 25,975 of 26,739 classes instead of 25,916. It
+proves the same 352 empty classes.
 
 Neither KM version finished the Uberon human view, `ore_ont_11553`, `11196` or `15695` in 900 s.
 rustdl classifies the human view with the shared model in 226 CPU seconds, with 99 pairs left open.

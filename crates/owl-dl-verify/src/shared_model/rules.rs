@@ -133,6 +133,11 @@ pub(super) struct Rules {
     pub(super) individuals: BTreeMap<u32, u32>,
     /// `(subject, role, object, axiom)`.
     pub(super) assertions: Vec<(u32, Signed, u32, u32)>,
+    /// By prop: the at-most bounds `(n, letter, filler)` that hold where it does. They derive
+    /// nothing; choices look at them.
+    pub(super) bounds: HashMap<u32, Vec<(u32, u32, u32)>>,
+    /// The most alternatives of one choice that are classes.
+    pub(super) widest: usize,
     /// The axioms behind the automata and `functional`.
     pub(super) role_axioms: Vec<u32>,
     /// The axiom being read, or `NONE` while a prop is defined.
@@ -560,9 +565,17 @@ impl Rules {
                 self.imply(vec![there], x);
             }
             Nnf::Max(n, r, x) => {
-                // Only functionality steers the construction; other bounds are for the checker.
+                // Only functionality derives something. Other bounds steer choices, and the
+                // checker tests them.
                 if *n == 1 && **x == Nnf::Top && body == [self.top] {
                     self.functional.push(self.automata.of(*r));
+                } else if x.readable() {
+                    let (letter, filler) = (self.automata.of(*r), self.known(x));
+                    let here = self.join(body);
+                    self.bounds
+                        .entry(here)
+                        .or_default()
+                        .push((*n, letter, filler));
                 }
             }
             Nnf::Or(v) => {
@@ -671,6 +684,10 @@ impl Rules {
             for &p in &rule.body {
                 self.with_body[p as usize].push(i);
             }
+            if let Head::Choice(options) = &rule.head {
+                let classes = options.iter().filter(|o| o.1 < self.top).count();
+                self.widest = self.widest.max(classes);
+            }
         }
         self.known = HashMap::new();
         self.wanted = HashMap::new();
@@ -681,7 +698,9 @@ impl Rules {
     /// `(q, ⊤)` holds at every element if `q` accepts: leave it out of the labels. What it
     /// would send over an edge goes to `implied`.
     fn everywhere(&mut self) {
-        let everywhere = std::mem::take(&mut self.starts[self.top as usize]);
+        let mut everywhere = std::mem::take(&mut self.starts[self.top as usize]);
+        // They come from a hash map.
+        everywhere.sort_unstable();
         self.implied = vec![Vec::new(); self.automata.letters()];
         for &m in &everywhere {
             for (letter, to) in std::mem::take(&mut self.back[m as usize]) {

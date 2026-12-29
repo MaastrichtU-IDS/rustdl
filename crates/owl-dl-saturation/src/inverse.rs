@@ -11,6 +11,7 @@
 //! [`compile`] turns role axioms into signed triggers before the saturation, [`round`] builds
 //! the contexts over a finished one.
 
+pub(crate) mod unions;
 mod wanted;
 
 use std::cell::Cell;
@@ -25,6 +26,7 @@ use owl_dl_core::ir::{ConceptExpr, ConceptId, ConceptPool, Role};
 use owl_dl_core::ontology::{Axiom, InternalOntology, SubRolePath};
 use owl_dl_core::{ClassId, RoleId};
 
+use unions::{Cases, Union, Unions};
 use wanted::Wanted;
 
 use crate::{
@@ -309,9 +311,19 @@ pub(crate) struct Inverse {
     internal: Range<u32>,
     /// The classes that the lowering made up.
     auxiliary: Range<usize>,
+    /// For `RUSTDL_SAT_UNION`.
+    unions: Vec<Union>,
+    /// The ontology has unions, whether or not `unions` got them.
+    pub(crate) for_unions: bool,
     /// A bound cut the compilation short, or the deadline.
     cut: bool,
     late: bool,
+}
+
+impl Inverse {
+    pub(crate) fn has_unions(&self) -> bool {
+        !self.unions.is_empty()
+    }
 }
 
 /// Classes the compilation may add. Full Uberon needs 141,440.
@@ -592,11 +604,24 @@ impl Compiler<'_> {
 }
 
 /// The signed triggers of the ontology, with chains, transitivity and reflexivity compiled into
-/// them. New classes and triggers are added to `rules` too. `None` when nothing can be pushed.
+/// them. New classes and triggers are added to `rules` too. `None` when nothing can be pushed
+/// and there are no `unions`.
 pub(crate) fn compile(
     internal: &InternalOntology,
     rules: &mut ElRules,
     tseitin: &mut TseitinAllocator,
+    unions: &Unions,
+) -> Option<Inverse> {
+    let mut out = compile_rules(internal, rules, tseitin, unions)?;
+    out.for_unions = !unions.list.is_empty() || unions.cut;
+    Some(out)
+}
+
+fn compile_rules(
+    internal: &InternalOntology,
+    rules: &mut ElRules,
+    tseitin: &mut TseitinAllocator,
+    unions: &Unions,
 ) -> Option<Inverse> {
     let through_chain = internal.axioms.iter().any(|ax| match ax {
         Axiom::SubObjectPropertyOf {
@@ -608,6 +633,8 @@ pub(crate) fn compile(
     if !has_polarity_axioms(internal)
         && !through_chain
         && tseitin.forall_atomic_key_by_role.is_empty()
+        && unions.list.is_empty()
+        && !unions.cut
     {
         return None;
     }
@@ -843,8 +870,12 @@ pub(crate) fn compile(
         marker_of,
         added: compiler.added,
         internal: first..made,
-        auxiliary: internal.vocabulary.num_classes()..made as usize,
-        cut: compiler.cut,
+        auxiliary: unions
+            .names_from
+            .unwrap_or_else(|| internal.vocabulary.num_classes())..made as usize,
+        unions: unions.list.clone(),
+        for_unions: false,
+        cut: compiler.cut || unions.cut,
         late: compiler.clock.late.get(),
     })
 }
@@ -1062,9 +1093,12 @@ struct Context {
     linked: bool,
     /// The edges have to be looked at (again).
     expand: bool,
+    /// The unions have to.
+    recheck: bool,
 }
 
 /// What a round found: `(X, H)` for `X ⊑ H`, and the empty classes.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Default)]
 pub(crate) struct Found {
     pub(crate) subsumers: Vec<(u32, u32)>,
@@ -1076,6 +1110,13 @@ pub(crate) struct Found {
     pub(crate) cut: bool,
     /// The deadline passed.
     pub(crate) late: bool,
+    /// All that follows without splitting a union is there.
+    pub(crate) base_done: bool,
+    /// A union was left open that would have been split in a smaller input.
+    pub(crate) unsplit: bool,
+    /// Unions that a case decided, and how many cases there were.
+    pub(crate) decided: usize,
+    pub(crate) cases: usize,
 }
 
 /// How much memory the contexts of a round may take for each one allowed, by the estimate in
@@ -1151,6 +1192,7 @@ struct Round<'a> {
     lists: Lists,
     /// By base and one of `lists`.
     by_key: HashMap<(u32, u32), u32>,
+    cases: Cases,
     todo: Vec<u32>,
     /// Whether contexts push. Before, the classes get what the added triggers say of them.
     pushing: bool,
@@ -1234,6 +1276,7 @@ impl<'a> Round<'a> {
             class_of: vec![None; n],
             lists: Lists::new(),
             by_key: HashMap::new(),
+            cases: Cases::default(),
             todo: Vec::new(),
             pushing: false,
             reported: HashSet::new(),
@@ -1265,7 +1308,8 @@ impl<'a> Round<'a> {
     fn read(&self, g: u32) -> bool {
         let i = g as usize;
         let e = self.engine;
-        !self.by_guard[i].is_empty()
+        self.cases.relevant.contains(i)
+            || !self.by_guard[i].is_empty()
             || !e.disjoints_by_class[i].is_empty()
             || !e.conjunctive_by_body.by_body[i].is_empty()
             || !e.conjunctive_unsat_by_body.by_body[i].is_empty()
@@ -1576,22 +1620,31 @@ impl<'a> Round<'a> {
         Some(id)
     }
 
-    /// The context `(base, pushed)`, or `None` at the bound.
-    fn context(&mut self, base: u32, pushed: &[u32]) -> Option<u32> {
+    /// The context `(base, pushed)`, or `None` at the bound. `inner`: see [`Cases::inner`].
+    fn context(&mut self, base: u32, pushed: &[u32], inner: bool) -> Option<u32> {
         let raw = (base, self.lists.id(pushed));
-        if let Some(&c) = self.by_key.get(&raw) {
+        if let Some(&c) = self.keys(inner).get(&raw) {
             return Some(c);
         }
         let pushed = self.reduced(pushed);
         let key = (base, self.lists.id(&pushed));
-        if let Some(&c) = self.by_key.get(&key) {
-            self.by_key.insert(raw, c);
+        if let Some(&c) = self.keys(inner).get(&key) {
+            self.keys(inner).insert(raw, c);
             return Some(c);
         }
         let c = self.new_context(base, false)?;
         self.found.bytes += 64;
-        self.by_key.insert(raw, c);
-        self.by_key.insert(key, c);
+        self.keys(inner).insert(raw, c);
+        self.keys(inner).insert(key, c);
+        if self.cases.on() {
+            self.cases.keys.resize(c as usize + 1, EMPTY);
+            self.cases.keys[c as usize] = key.1;
+            if inner {
+                self.cases.inner.grow_and_insert(c as usize);
+            }
+            self.contexts[c as usize].recheck = true;
+            self.queue(c);
+        }
         if let Some(class) = self.class_of[base as usize] {
             self.contexts[class as usize].heirs.push(c);
             if self.contexts[class as usize].empty {
@@ -1602,6 +1655,14 @@ impl<'a> Round<'a> {
             self.add(c, h, true);
         }
         Some(c)
+    }
+
+    fn keys(&mut self, inner: bool) -> &mut HashMap<(u32, u32), u32> {
+        if inner {
+            &mut self.cases.by_key
+        } else {
+            &mut self.by_key
+        }
     }
 
     /// `c ⊑ h`. `by_edge`: some edge of `c`, or of its parent, is the reason.
@@ -1723,6 +1784,9 @@ impl<'a> Round<'a> {
             if ctx.class {
                 self.found.empty.push(ctx.base);
             }
+            if let Some(waiters) = self.cases.waiters.remove(&c) {
+                self.cases.woken.extend(waiters);
+            }
         }
     }
 
@@ -1785,6 +1849,9 @@ impl<'a> Round<'a> {
                     self.add(c, t.head.index(), false);
                 }
             }
+            if self.cases.relevant.contains(gi) {
+                self.contexts[c as usize].recheck = true;
+            }
             let (mut up, mut down) = (false, false);
             for &(s, _) in &self.by_guard[gi] {
                 up |= self.returns.contains(s as usize);
@@ -1814,6 +1881,9 @@ impl<'a> Round<'a> {
                 self.queue(heir);
             }
             self.expand(c);
+        }
+        if std::mem::take(&mut self.contexts[c as usize].recheck) {
+            self.check_unions(c);
         }
         self.settle(c);
     }
@@ -1903,7 +1973,8 @@ impl<'a> Round<'a> {
                 if pushed.is_empty() {
                     continue;
                 }
-                if let Some(child) = self.context(e.target, &pushed) {
+                let inner = self.cases.is_inner(c);
+                if let Some(child) = self.context(e.target, &pushed, inner) {
                     self.link(c, role, child);
                 }
                 if self.contexts[c as usize].empty {
@@ -2009,7 +2080,9 @@ impl<'a> Round<'a> {
 
     /// Work off the queue. False if a limit was reached.
     fn drain(&mut self) -> bool {
-        while let Some(c) = self.todo.pop() {
+        loop {
+            self.wake();
+            let Some(c) = self.todo.pop() else { break };
             self.step(c);
             if self.clock.tick() {
                 return false;
@@ -2028,11 +2101,12 @@ impl<'a> Round<'a> {
                 return false;
             }
             if !self.is_empty(x)
-                && !self.edges(x).is_empty()
+                && (!self.edges(x).is_empty() || !self.unions_of(x).is_empty())
                 && let Some(c) = self.new_context(x, true)
             {
                 self.class_of[x as usize] = Some(c);
                 self.contexts[c as usize].expand = true;
+                self.contexts[c as usize].recheck = self.cases.on();
                 self.queue(c);
             }
         }
@@ -2049,7 +2123,8 @@ impl<'a> Round<'a> {
                 }
             }
         }
-        true
+        self.found.base_done = !self.found.cut;
+        self.split()
     }
 }
 
@@ -2061,7 +2136,8 @@ pub(crate) fn round(
     deadline: Option<Instant>,
 ) -> Found {
     let clock = Clock::until(deadline);
-    if clock.late() || inverse.late || inverse.supers.is_empty() {
+    let nothing = inverse.supers.is_empty() && inverse.unions.is_empty();
+    if clock.late() || inverse.late || nothing {
         return Found {
             late: clock.late() || inverse.late,
             cut: inverse.cut,
@@ -2069,17 +2145,21 @@ pub(crate) fn round(
         };
     }
     let mut r = Round::new(engine, inverse, max_contexts, clock);
+    r.unions(&inverse.unions);
     let _ = r.find_wanted().is_some() && r.run();
     r.found.late = r.clock.late.get();
     r.found.contexts = r.contexts.len();
     r.found.bytes += r.lists.bytes;
     r.found.cut |= inverse.cut;
+    r.found.base_done &= !inverse.cut;
+    r.found.decided = r.cases.decided;
+    r.found.cases = r.cases.opened;
     r.found.subsumers.sort_unstable();
     r.found
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::fmt::Write as _;
 
     use super::*;
@@ -2090,7 +2170,7 @@ mod tests {
     use owl_dl_core::vocab::Vocabulary;
 
     /// Classes `A B C D E F K T U V`, roles `r s q t u`.
-    fn ontology(body: &str) -> InternalOntology {
+    pub(crate) fn ontology(body: &str) -> InternalOntology {
         let mut src = String::from("Prefix(:=<http://rustdl.test/>)\n");
         src.push_str("Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n");
         src.push_str("Ontology(<http://rustdl.test/inverse>\n");
@@ -2104,9 +2184,13 @@ mod tests {
     }
 
     fn engine(input: &InternalOntology) -> WorklistEngine {
+        engine_with(input, &Unions::default())
+    }
+
+    pub(crate) fn engine_with(input: &InternalOntology, unions: &Unions) -> WorklistEngine {
         let n = input.vocabulary.num_classes();
         let role_super_map = build_role_super(input);
-        let (rules, tseitin, total) = collect_el_rules_with(input, &role_super_map, true);
+        let (rules, tseitin, total) = collect_el_rules_with(input, &role_super_map, Some(unions));
         let role_super = freeze_role_super(&role_super_map);
         let mut e = WorklistEngine::new(n, total, rules, tseitin, role_super, false, None);
         e.seed(input);
@@ -2141,7 +2225,7 @@ mod tests {
         }
     }
 
-    const INV: &str = "InverseObjectProperties(:r :s)\n";
+    pub(crate) const INV: &str = "InverseObjectProperties(:r :s)\n";
 
     /// `A` tells its `r`-successor `D`, which makes it `E`, which tells `A` `F`.
     const ROUND_TRIP: &str = "SubClassOf(:A ObjectSomeValuesFrom(:r :T))\n\

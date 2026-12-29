@@ -675,6 +675,13 @@ def saturation_inverse_cuts() -> tuple[int, int]:
     and `(0, 0)` without the flag."""
     ...
 
+def saturation_union_cuts() -> tuple[int, int, int]:
+    """How often `RUSTDL_SAT_UNION=1` did less than it can in this process: stopped at a bound,
+    at a deadline, or split unions for the classes only, not for their successors, because the
+    ontology is too large (see `saturation_union_cuts` in `rustdl classify --json`). What it
+    derived is entailed. Cumulative over the process, and `(0, 0, 0)` without the flag."""
+    ...
+
 def dropped_axioms(path: str) -> dict[str, int]:
     """Kinds and counts of axioms conversion could not represent (a sound
     under-approximation)."""

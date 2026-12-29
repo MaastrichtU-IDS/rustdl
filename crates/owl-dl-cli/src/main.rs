@@ -1289,7 +1289,12 @@ fn warn_classify_incomplete(
         eprintln!("INCOMPLETE: a wedge probe returned Sat after a parent check or replay was cut.");
     }
     if stats.saturation_inverse_late {
-        eprintln!("INCOMPLETE: RUSTDL_SAT_INVERSE was cut by the time limit.");
+        let flag = if owl_dl_reasoner::sat_union_enabled() {
+            "RUSTDL_SAT_UNION"
+        } else {
+            "RUSTDL_SAT_INVERSE"
+        };
+        eprintln!("INCOMPLETE: {flag} was cut by the time limit.");
     }
     let prep_cut = usize::from(stats.prep_timed_out);
     if stats.conversion_timed_out {
@@ -2532,7 +2537,7 @@ fn exit_undecided() -> ! {
     std::process::exit(3)
 }
 
-/// `RUSTDL_SAT_INVERSE` stopped early, in any saturation of this run. Printed as the note below,
+/// `RUSTDL_SAT_INVERSE` or `RUSTDL_SAT_UNION` stopped early, in any saturation of this run. Printed as the note below,
 /// once.
 fn note_inverse_cuts() {
     static DONE: std::sync::Once = std::sync::Once::new();
@@ -2552,6 +2557,26 @@ fn print_inverse_cuts() {
         eprintln!(
             "note: RUSTDL_SAT_INVERSE ran out of time: what it found is entailed, but it may \
              have missed some. A larger time limit gives it more."
+        );
+    }
+    let unions = owl_dl_reasoner::saturation_union_cuts();
+    if unions.bound > 0 {
+        eprintln!(
+            "note: RUSTDL_SAT_UNION stopped at a bound (RUSTDL_SAT_INVERSE_MAX contexts, what \
+             they store, or the size of what it writes for unions): what it found is entailed, \
+             but it may have missed some."
+        );
+    }
+    if unions.deadline > 0 {
+        eprintln!(
+            "note: RUSTDL_SAT_UNION ran out of time: what it found is entailed, but it may have \
+             missed some. A larger time limit gives it more."
+        );
+    }
+    if unions.classes_only > 0 {
+        eprintln!(
+            "note: RUSTDL_SAT_UNION split unions only for the classes themselves, not for their \
+             successors: the ontology is too large for that. It may have missed some."
         );
     }
 }

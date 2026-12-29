@@ -171,97 +171,94 @@ Not covered: functional and `≤n` merging in contexts, nominals in contexts bey
 role disjointness, a trigger with guard ⊤ on a reflexive role (⊤ ⊑ H), and `∃R.F` with `F` a
 negation or a nested universal.
 
-## Step 2
+## Step 2: unions (`RUSTDL_SAT_UNION`)
 
-Not started. Of the 121 subsumptions that full Uberon still misses, 117 are below
-`UBERON_0010000` (multicellular anatomical structure). The only unions with that
-class are the domain and the range of `RO_0002207` (directly develops from), both
-`CL_0000000 ⊔ UBERON_0010000`: a class with such an edge is one of the two, and what the edge or a neighbour says rules out the cell.
+Off by default (`inverse/unions.rs`). It needs the contexts, so `RUSTDL_SAT_UNION=1` turns on all of the above
+as well, whether or not `RUSTDL_SAT_INVERSE` is set; both flags together are the same as this one alone. It
+also works for an ontology without inverse roles, or without any role.
 
-*Rule.* A union `c ⊑ D₁ ⊔ … ⊔ Dₙ` belongs to a context like any other fact, from a subsumer, a
-domain, or a push over an edge (a range). `Dᵢ` is out if
+Most of the 121 subsumptions that full Uberon still misses after step 1 are below `UBERON_0010000`
+(multicellular anatomical structure), whose only unions are the domain and the range of `RO_0002207`
+(directly develops from), `CL_0000000 ⊔ UBERON_0010000`: a class with such an edge is one of the two, and
+what the edge or a neighbour says rules out the cell.
 
-1. `Dᵢ` clashes with a member of the context: the engine's forced disjunct (`process_subsumer`),
-   which the contexts do not have yet; or
-2. the context `(B, P ∪ {Dᵢ})` is empty. This is an ordinary context here, with the edges, pushes
-   and returns of any other, so it needs no new kind of object: `B ⊓ ⨅P ⊓ Dᵢ` is what it stands for.
+*Rule.* A union `S ⊑ D₁ ⊔ … ⊔ Dₙ` holds in a context that has `S`. `Dᵢ` is out if
 
-The last one left goes into `Δ`; none left empties the context. Without a single one left, what all
-`(B, P ∪ {Dᵢ})` still open have in common is entailed too (the consequence form, `⨅` of the
-cases), which Uberon probably does not need. Both are sound by the argument above, as a case
-context is a context: `x ∈ c` is in one of the `Dᵢ`, and not in one whose context is empty.
+1. `Dᵢ` is empty, or clashes with members of the context (disjoint classes, or a conjunction ⊑ ⊥); or
+2. the case, the context `(B, P ∪ {Dᵢ})`, is empty. It is a context like any other, with edges, pushes and
+   returns, and stands for `B ⊓ ⨅P ⊓ Dᵢ`. What it derives stays in it.
 
-*What must change.*
+The last member left goes into `Δ`; none left empties the context.
 
-- The rules must take unions: from the domain, the range and the right side, with named or
-  auxiliary members. Those with a trigger as guard become pushes with a union as their head.
-- `find_wanted` must go through a union: each `Dᵢ` is wanted where one of the others is, or a clash.
-  This is what keeps the case contexts few, and the part most likely to go wrong. Too little is an
-  incompleteness, never a wrong answer.
-- A case context that gets empty must wake the contexts that wait for it, as `parents` do now.
-- A case that depends on its own context (`c` waits for `(B, P ∪ {Dᵢ})`, whose child pushes back)
-  needs no care: emptiness is only ever concluded from finished derivations.
-- The one-round argument must be made again. `L` stays monotone, but the engine's own unions
-  (`beyond_contexts` today) could then be dropped from the list.
+*Naming* (`name`, before the lowering). Rules and contexts know only classes. So the unions of right sides
+are collected from the axioms, also below `⊓`, `∃`, `≥` and `∀`, from domains, ranges, equivalences and
+`DisjointUnion`, after negation normal form (`¬(X ⊓ Y)` is a union), and `C ⊓ ¬X ⊑ D` is read as
+`C ⊑ D ⊔ X`, since the conversion writes covering axioms this way. A member that is not a class gets a name `N ≡ D`,
+a complex left side one with `C ⊑ S`, and a filler, domain or range with a union in it one with
+`N ⊑ D`. The names are classes `urn:rustdl:union …` of the rewritten copy only, numbered after those of the
+input, so no caller sees them. The union is kept as a list beside the ontology, not read back from the
+lowered rules, which leave out what they cannot express. The engine's own rules for unions do not take the ones that
+only the names made atomic: it did without them before, and with them its run on the human view of
+Uberon takes twice as long.
 
-*Out by what it tells the parent.* `A ⊑ ∃r.B`, `B ⊑ D₁ ⊔ D₂`, `∃r.D₁ ⊑ E`, `Disjoint(A E)`,
-`∃r.D₂ ⊑ F` entails `A ⊑ F`: `(B, {D₁})` is not empty, but no `A` can have it as successor. Neither
-1 nor 2 sees this, and `(B, ∅)` is shared with parents for which `D₁` is possible. So it is a fact
-about the edge, and the parent has to push it:
+*Order of work.* First everything is derived that needs no case, with rule 1. Then, for each context with an
+open union, one case at a time is opened and worked off, until the union is decided or two of its
+cases are known not to be empty. A union is not looked at if more than one of its members can never be ruled out
+(`decidable`, part of `find_wanted`: no class above it can clash with anything a context can have). When a case
+gets empty, its context, and the heirs of that context if it is a class, look at their unions again (`waiters`).
 
-3. Let `x` be a context with an `r`-edge to `d = (B, P)`, and `Dᵢ` a member of an open union of `d`.
-   If `x` together with all that the case `(B, P ∪ {Dᵢ})` gives back over `r` is empty, `x` pushes
-   `Nᵢ` onto that edge, a new class with `Nᵢ ⊓ Dᵢ ⊑ ⊥`. The edge then leads to `(B, P ∪ {Nᵢ})`, where
-   rule 1 excludes `Dᵢ`, `D₂` is left, and `F` comes back.
+*Where.* The contexts of classes are always split. Those of successors are too if there are
+at most 100,000 contexts before the first case (`RUSTDL_SAT_UNION_EVERYWHERE`); this is a count, so the
+result is the same every time. Of 139 ORE files the largest has 53,490 contexts in the end, and
+splitting everywhere costs nothing that can be measured there. On full Uberon (730,703 before the first
+case) it runs into the memory bound at 1,440,395 contexts, after 738 CPU-s instead of 443, without having found more. If a union is left open for this reason, it is told (`classes_only`).
 
-It is sound: an `r`-successor in `Dᵢ` would put `x` into an empty class, so the successors
-of `x` that the edge stands for are not in `Dᵢ`, which is what `Nᵢ` says. `Nᵢ` belongs to `Dᵢ`, not to
-`B`, so that parents share these contexts as well. "Empty" is first tested by the
-clashes of what comes back with the members of `x`, without a context for it; the full test is
-the case `x ∪ {what comes back}`. `find_wanted` must know that a head is wanted at a base
-if it clashes there with something, for the sake of an open union of a child. This shape needs no
-inverse role at all, so the module must also run for ontologies that have unions and no inverse role.
+*Depth.* A case, and what is reached from it, is not split again. So `(B, P)` as a case and `(B, P)` as what a parent
+pushes are not the same: the second is split. They are kept apart by a mark in the key (`inner`), so that
+what a context derives depends on its key alone, not on which came first. With classes only, no context
+of a successor is split, the two would be the same, and they are shared. The engine has cases of its
+own for a union of classes right above a named class, which can add a level there.
 
-*How contexts multiply.* A context with one open union of `n` members gets up to `n` cases. A case
-has more than its context, so it pushes more, and its successors are new contexts too, with successors
-and open unions of their own. So there is no bound like `1 + Σ nᵢ` for each context, not even
-without cases inside cases: one case can lead to a copy of all that is reachable from it. The
-only true bound is the one on all contexts of a round. To keep the numbers low: only wanted
-unions, rule 1 before 3 before 2, no cases for a union with a member that the context has, and
-a limit on the depth of cases, at first 1.
+*Soundness.* The names are interpreted as what they stand for: every model of the input is one of the copy.
+In the induction of "Soundness" above, `x ∈ c` has `S`, so it is in some `Dᵢ`. If `Dᵢ` clashes, or if
+`(B, P ∪ {Dᵢ})` is empty, `x` is not in that one. So it is in one of the others. This needs three things, and
+each has a test that fails without it:
 
-*A case that is an ordinary context as well.* `(B, P ∪ {Dᵢ})` can also be what some parent pushes. Both
-stand for the same class, but the limit on the depth does not treat them alike, and whichever
-came first would decide. So the depth is part of the key, `(B, P, k)`: classes have `k = 0`, a successor
-has the `k` of its parent, a case that of its context plus 1, and with `k` at the limit no
-union is split. Neither wins; they are two contexts, and what each derives depends on its key alone,
-not on the order. A context at the limit must not take over what its twin with a smaller `k` has
-found, since that would bring the order back. The price is that such twins are worked out twice,
-and the experiment should count them. (After a cut by a bound or the time, what is found does depend
-on the order, as it does today.)
+- all members are there. A union is listed only as a whole: a member that the engine cannot express gets a name of
+  which it knows little, so it stays in. (The conversion drops an axiom with a part that it
+  cannot convert as a whole, too.)
+- only derived emptiness counts. A case that was not finished, or not made because of a bound, is not empty.
+- a case counts for its own context, and one of a class also for the contexts of this class, which are
+  subsets of it; never the other way round.
 
-*Bound and signal.* All contexts of any `k` count for `RUSTDL_SAT_INVERSE_MAX`, the memory
-estimate and the deadline, with the same signals. A union that the limit on the depth leaves unsplit
-loses something in the same way, so it must count as `bound` too, or have its own count. After a cut,
-a case that is not finished is taken as not empty, so its member stays open.
+A case that depends on its own context needs no care, since emptiness is only concluded from finished
+derivations, and all of them are monotone.
 
-*Expected cost on Uberon.* Not measured. 118 lines of the file have a union, and 89 axioms an `∃`
-over `RO_0002207`, its sub-role `RO_0002495` or its inverse; their subclasses inherit it. Per case context the cost is known: step 1 needs about 0.4 ms and 3 kB for each of its
-730,434 contexts. If a tenth of them had one open, wanted union of two members, that is 146,000 more
-contexts, a fifth more time and memory for the round. If `find_wanted` lets most unions through, it
-is a multiple and the bound cuts it. This also leaves out the successors of the cases.
+*One round.* The rows and edges that a case has of other classes are those from before the round. What a
+round adds to them could rule out more in a further one, which is not tried, except where step 1 does so.
 
-*The experiment.* The first step only counts, before any rule is written, on full Uberon:
+*Bounds.* Cases count for `RUSTDL_SAT_INVERSE_MAX`, the memory estimate and the deadline. After a
+cut, what is derived stays. At a bound, the closure has at least what step 1 alone gives at the same bound: if the cut came
+before the first case, where the names may be what was too much, the saturation is run again without them.
+Naming itself stops after writing 1,000,000 members and axioms, which also counts as a cut. At a deadline there is no
+time for a second run. If it comes before the first case, only what the engine finds without contexts is sure to be there.
 
-- the contexts with an open, wanted union, and the members of those unions that are not out by
-  rule 1;
-- of these, the cases that are new keys, the contexts that are reached from cases only, and the twins
-  `(B, P, 0)` and `(B, P, 1)`, by making the contexts without using what they find;
-- for rule 3, the edges `x → d` where `d` has an open union and a trigger `∃σ.G ⊑ H`, with `r ⊑ σ` and
-  `Dᵢ ⊑ G`, has a head `H` that clashes with a member of `x`; how many `(x, Dᵢ)` this excludes, how many
-  unions have one member left then, and how many contexts `(B, P ∪ {Nᵢ})` that makes.
+| `saturation_union_cuts` | meaning |
+|---|---|
+| `bound` | stopped at a bound |
+| `deadline` | stopped at a deadline |
+| `classes_only` | a union was left open in the context of a successor, as there are too many contexts |
 
-The 143 empty classes still missing have not been traced to unions one by one.
+`saturation_inverse_cuts` counts only cuts before the first case.
+
+*Not covered*, besides a second level of cases:
+
+- What all open cases have in common. This is the one subsumption that Uberon still misses for the lack of a
+  rule for unions (`UBERON_0010801 ⊑ UBERON_0010377`). The other three, and the nine empty classes, need counting (`≤n`).
+- A member that is out by what it tells the parent. `A ⊑ ∃r.B`, `B ⊑ D₁ ⊔ D₂`, `∃r.D₁ ⊑ E`,
+  `Disjoint(A E)`, `∃r.D₂ ⊑ F` entails `A ⊑ F`: `(B, {D₁})` is not empty, but no `A` can have it as
+  successor. The parent would have to push that `D₁` is out.
+- Unions in the assertions about individuals.
 
 ## Evidence
 
@@ -269,12 +266,20 @@ Named negative tests (one parent's push must not reach another's successor), one
 and side condition, 11,000 random ontologies against HermiT (no wrong positive; HermiT misses a
 consequence in two, H16 in `docs/assurance/oracle-defects.md`), and Uberon against KM:
 
-| `--saturation-only` | flag off | flag on |
-|---|---|---|
-| full Uberon: missing of KM's subsumptions | 169 | 121 |
-| full Uberon: missing of KM's 495 empty classes | 495 | 143 |
-| anything KM does not have | 0 | 0 |
-| random Horn ontologies with the full answer | 2,703 of 5,384 | 4,864 of 5,384 |
+| `--saturation-only` | flags off | `RUSTDL_SAT_INVERSE` | `RUSTDL_SAT_UNION` |
+|---|---|---|---|
+| full Uberon: missing of KM's subsumptions | 169 | 121 | 4 |
+| full Uberon: missing of KM's 495 empty classes | 495 | 143 | 9 |
+| anything KM does not have | 0 | 0 | 0 |
+| full Uberon: CPU-s, GB, contexts | 54, 0.4 | 399, 2.9, 730,703 | 443, 3.1, 860,589 |
+| human view of Uberon: CPU-s | 13 | 27 | 27 (99 subsumptions more) |
+| ORE files (of 139) with more than the column before | | | 15, with 247 subsumptions |
+| random Horn ontologies with the full answer | 2,703 of 5,384 | 4,864 of 5,384 | |
+| random ontologies with unions, with the full answer | | 3,325 of 5,231 | 3,867 of 5,231 |
+
+For unions, 5,600 random ontologies (with disjointness, inverse, functional and transitive roles, chains, cardinalities,
+nominals, rules, and 1,200 of them with data ranges) were compared with HermiT: no wrong positive. A
+case decided a union in 574 of them. 23 faults put into the rules, one at a time, each fail a named test.
 
 | cost of `--saturation-only` with the flag on | before | now |
 |---|---|---|

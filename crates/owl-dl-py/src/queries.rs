@@ -651,8 +651,17 @@ pub(crate) fn saturation_inverse_cuts() -> (u64, u64) {
     owl_dl_reasoner::saturation_inverse_cuts()
 }
 
+/// How often `RUSTDL_SAT_UNION=1` did less than it can in this process: `(at a bound, at a
+/// deadline, only for classes)`, like `saturation_union_cuts` in `rustdl classify --json`.
+#[pyfunction]
+pub(crate) fn saturation_union_cuts() -> (u64, u64, u64) {
+    let cuts = owl_dl_reasoner::saturation_union_cuts();
+    (cuts.bound, cuts.deadline, cuts.classes_only)
+}
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(saturation_inverse_cuts, m)?)?;
+    m.add_function(wrap_pyfunction!(saturation_union_cuts, m)?)?;
     m.add_function(wrap_pyfunction!(consistency_wedge_blocks_reverified, m)?)?;
     m.add_function(wrap_pyfunction!(unencoded_chain_block_sats, m)?)?;
     m.add_function(wrap_pyfunction!(is_consistent, m)?)?;

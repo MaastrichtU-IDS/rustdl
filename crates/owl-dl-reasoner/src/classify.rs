@@ -4277,11 +4277,11 @@ pub(crate) fn is_saturator_axiom(
         // (1) DisjointUnion{class, members} entails a disjunctive covering
         //     `class ≡ (member1 ⊔ … ⊔ memberN)` — an Or, which is
         //     out-of-fragment and `is_saturator_concept` rejects.
-        // (2) The saturator's rule-builder has no DisjointUnion arm — only
-        //     DisjointClasses is registered as disjoint_pairs — so admitting
-        //     DisjointUnion would silently drop both the disjointness AND
-        //     the covering, causing missed entailments reported as complete
-        //     (the D10 unsound-completeness bug class).
+        // (2) The saturator reads it only in part: the disjointness and `member ⊑ class` of
+        //     the atomic members, and the covering if all are atomic. Its union rules force
+        //     the one member that is left, they do not reason by cases (`A ⊑ B ⊔ C`,
+        //     `B ⊑ D`, `C ⊑ D` does not give `A ⊑ D`), so admitting DisjointUnion would
+        //     report missed entailments as complete (the D10 unsound-completeness bug class).
         Axiom::DisjointClasses(members) => {
             disjoint_ok && members.iter().all(|c| is_atomic_concept(*c, pool))
         }
@@ -10589,8 +10589,8 @@ Ontology(<http://rustdl.test/test>\n\
     #[test]
     fn saturator_fragment_rejects_disjoint_union() {
         // DisjointUnion carries a disjunctive covering (class ≡ ⊔members), which
-        // is out-of-fragment (Or), and the saturator's rule-builder has no
-        // DisjointUnion arm. So it must stay on the hybrid path — even with no
+        // is out-of-fragment (Or): the saturator's union rules are incomplete, they do
+        // not reason by cases. So it must stay on the hybrid path — even with no
         // functional roles.
         let i = internal_of(
             "    Declaration(Class(:P))\n\
@@ -10600,7 +10600,7 @@ Ontology(<http://rustdl.test/test>\n\
         );
         assert!(
             !saturator_complete_fragment(&i),
-            "DisjointUnion must NOT be in the complete fragment (disjunctive covering + no saturator rule)"
+            "DisjointUnion must NOT be in the complete fragment (disjunctive covering, incomplete in the saturator)"
         );
     }
 

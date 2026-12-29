@@ -151,6 +151,9 @@ All notable changes to rustdl are documented here. Format is based on
 - Saturation is faster on ontologies with many role-chain, transitive-role or
   conjunction consequences or tens of thousands of classes, and uses less memory
   for its facts and class rows. The set of derived facts is unchanged.
+- The saturation engine is faster on a union of many disjoint classes: 2,000 of them took
+  54 CPU-seconds and take 3. A union no longer turns off its faster order for role chains,
+  unless the ontology also has `∀` restrictions that the engine compares.
 - After a parent-driven scan stall, give each remaining disjunct up to 1,024 steps
   to find an independent contradiction before the wedge retries (#868).
 - `classify` is much faster on ontologies with many thousands of classes outside the EL

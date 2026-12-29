@@ -1163,6 +1163,11 @@ struct WorklistEngine {
     existential_triggers_by_body: Vec<Vec<usize>>,
     /// Dense per-class list of classes disjoint from each class.
     disjoints_by_class: Vec<Vec<ClassId>>,
+    /// The classes disjoint from a disjunct of an atomic disjunction.
+    excludes_disjunct: FixedBitSet,
+    /// Disjuncts looked at and exclusions marked by [`Self::forced_disjuncts`] so far.
+    /// Diagnostic only.
+    union_work: u64,
     /// #297: class ↦ classes known distinct from it (disjoint classes and
     /// `DifferentIndividuals` nominals). Built only when some `MinKey` exists.
     distinct_of: HashMap<ClassId, Vec<ClassId>>,
@@ -1235,7 +1240,8 @@ struct WorklistEngine {
     proof_trace: Option<ProofTrace>,
 }
 
-/// Whether the closure is the same whatever order the facts arrive in.
+/// Whether the closure is the same whatever order the facts arrive in, except for what it
+/// records above unsatisfiable classes.
 ///
 /// It is if every rule only waits for its premises: it fires once all of them are there,
 /// whichever came last, and nothing derived later stops or replaces it.  Then the closure is
@@ -1249,9 +1255,14 @@ struct WorklistEngine {
 ///   `process_subsumer` applies all of them, so it matters whether a class got the fact
 ///   before or after its superclass did (`poisoned_roles`);
 /// - an atomic disjunction forces the disjunct that is left when all others are excluded,
-///   which is a different one, or none, if the exclusions come in another order; that goes
-///   for both the disjointness form and the `Sᵢ` form with its `fired` flag
-///   (`disjunctions_by_class`, the source of both).
+///   which is a different one, or none, if the exclusions come in another order. Only if in
+///   the end all are excluded, though: then the class is empty in every order. So the
+///   orders differ in what they record above empty classes, and one rule carries that to
+///   other classes: `∀R.C ⊑ ∀R.D` from `C ⊑ D` (`disjunctions_by_class`, the source of
+///   both the disjointness form and the `Sᵢ` form, together with `forall_keys_by_filler`).
+///   The other rules conclude about `C` itself, or about a class below `C` or with a
+///   successor in `C`, which is then empty too; what a nominal passes on is the exception,
+///   but an empty nominal makes the ontology inconsistent.
 ///
 /// The list is complete for `process_subsumer`, `process_fact`, `process_unsat` and what
 /// they call: the other rules (transitivity, conjunctions, disjointness, unsatisfiability,
@@ -1263,7 +1274,7 @@ fn order_is_free(rules: &ElRules) -> bool {
     rules.functional_supers_of.iter().all(Vec::is_empty)
         && rules.min_keys_by_role.is_empty()
         && rules.poisoned_roles.is_empty()
-        && rules.disjunctions_by_class.is_empty()
+        && (rules.disjunctions_by_class.is_empty() || rules.forall_keys_by_filler.is_empty())
 }
 
 /// Conjunctions by body class: `(b₁ ⊓ … ⊓ bₙ)` number `i` is listed under each `bₖ`.
@@ -1429,6 +1440,15 @@ impl WorklistEngine {
             disjoints_by_class[a.index() as usize].push(b);
             disjoints_by_class[b.index() as usize].push(a);
         }
+        let mut excludes_disjunct = FixedBitSet::with_capacity(num_total_classes);
+        let mut seen_disjuncts = FixedBitSet::with_capacity(num_total_classes);
+        for disjunct in rules.disjunctions_by_class.values().flatten().flatten() {
+            if !seen_disjuncts.put(disjunct.index() as usize) {
+                for other in &disjoints_by_class[disjunct.index() as usize] {
+                    excludes_disjunct.insert(other.index() as usize);
+                }
+            }
+        }
         let mut distinct_of: HashMap<ClassId, Vec<ClassId>> = HashMap::new();
         if !rules.min_keys_by_role.is_empty() {
             // `A ⊓ B ⊑ ⊥` is disjointness too; `RUSTDL_NEG_TO_BOT_GCI` writes `A ⊑ ¬B` that way.
@@ -1518,6 +1538,8 @@ impl WorklistEngine {
             conjunctive_unsat_by_body,
             existential_triggers_by_body,
             disjoints_by_class,
+            excludes_disjunct,
+            union_work: 0,
             distinct_of,
             num_user_classes,
             num_total_classes,
@@ -2208,6 +2230,42 @@ impl WorklistEngine {
         }
     }
 
+    /// SP-B1: whether a disjunction of `c` has no disjunct left, and the disjuncts that are
+    /// the only one left of theirs.
+    ///
+    /// Marks what the subsumers of `c` exclude once, for all disjunctions: asking for each
+    /// disjunct whether one of its disjoint classes subsumes `c` takes `n²` steps for one
+    /// `DisjointUnion` of `n` classes, for each of its `n` classes.
+    fn forced_disjuncts(&mut self, c: ClassId) -> (bool, Vec<ClassId>) {
+        let mut force_unsat = false;
+        let mut force_subs: Vec<ClassId> = Vec::new();
+        let supers = self.supers_of_class(c);
+        let disjunctions = &self.rules.disjunctions_by_class;
+        if !supers.iter().any(|g| disjunctions.contains_key(g)) {
+            return (force_unsat, force_subs);
+        }
+        let mut excluded: HashSet<ClassId> = HashSet::new();
+        for g in &supers {
+            if self.excludes_disjunct.contains(g.index() as usize) {
+                let others = &self.disjoints_by_class[g.index() as usize];
+                self.union_work += others.len() as u64;
+                excluded.extend(others);
+            }
+        }
+        for disj in supers.iter().filter_map(|g| disjunctions.get(g)).flatten() {
+            let mut left = disj.iter().filter(|di| {
+                self.union_work += 1;
+                !excluded.contains(di)
+            });
+            match (left.next(), left.next()) {
+                (None, _) => force_unsat = true,
+                (Some(&s), None) => force_subs.push(s),
+                _ => {}
+            }
+        }
+        (force_unsat, force_subs)
+    }
+
     /// Push `(c, d)` onto the subsumer worklist if not yet asserted.
     fn enqueue_subsumer(&mut self, c: ClassId, d: ClassId) {
         // With the dedup flag the queued-bit in `push_subsumer` already covers the
@@ -2606,42 +2664,16 @@ impl WorklistEngine {
                 }
             }
         }
-        // SP-B1: derived-closure forced-disjunct. `c` gained subsumer `d`; recheck
-        // `c`'s effective disjunctions (declared on `c` or on any subsumer of `c`,
-        // since `c⊑g⊑⊔Dᵢ ⟹ c⊑⊔Dᵢ`). A disjunct `Dᵢ` is excluded iff some current
-        // subsumer of `c` is disjoint from it; one survivor ⟹ force it, none ⟹ `c`
-        // unsat. Uses the DERIVED subsumer closure (vs SP-A's told-only) and fires
-        // inside the fixpoint, so forcing one disjunct can force the next. Decisions
-        // are collected first so the immutable borrows (`rules`/`disjoints_by_class`/
-        // `subsumers`) are released before the mutating enqueues. Sound by
-        // construction; no-op when no atomic disjunction exists.
-        if !self.rules.disjunctions_by_class.is_empty() {
-            let mut force_unsat = false;
-            let mut force_subs: Vec<ClassId> = Vec::new();
-            for g in self.supers_of_class(c) {
-                let Some(disjs) = self.rules.disjunctions_by_class.get(&g) else {
-                    continue;
-                };
-                for disj in disjs {
-                    let disj: &[ClassId] = disj;
-                    let mut surv: Option<ClassId> = None;
-                    let mut count = 0u32;
-                    for &di in disj {
-                        let excluded = self.disjoints_by_class[di.index() as usize]
-                            .iter()
-                            .any(|&gg| self.subsumers.contains(c, gg));
-                        if !excluded {
-                            count += 1;
-                            surv = Some(di);
-                        }
-                    }
-                    match (count, surv) {
-                        (0, _) => force_unsat = true,
-                        (1, Some(s)) => force_subs.push(s),
-                        _ => {}
-                    }
-                }
-            }
+        // SP-B1: derived-closure forced-disjunct. A disjunct of a disjunction of `c` (declared
+        // on `c` or on any subsumer of `c`) is excluded iff some subsumer of `c` is disjoint
+        // from it; one survivor ⟹ force it, none ⟹ `c` unsat. Uses the DERIVED subsumer
+        // closure (vs SP-A's told-only) and fires inside the fixpoint, so forcing one disjunct
+        // can force the next. Only a `d` with a disjunction, or one that excludes a disjunct,
+        // can change the outcome: every subsumer comes by here once, the reflexive one too.
+        if self.rules.disjunctions_by_class.contains_key(&d)
+            || self.excludes_disjunct.contains(d.index() as usize)
+        {
+            let (force_unsat, force_subs) = self.forced_disjuncts(c);
             if force_unsat {
                 self.beyond_contexts |=
                     !self.contexts_have_unions && !self.subsumers.is_unsatisfiable(c);
@@ -9195,6 +9227,14 @@ mod tests {
         (local, run(configured), run(at_once))
     }
 
+    /// Without the subsumers and facts of unsatisfiable classes, which hold all of them.
+    fn of_satisfiable((rows, unsat, facts): Derived) -> Derived {
+        let sat = |c: usize| !unsat.contains(&c);
+        let rows = rows.into_iter().filter(|r| sat(r.0)).collect();
+        let facts = facts.into_iter().filter(|f| sat(f.0 as usize)).collect();
+        (rows, unsat, facts)
+    }
+
     fn shuffled(axioms: &[String], next: &mut impl FnMut(u64) -> u64) -> String {
         let mut axioms = axioms.to_vec();
         for i in (1..axioms.len()).rev() {
@@ -9212,8 +9252,41 @@ mod tests {
         }
     }
 
+    /// `B` is empty; whether it gets `G` or `H` first depends on the order.
+    const UNION: &str = "SubClassOf(ObjectSomeValuesFrom(:s :C) :E)
+            SubClassOf(:B ObjectUnionOf(:G :H))
+            SubClassOf(:D ObjectSomeValuesFrom(:q :C))
+            SubObjectPropertyOf(ObjectPropertyChain(:p :q) :s)
+            SubClassOf(:G ObjectSomeValuesFrom(:p :D))
+            DisjointClasses(:B :E)
+            SubClassOf(:H ObjectSomeValuesFrom(:p :A))
+            SubClassOf(ObjectSomeValuesFrom(:s :F) :E)
+            SubClassOf(:A ObjectSomeValuesFrom(:q :F))";
+
+    /// A union alone does not turn the local chains off: only what is recorded above the
+    /// empty class `B` depends on the order.
+    /// Sabotage: requiring `disjunctions_by_class` to be empty in the gate fails.
+    #[test]
+    fn a_union_keeps_the_local_chains() {
+        let mut next = xorshift(0x0dd_ba11_5eed);
+        let axioms: Vec<String> = UNION.lines().map(str::to_owned).collect();
+        let mut differ = 0;
+        for _ in 0..60 {
+            let src = shuffled(&axioms, &mut next);
+            let internal = parse_internal(&src);
+            let (local, configured, at_once) = as_configured_and_joined_at_once(&internal);
+            assert!(local, "{src}");
+            differ += usize::from(configured != at_once);
+            assert_eq!(of_satisfiable(configured), of_satisfiable(at_once), "{src}");
+        }
+        assert!(
+            differ > 0,
+            "the case shows no difference above empty classes"
+        );
+    }
+
     /// The rules that read arrival order ([`order_is_free`]) keep the old order.
-    /// Sabotage: dropping `poisoned_roles` or `disjunctions_by_class` from the gate fails.
+    /// Sabotage: dropping `poisoned_roles` or `forall_keys_by_filler` from the gate fails.
     #[test]
     fn order_dependent_rules_keep_the_chain_order() {
         let poisoned = "ObjectPropertyDomain(:s owl:Nothing)
@@ -9223,20 +9296,15 @@ mod tests {
             ObjectPropertyDomain(:z :H)
             SubObjectPropertyOf(:s :z)
             SubClassOf(:X :A)";
-        let union = "SubClassOf(ObjectSomeValuesFrom(:s :C) :E)
-            SubClassOf(:B ObjectUnionOf(:G :H))
-            SubClassOf(:D ObjectSomeValuesFrom(:q :C))
-            SubObjectPropertyOf(ObjectPropertyChain(:p :q) :s)
-            SubClassOf(:G ObjectSomeValuesFrom(:p :D))
-            DisjointClasses(:B :E)
-            SubClassOf(:H ObjectSomeValuesFrom(:p :A))
-            SubClassOf(ObjectSomeValuesFrom(:s :F) :E)
-            SubClassOf(:A ObjectSomeValuesFrom(:q :F))";
+        let keys = "SubClassOf(:X ObjectAllValuesFrom(:r :B))
+            SubClassOf(ObjectAllValuesFrom(:r :G) :Y)
+            SubClassOf(ObjectAllValuesFrom(:r :H) :Z)";
+        let union_and_keys = &format!("{UNION}\n{keys}");
         let functional = "FunctionalObjectProperty(:p)
             SubClassOf(:A ObjectSomeValuesFrom(:p :B))";
         let at_least = "SubClassOf(ObjectMinCardinality(2 :p) :A)";
         let mut next = xorshift(0x0bad_cafe_1234_5678);
-        for src in [poisoned, union, functional, at_least] {
+        for src in [poisoned, union_and_keys, functional, at_least] {
             let axioms: Vec<String> = src.lines().map(str::to_owned).collect();
             for _ in 0..60 {
                 let src = shuffled(&axioms, &mut next);
@@ -9261,7 +9329,7 @@ mod tests {
     #[test]
     fn chain_order_does_not_matter_where_the_gate_allows_it() {
         let mut next = xorshift(0x5a7u64 << 32 | 0x1f2e_3d4c);
-        let mut local_runs = 0;
+        let (mut local_runs, mut local_unions) = (0, 0);
         for round in 0..240 {
             let n = 6 + next(8);
             let mut axioms: Vec<String> = [
@@ -9306,7 +9374,15 @@ mod tests {
                 "TransitiveObjectProperty(:p)".to_owned(),
                 "ObjectPropertyDomain(:s owl:Nothing)".to_owned(),
                 format!(
-                    "SubClassOf(:C{} ObjectUnionOf(:C{} :C{}))",
+                    "{}(:C{} ObjectUnionOf(:C{} :C{}))",
+                    ["SubClassOf", "EquivalentClasses"][usize::from(next(2) == 0)],
+                    next(n),
+                    next(n),
+                    next(n)
+                ),
+                format!(
+                    "DisjointUnion(:C{} :C{} :C{} :C{})",
+                    next(n),
                     next(n),
                     next(n),
                     next(n)
@@ -9322,10 +9398,61 @@ mod tests {
             let src = shuffled(&axioms, &mut next);
             let internal = parse_internal(&src);
             let (local, configured, at_once) = as_configured_and_joined_at_once(&internal);
-            assert_eq!(configured, at_once, "local={local} {src}");
+            if src.contains("Union") {
+                let [configured, at_once] =
+                    [&configured, &at_once].map(|d| of_satisfiable(d.clone()));
+                assert_eq!(configured, at_once, "local={local} {src}");
+                local_unions += usize::from(local);
+            } else {
+                assert_eq!(configured, at_once, "local={local} {src}");
+            }
             local_runs += usize::from(local && at_once.2.len() > 15);
         }
         assert!(local_runs > 60, "only {local_runs} runs used local chains");
+        assert!(
+            local_unions > 20,
+            "only {local_unions} of them with a union"
+        );
+    }
+
+    /// A union of `n` disjoint classes: the forced-disjunct rule takes about `4n²` steps, for
+    /// `n` classes that each exclude `n - 1` members, not `n²` for each of them.
+    /// Sabotage: running the rule for every subsumer fails.
+    #[test]
+    fn a_large_disjoint_union_is_checked_once_per_exclusion() {
+        use std::fmt::Write as _;
+        let work = |n: u32, disjoint_union: bool| {
+            let members: Vec<String> = (0..n).map(|i| format!(":M{i}")).collect();
+            let members = members.join(" ");
+            let mut src = if disjoint_union {
+                format!("{HEADER}Ontology(DisjointUnion(:A {members})\n")
+            } else {
+                format!(
+                    "{HEADER}Ontology(DisjointClasses({members})\n\
+                     SubClassOf(:A ObjectUnionOf({members}))\n"
+                )
+            };
+            for i in 0..n {
+                // Subsumers that no union is about, and all members but one excluded.
+                let _ = writeln!(src, "SubClassOf(:M{i} :P{i}) SubClassOf(:P{i} :Q)");
+                let _ = writeln!(src, "SubClassOf(:M{i} :A)");
+            }
+            src.push(')');
+            let internal = parse_internal(&src);
+            let mut engine = prepared_engine(&internal);
+            engine.seed(&internal);
+            engine.run();
+            let (a, m0) = (class(&internal, "A"), class(&internal, "M0"));
+            assert!(engine.subsumers.contains(m0, a));
+            assert!(!engine.subsumers.is_unsatisfiable(a));
+            engine.union_work
+        };
+        for disjoint_union in [true, false] {
+            let n = 60;
+            let steps = work(n, disjoint_union);
+            assert!(steps > 0);
+            assert!(steps <= 8 * u64::from(n * n), "{steps}");
+        }
     }
 
     /// Every pair id belongs to a fact.  Tails of a chain without a head used to get one per

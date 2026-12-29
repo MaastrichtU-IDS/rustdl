@@ -6985,13 +6985,24 @@ fn classify_top_down_internal_impl(
             if unsatisfiable_idxs.contains(cand) {
                 continue;
             }
+            let limited = global_deadline.is_some() || per_pair_timeout.is_some();
+            if let Some(crate::LabelOracle::Invalid(old)) = label_cache.get(*cand)
+                && limited
+                && prepared
+                    .invalid_models
+                    .settles(reported.class_id(*cand), old)
+            {
+                let marker = u32::try_from(*cand).expect("class index fits in u32");
+                stats.timed_out_pairs += 1;
+                stats.timed_out_pair_ids.push((marker, marker));
+                prepared.invalid_models.note_undecided();
+            }
             // #896: here the main tableau's `Sat` need not be a model either, so an absent
             // label means nothing: ask every super the walk could not see, up to the
             // class's allowance.
             if let Some(crate::LabelOracle::Invalid(old)) = label_cache.get(*cand)
                 && !old.settled.load(std::sync::atomic::Ordering::Relaxed)
             {
-                let unlimited = global_deadline.is_none() && per_pair_timeout.is_none();
                 let own_id = reported.class_id(*cand);
                 let own = closure.subsumers_count(own_id);
                 let mut ask: Vec<_> = old.labels.iter().copied().collect();
@@ -7007,7 +7018,7 @@ fn classify_top_down_internal_impl(
                     {
                         continue;
                     }
-                    match old.next_pair(sup_id, unlimited) {
+                    match old.next_pair(sup_id, !limited) {
                         crate::InvalidPair::Test => ask.push(sup_id),
                         crate::InvalidPair::RecordCut => {
                             stats.timed_out_pairs += 1;
@@ -7696,7 +7707,13 @@ fn invalid_class_pair(
     counting_relevant: &std::collections::HashSet<owl_dl_core::ClassId>,
     stats: &mut ClassificationStats,
 ) -> Result<bool, ReasonError> {
-    match labels.next_pair(sup, limits.0.is_none() && limits.1.is_none()) {
+    let unlimited = limits.0.is_none() && limits.1.is_none();
+    if !unlimited && prepared.invalid_models.settles(sub, labels) {
+        stats.timed_out_pairs += 1;
+        push_undecided_pair(stats, reported, sub, sup);
+        prepared.invalid_models.note_undecided();
+    }
+    match labels.next_pair(sup, unlimited) {
         crate::InvalidPair::Test => Ok(subsumes_via_tableau(
             prepared,
             reported,

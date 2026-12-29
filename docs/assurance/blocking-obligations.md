@@ -250,7 +250,7 @@ exits are right. `wedge_block_validation.unvalidatable` counts them and
 `wedge_block_validation.distrusted` says how many classes and pairs were dropped and
 how many of these stayed undecided.
 
-**What the clauses leave out (`RUSTDL_WEDGE_DISTRUST_GAPS=1` or `=2`, default off).** A graph that
+**What the clauses leave out (`RUSTDL_WEDGE_DISTRUST_GAPS=1` to `=3`, default off).** A graph that
 passes the check, or that the check cannot judge, still says nothing about an axiom that
 is not in the clauses. With this flag beside `RUSTDL_WEDGE_DISTRUST_INVALID`, `classify`
 and the subsumption queries treat a `Sat` whose graph touches one of the gaps listed above
@@ -275,6 +275,10 @@ models are right. So all retries for gaps in one run together get 2 s
 (`RUSTDL_WEDGE_DISTRUST_GAPS_MS`), those that decide included. After that the models are
 used as without the flag, and each class and pair not asked about is recorded as cut
 (`incomplete`). With no time limit on the run, this one does not apply either.
+
+At `=3` a graph that the block check could not judge is treated the same way. What is left
+in `classify` without a sign then needs a graph that passed the check, a wrong argument
+above, or a fault elsewhere: in the consistency wedge or in the main tableau.
 
 `=any` treats every gap as touched. It exists to measure what telling them apart is worth.
 The consistency wedge is not covered; `relies_on_trusted_consistency` reports that one.

@@ -673,6 +673,20 @@ fn a_model_that_names_an_individual_is_not_trusted_at_the_second_level() {
     assert_eq!(v["incomplete"], false, "{v}");
 }
 
+/// The third level needs no check on the unravelled model: what the block check cannot
+/// judge goes to the main tableau.
+#[test]
+fn a_model_that_was_not_judged_is_not_trusted_at_the_third_level() {
+    let strict = [ON[0], ("RUSTDL_WEDGE_DISTRUST_GAPS", "3")];
+    for (name, body) in [("strict3", DEEP3), ("strict2", ROLE2)] {
+        let v = classify(name, body, ALL_GAPS);
+        assert!(unsat(&v).is_empty(), "{name}: {v}");
+        let v = classify(name, body, &strict);
+        assert_eq!(unsat(&v), ["http://t/C"], "{name}: {v}");
+        assert_eq!(v["incomplete"], false, "{name}: {v}");
+    }
+}
+
 /// With no time for them, the models are used as without the flag, and the result says
 /// that something was cut.
 #[test]

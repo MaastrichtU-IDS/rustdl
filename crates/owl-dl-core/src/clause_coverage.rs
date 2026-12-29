@@ -77,6 +77,8 @@ fn scan<'a>(o: &'a InternalOntology, wedge: &Clausified<'_>) -> Scan<'a> {
 pub enum GapLevel {
     AllButNominals,
     All,
+    /// All, and the caller does not trust a graph that it cannot judge either.
+    AllAndUnjudged,
     /// All, whatever the graph has.
     EvenUntouched,
 }

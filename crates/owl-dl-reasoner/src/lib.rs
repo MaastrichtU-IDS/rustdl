@@ -2470,8 +2470,8 @@ fn id_shallow_budget_ms() -> u64 {
 /// #896 `RUSTDL_ID_SHALLOW_MATCHES=N` (default OFF; `0` and garbage leave it off): the
 /// shallow phase of one pair ends after `N` clause matches instead of
 /// [`ID_SHALLOW_BUDGET_MS`], so the same pair takes the same path on every run. The waste
-/// budget then counts matches too, at the rate of `N` for that time. The caller's own
-/// deadline still ends the phase after its share ([`ID_SHALLOW_BUDGET_DIVISOR`]).
+/// budget then counts matches too, at the rate of `N` for that time. Of the clock only the
+/// caller's own deadline is left, and the pair it cuts is recorded as cut.
 fn id_shallow_matches() -> Option<u64> {
     std::env::var("RUSTDL_ID_SHALLOW_MATCHES")
         .ok()?
@@ -5990,6 +5990,16 @@ impl InvalidModelRepair {
             .map_or(Self::MAX_GAP_TIME, std::time::Duration::from_millis)
     }
 
+    /// Whether `class`, with these `labels`, has just run out of the time for gaps: from now
+    /// on its labels are used, and the caller records it as cut.
+    pub(crate) fn settles(&self, class: owl_dl_core::ir::ClassId, labels: &InvalidLabels) -> bool {
+        labels.uncovered
+            && !self.may_retry(class, true)
+            && !labels
+                .settled
+                .swap(true, std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Charge what follows, until the value is dropped, to the retries for gaps.
     pub(crate) fn gap_retry(&self) -> GapRetry<'_> {
         GapRetry(self, std::time::Instant::now())
@@ -6988,6 +6998,9 @@ pub(crate) struct HyperCache {
     /// #896: what the clauses leave out that can matter to a graph, if `RUSTDL_WEDGE_DISTRUST_GAPS`
     /// is on and there is something.
     gaps: Option<owl_dl_core::clause_coverage::GapCheck>,
+    /// #896: with `RUSTDL_WEDGE_DISTRUST_GAPS=3`, a graph the block check cannot judge
+    /// counts like one that touches a gap.
+    distrust_unjudged: bool,
     /// #896: the nodes of the class models the repair found, `None` without it or where
     /// such a graph need not be a model.
     verified_nodes: Option<std::sync::Arc<owl_dl_tableau::hyper::VerifiedNodes>>,
@@ -7413,14 +7426,16 @@ impl HyperCache {
     }
 
     /// #896: whether `engine`'s `Sat` is dropped because its graph touches something the
-    /// clauses leave out ([`owl_dl_core::clause_coverage::GapCheck`]).
+    /// clauses leave out ([`owl_dl_core::clause_coverage::GapCheck`]) or was not judged.
     fn is_uncovered(
         &self,
         engine: &owl_dl_tableau::hyper::HyperEngine<'_>,
         verdict: owl_dl_tableau::hyper::HyperResult,
     ) -> bool {
+        use owl_dl_tableau::hyper::BlockExitVerdict::Validated;
         let uncovered = verdict == owl_dl_tableau::hyper::HyperResult::Sat
-            && (self.gaps.as_ref()).is_some_and(|gaps| gaps.matters(&engine.touched()));
+            && (self.distrust_unjudged && engine.last_block_verdict() != Some(Validated)
+                || (self.gaps.as_ref()).is_some_and(|gaps| gaps.matters(&engine.touched())));
         if uncovered {
             owl_dl_tableau::note_wedge_model_uncovered();
         }
@@ -7818,6 +7833,8 @@ impl HyperCache {
             repair_invalid,
             clauses_cover,
             gaps,
+            distrust_unjudged: level
+                == Some(owl_dl_core::clause_coverage::GapLevel::AllAndUnjudged),
             verified_nodes: clauses_cover
                 .then(|| std::sync::Arc::new(owl_dl_tableau::hyper::VerifiedNodes::new(fresh_q))),
             check_unravelling: owl_dl_tableau::wedge_check_unravelling_enabled()
@@ -8033,10 +8050,9 @@ impl HyperCache {
         let started = std::time::Instant::now();
         let most_matches = crate::id_shallow_matches();
         let shallow = if most_matches.is_some() {
-            deadline.map(|end| {
-                let left = end.saturating_duration_since(started);
-                started + left / crate::ID_SHALLOW_BUDGET_DIVISOR
-            })
+            // Only the caller's own deadline, whose cut is reported: a share of it would
+            // let the clock choose the level again.
+            deadline
         } else {
             crate::id_shallow_deadline(started, deadline, crate::id_shallow_budget_ms())
         };
@@ -12837,13 +12853,18 @@ mod invalid_model_tests {
         drop(GapRetry(&repair, start.expect("up longer than that")));
         assert!(!repair.may_retry(id(1), true), "though none failed");
         assert!(repair.may_retry(id(1), false));
-        let labels = InvalidLabels {
+        let mut labels = InvalidLabels {
             labels: [id(7)].into_iter().collect(),
-            settled: true.into(),
             ..InvalidLabels::default()
         };
+        assert!(!repair.settles(id(1), &labels), "invalid, not uncovered");
+        labels.uncovered = true;
+        assert!(!InvalidModelRepair::default().settles(id(1), &labels));
+        assert_eq!(labels.next_pair(id(1), false), InvalidPair::Test);
+        assert!(repair.settles(id(2), &labels));
+        assert!(!repair.settles(id(2), &labels), "recorded once");
         assert_eq!(labels.next_pair(id(7), false), InvalidPair::Test);
-        assert_eq!(labels.next_pair(id(1), false), InvalidPair::Skip);
+        assert_eq!(labels.next_pair(id(3), false), InvalidPair::Skip);
     }
 
     #[test]

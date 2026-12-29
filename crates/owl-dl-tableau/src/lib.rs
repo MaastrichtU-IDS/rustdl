@@ -9551,14 +9551,16 @@ pub fn wedge_invalid_repair_enabled() -> bool {
 /// count ([`owl_dl_core::clause_coverage::GapCheck`]). It does nothing without
 /// [`wedge_distrust_invalid_enabled`]. `classify` and the subsumption queries then also
 /// drop a wedge `Sat` whose graph touches such a gap, as they drop an invalid one: the
-/// main tableau decides. `=1` leaves nominals out, `=2` has them too, and with `=any` a gap
-/// anywhere in the ontology is enough (to measure what telling them apart is worth).
+/// main tableau decides. `=1` leaves nominals out and `=2` has them too. `=3` also drops a
+/// `Sat` that the block check could not judge. With `=any` a gap anywhere in the ontology
+/// is enough (to measure what telling them apart is worth).
 #[must_use]
 pub fn wedge_distrust_gaps() -> Option<owl_dl_core::clause_coverage::GapLevel> {
     use owl_dl_core::clause_coverage::GapLevel;
     match std::env::var_os("RUSTDL_WEDGE_DISTRUST_GAPS")?.to_str()? {
         "1" => Some(GapLevel::AllButNominals),
         "2" => Some(GapLevel::All),
+        "3" => Some(GapLevel::AllAndUnjudged),
         "any" => Some(GapLevel::EvenUntouched),
         _ => None,
     }

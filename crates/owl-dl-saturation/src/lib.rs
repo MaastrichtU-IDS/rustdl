@@ -1267,7 +1267,9 @@ struct WorklistEngine {
 ///   but an empty nominal makes the ontology inconsistent.  Outside the engine, a reader of
 ///   the closure must not use what is recorded above an empty class either: the sweep for
 ///   `C ≡ D₁ ⊔ … ⊔ Dₙ` in `classify` intersects the subsumers of the `Dᵢ`, and leaves the
-///   empty ones out.
+///   empty ones out. [`WorklistEngine::join_cases`] does the same inside the engine: at the
+///   end it has given `C` what the `C ⊓ Dᵢ` that are not empty have in common, and nothing
+///   more, because what it gave earlier was common to more of them.
 ///
 /// The list is complete for `process_subsumer`, `process_fact`, `process_unsat` and what
 /// they call: the other rules (transitivity, conjunctions, disjointness, unsatisfiability,
@@ -1571,6 +1573,9 @@ struct B2Disjunction {
     disjuncts: Box<[ClassId]>,
     synthetics: Box<[ClassId]>,
     fired: bool,
+    /// The `Sᵢ` that lacked a class the last time one was asked for
+    /// ([`WorklistEngine::all_cases_under`]).
+    lacking: usize,
 }
 
 impl WorklistEngine {
@@ -2093,6 +2098,7 @@ impl WorklistEngine {
                         disjuncts: disj,
                         synthetics: synthetics.into_boxed_slice(),
                         fired: false,
+                        lacking: 0,
                     });
                 }
             }
@@ -2895,6 +2901,14 @@ impl WorklistEngine {
                 } else {
                     self.enqueue_beyond(c, s);
                 }
+            }
+        }
+        // `C` may be the last case `Sᵢ = S ⊓ Dᵢ` of a union to come under `D`.
+        if !self.record_proofs
+            && let Some(unions) = self.b2_synth_to_disj.get(&c)
+        {
+            for u in unions.clone() {
+                self.join_cases(u, d);
             }
         }
         // Existential trigger firing — target side: for facts whose
@@ -3958,6 +3972,43 @@ impl WorklistEngine {
         }
     }
 
+    /// For union number `u`, `S ⊑ D₁ ⊔ … ⊔ Dₙ`: `S ⊑ d` if every case `Sᵢ = S ⊓ Dᵢ` not proven
+    /// empty is under `d`. `Sᵢ` is under all that `Dᵢ` is under.
+    ///
+    /// An instance of `S` is in some `Dᵢ`, so in that `Sᵢ`, which is then not empty, so in `d`.
+    /// It needs all members of the union: one with a member that is not a class is not in
+    /// `b2_disjunctions` at all. `d` can be a class of the engine's own, such as the marker of
+    /// `∃R.C`: `Sᵢ ⊑ d` follows from the axioms and the definitions of those classes, and so
+    /// does `S ⊑ d`.
+    ///
+    /// Only the emptiness of an `Sᵢ` is read, never that it is not empty: with one more empty
+    /// case the rule asks again, for less.
+    fn join_cases(&mut self, u: usize, d: ClassId) {
+        let class = self.b2_disjunctions[u].class;
+        if d != class && !self.subsumers.contains(class, d) && self.all_cases_under(u, d) {
+            self.enqueue_beyond(class, d);
+        }
+    }
+
+    /// Whether every `Sᵢ` of union `u` not proven empty is under `d`.
+    fn all_cases_under(&mut self, u: usize, d: ClassId) -> bool {
+        let union = &self.b2_disjunctions[u];
+        let lacks = |s: ClassId| {
+            s != d && !self.subsumers.contains(s, d) && !self.subsumers.is_unsatisfiable(s)
+        };
+        // The members come under a class one after the other, so go on from the one that was not
+        // there the last time: a union of `n` then takes about `n` steps, not `n²`.
+        let n = union.synthetics.len();
+        let from = union.lacking;
+        let next = (from..n)
+            .chain(0..from)
+            .find(|&i| lacks(union.synthetics[i]));
+        if let Some(i) = next {
+            self.b2_disjunctions[u].lacking = i;
+        }
+        next.is_none()
+    }
+
     /// Fire all rules triggered by `c` becoming unsatisfiable.
     fn process_unsat(&mut self, c: ClassId) {
         let ci = c.index() as usize;
@@ -4023,6 +4074,17 @@ impl WorklistEngine {
             let synth = self.b2_disjunctions[di].synthetics.clone();
             let disjuncts = self.b2_disjunctions[di].disjuncts.clone();
             let class = self.b2_disjunctions[di].class;
+            // With one case less, the others may have more in common.
+            if !self.record_proofs
+                && let Some(least) = synth
+                    .iter()
+                    .filter(|&&s| !self.subsumers.is_unsatisfiable(s))
+                    .min_by_key(|s| self.subsumers.subsumers.row_len(s.index() as usize))
+            {
+                for d in self.supers_of_class(*least) {
+                    self.join_cases(di, d);
+                }
+            }
             let mut surv: Option<ClassId> = None;
             let mut count = 0u32;
             for (k, &s) in synth.iter().enumerate() {

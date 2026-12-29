@@ -459,3 +459,58 @@ fn a_proof_cites_the_at_most() {
         );
     }
 }
+
+// ------------------------------------------- what the members of a union have in common
+
+const UNION: &str = "SubClassOf(:X ObjectUnionOf(:A :B :C))\n";
+
+#[test]
+fn a_union_needs_all_its_members() {
+    // `C` is not in `D`.
+    let two = "SubClassOf(:A :D) SubClassOf(:B :D)\n";
+    assert!(!below(&format!("{UNION}{two}"), "X", "D"));
+    // One member is not a class, so the union is not read, whatever the others share.
+    let part = "SubClassOf(:X ObjectUnionOf(:A :B ObjectAllValuesFrom(:r :F)))";
+    assert!(!below(&format!("{part}{two}"), "X", "D"));
+    // The other way round, a member does not get what the union has.
+    let up = "SubClassOf(:X :D)";
+    assert!(!below(&format!("{UNION}{up}"), "A", "D"));
+    // The members share the filler of their edges, but not the role.
+    let edges = "SubClassOf(:A ObjectSomeValuesFrom(:r :F)) SubClassOf(:B ObjectSomeValuesFrom(:r :F))
+                 SubClassOf(:C ObjectSomeValuesFrom(:s :F)) SubClassOf(ObjectSomeValuesFrom(:r :F) :W)";
+    assert!(!below(&format!("{UNION}{edges}"), "X", "W"));
+}
+
+#[test]
+fn a_union_has_what_its_members_share() {
+    let three = "SubClassOf(:A :D) SubClassOf(:B :D)";
+    assert!(below(
+        &format!("{UNION}{three} SubClassOf(:C :D)"),
+        "X",
+        "D"
+    ));
+    // An empty member does not count, however late that is found.
+    let gone =
+        "SubClassOf(:C ObjectSomeValuesFrom(:r :F)) SubClassOf(:F ObjectSomeValuesFrom(:s :Y))
+                SubClassOf(:Y owl:Nothing)";
+    assert!(below(&format!("{UNION}{three} {gone}"), "X", "D"));
+    // Through a class of the engine: `∃r.F` has no name.
+    let edges =
+        "SubClassOf(:A ObjectSomeValuesFrom(:r :F)) SubClassOf(:B ObjectSomeValuesFrom(:r :F))
+                 SubClassOf(:C ObjectSomeValuesFrom(:r :E)) SubClassOf(:E :F)
+                 SubClassOf(ObjectIntersectionOf(:X ObjectSomeValuesFrom(:r :F)) :W)
+                 SubClassOf(:Y ObjectSomeValuesFrom(:t :X))
+                 SubClassOf(ObjectSomeValuesFrom(:t ObjectSomeValuesFrom(:r :F)) :D)";
+    let body = format!("{UNION}{edges}");
+    assert!(below(&body, "X", "W"));
+    assert!(below(&body, "Y", "D"));
+}
+
+/// What one union gets, the next one needs.
+#[test]
+fn unions_of_unions_are_joined_until_nothing_changes() {
+    let body = "SubClassOf(:X ObjectUnionOf(:Y :W)) SubClassOf(:Y ObjectUnionOf(:A :B))
+                DisjointUnion(:W :C :E)
+                SubClassOf(:A :D) SubClassOf(:B :D) SubClassOf(:C :D) SubClassOf(:E :D)";
+    assert!(below(body, "X", "D"));
+}

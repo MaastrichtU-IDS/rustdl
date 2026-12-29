@@ -19,8 +19,8 @@ All notable changes to rustdl are documented here. Format is based on
 - Experimental, off by default: `RUSTDL_SAT_UNION=1` makes the saturation engine rule out members of
   a union (`C ⊑ D₁ ⊔ D₂`, also from domains, ranges and covering axioms), by a clash or by trying the case.
   It turns on what `RUSTDL_SAT_INVERSE=1` does as well, and also helps ontologies without inverse roles.
-  On full Uberon, `classify --saturation-only` then finds 165 of the 169 subsumptions and 486 of the
-  495 empty classes it misses, for about 8 minutes of CPU and 3.1 GB. It keeps to the same
+  On full Uberon, `classify --saturation-only` then finds all 169 subsumptions and 495 empty
+  classes it misses without it and the three counting and union rules below, for about 9 minutes of CPU and 3.1 GB. It keeps to the same
   time limit and bounds. If it stops early, or if the ontology is so large that it splits
   unions only for the classes and not for their successors, a note and the new `saturation_union_cuts` of the
   JSON outputs say so. It does not change `completeness_guaranteed`.
@@ -105,6 +105,10 @@ All notable changes to rustdl are documented here. Format is based on
   cardinalities and existentials give in classes that are known to be disjoint. This finds nine empty
   classes in Uberon with `RUSTDL_SAT_UNION=1`. `RUSTDL_SAT_DISTINCT_MIN=0` turns it off, with
   the counting that was there before. Data properties are left out.
+- The saturation engine gives a class in a union what all members of the union have in common:
+  `C ⊑ D₁ ⊔ D₂`, `D₁ ⊑ E`, `D₂ ⊑ E` gives `C ⊑ E`, also for `E` such as `∃R.F` where an axiom asks for
+  it. Members that are known to be empty do not count. A union with a member that is not a
+  named class is still left to the other engines.
 - The saturation engine reads `DisjointUnion(A B C)`: `B ⊑ A`, `C ⊑ A`, that `B` and `C` are disjoint, and
   that all of `A` is in one of them. Before, only the other engines did, so
   `--saturation-only` left these out. Members that are not named classes are still left to the others.

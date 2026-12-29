@@ -4000,12 +4000,51 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
             .or_else(|| self.integer_value_clash(node))
     }
 
+    /// The data ranges that hold a value which `≥n d.K` (`n ≥ 1`, the label at `min_at`)
+    /// needs at `node`: `K` itself, first, and each `F` of an `∀e.F` with `d ⊑ e`, which is
+    /// a label or a role rule. With each the labels it rests on: the `≥n`, and the `∀` or
+    /// the rule's guard (the range of a property has none).
+    pub(crate) fn counted_value_ranges(
+        &self,
+        node: NodeId,
+        min_at: usize,
+        role: Role,
+        range: ConceptId,
+    ) -> Vec<(ConceptId, crate::graph::DepSet)> {
+        let n = self.graph.node(node);
+        let min_deps = &n.label_deps[min_at];
+        let mut out = vec![(range, min_deps.clone())];
+        for (&wide, targets) in &self.dkey_unguarded_rules {
+            if self.edge_satisfies(role, Role::Named(wide)) {
+                out.extend(targets.iter().map(|&f| (f, min_deps.clone())));
+            }
+        }
+        for (at, &label) in n.labels().iter().enumerate() {
+            let mut add = |wide: Role, f: ConceptId| {
+                if self.edge_satisfies(role, wide) && self.dkey_range_of(f).is_some() {
+                    out.push((f, crate::deps::union(min_deps, &n.label_deps[at])));
+                }
+            };
+            match self.pool.get(label) {
+                &ConceptExpr::All(wide, f) => add(wide, f),
+                ConceptExpr::Atomic(guard) => {
+                    for &(wide, f) in self.dkey_guarded_rules.get(guard).into_iter().flatten() {
+                        add(Role::Named(wide), f);
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
     /// `≥n d.K` over a data range `K` (`n ≥ 1`) against `∀e.¬G` or `∀e.⊥`, with `d ⊑ e` and
-    /// `K` told to be a `G`. The value in `K` that the `≥n` needs has no node (see
+    /// `K`, or another range that holds the value ([`Self::counted_value_ranges`]), told to
+    /// be a `G`. The value in `K` that the `≥n` needs has no node (see
     /// [`crate::apply_data_min_role_rules`]), so neither `apply_forall` nor
     /// `apply_role_rules` meets it, and the counting reads no `¬G`. The `∀` is a label, or a
-    /// role rule whose guard is one. The two labels alone contradict each other, so the
-    /// clash depends on both and on nothing else.
+    /// role rule whose guard is one. The labels read contradict each other, so the clash
+    /// depends on them and on nothing else.
     fn data_min_filter_clash(&self, node: NodeId) -> Option<crate::graph::DepSet> {
         if self.dkey_ranges.is_empty() {
             return None;
@@ -4019,32 +4058,55 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
             if self.dkey_range_of(range).is_none() {
                 continue;
             }
+            // `∀wide.¬G` or `∀wide.⊥`: the outer `None` is anything else, the inner one `⊥`.
             let excluded = |wide: Role, filler: ConceptId| {
-                let out = match self.pool.get(filler) {
-                    ConceptExpr::Bot => true,
+                let class = match self.pool.get(filler) {
+                    ConceptExpr::Bot => None,
                     ConceptExpr::Not(g) => match self.pool.get(*g) {
-                        ConceptExpr::Atomic(g) => self.told_class_of(range, *g),
-                        _ => false,
+                        ConceptExpr::Atomic(g) => Some(*g),
+                        _ => return None,
                     },
-                    _ => false,
+                    _ => return None,
                 };
-                out && self.edge_satisfies(role, wide)
+                self.edge_satisfies(role, wide).then_some(class)
             };
-            let min_deps = &n.label_deps[min_at];
+            let mut filters = Vec::new();
             for (at, label) in labels() {
-                let clash = match *label {
-                    ConceptExpr::All(wide, filler) => excluded(wide, filler),
-                    ConceptExpr::Atomic(class) => (self.value_filter_rules.iter())
-                        .any(|r| r.guard == Some(class) && excluded(r.role, r.target_label)),
-                    _ => false,
-                };
-                if clash {
-                    return Some(crate::deps::union(min_deps, &n.label_deps[at]));
+                let deps = &n.label_deps[at];
+                match *label {
+                    ConceptExpr::All(wide, filler) => {
+                        filters.extend(excluded(wide, filler).map(|g| (g, Some(deps))));
+                    }
+                    ConceptExpr::Atomic(class) => {
+                        let rules = self.value_filter_rules.iter();
+                        filters.extend(
+                            rules
+                                .filter(|r| r.guard == Some(class))
+                                .filter_map(|r| excluded(r.role, r.target_label))
+                                .map(|g| (g, Some(deps))),
+                        );
+                    }
+                    _ => {}
                 }
             }
-            let mut everywhere = self.value_filter_rules.iter().filter(|r| r.guard.is_none());
-            if everywhere.any(|r| excluded(r.role, r.target_label)) {
-                return Some(min_deps.clone());
+            let everywhere = self.value_filter_rules.iter().filter(|r| r.guard.is_none());
+            filters.extend(
+                everywhere
+                    .filter_map(|r| excluded(r.role, r.target_label))
+                    .map(|g| (g, None)),
+            );
+            if filters.is_empty() {
+                continue;
+            }
+            for (range, range_deps) in self.counted_value_ranges(node, min_at, role, range) {
+                for &(class, deps) in &filters {
+                    if class.is_none_or(|g| self.told_class_of(range, g)) {
+                        return Some(match deps {
+                            Some(deps) => crate::deps::union(&range_deps, deps),
+                            None => range_deps,
+                        });
+                    }
+                }
             }
         }
         None

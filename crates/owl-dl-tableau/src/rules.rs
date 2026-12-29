@@ -435,12 +435,12 @@ pub fn apply_role_rules(ctx: &mut TableauContext<'_, '_, '_>, node: NodeId) -> R
 /// whatever `n ≥ 1` is and whatever the hierarchy, a `≤` or a disjointness say about the
 /// others. If no such `v` can exist (`K` too small, `≤0 d`), the branch has no model, and
 /// every consequence is right. `d ⊑ e` makes `x` an `e⁻`-neighbour of `v`, so a rule
-/// `G ⊑ ∀e⁻.T` with `v` in `G` gives `x : T`. `v` is known to be in `K` and in what `K` is
-/// told to be, and in no other class.
+/// `G ⊑ ∀e⁻.T` with `v` in `G` gives `x : T`. `v` is known to be in `K`, in the `F` of each
+/// `∀e.F` at the node, and in what these are told to be, and in no other class.
 ///
 /// Deps: the rules hold everywhere and `v` exists because of the `≥n` label alone, so the
-/// conclusion depends on exactly what that label depends on. When a branch that added the
-/// label is undone, the trail takes the conclusion with it.
+/// conclusion depends on exactly what that label depends on, and on the `∀` where `F` was
+/// used. When a branch that added a label is undone, the trail takes the conclusion with it.
 pub fn apply_data_min_role_rules(
     ctx: &mut TableauContext<'_, '_, '_>,
     node: NodeId,
@@ -458,12 +458,17 @@ pub fn apply_data_min_role_rules(
             if count == 0 || ctx.dkey_range_of(range).is_none() {
                 continue;
             }
+            let ranges = ctx.counted_value_ranges(node, pos, role, range);
             for rule in &ctx.value_role_rules {
                 if !ctx.edge_satisfies(role.flip(), rule.role) {
                     continue;
                 }
-                if rule.guard.is_none_or(|g| ctx.told_class_of(range, g)) {
-                    out.push((rule.target_label, n.label_deps[pos].clone()));
+                let within = |r: &&(ConceptId, DepSet)| match rule.guard {
+                    None => true,
+                    Some(guard) => ctx.told_class_of(r.0, guard),
+                };
+                if let Some((_, deps)) = ranges.iter().find(within) {
+                    out.push((rule.target_label, deps.clone()));
                 }
             }
         }

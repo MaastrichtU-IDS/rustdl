@@ -115,6 +115,8 @@ All notable changes to rustdl are documented here. Format is based on
   data value that only a count demands: `U ⊑ ≥1 d.K` with `≥1 d ⊑ T`, a domain on a
   super-property of `d`, or `∃d.K ⊑ T`. The tableau makes no node for such a value, so these rules
   did not fire. This also held where the count is `=n`, or one case of a union.
+  A `∀d.J` or a range `J` that holds beside the count is read as well: `U ⊑ ≥1 d.[0,9]`,
+  `U ⊑ ∀d.[0,1]` and `∃d.[0,1] ⊑ T` give `U ⊑ T`.
 - `classify --saturation-only` could leave out a subsumption that follows from a union, and which one
   changed from run to run. If several unions rule out the same pair of classes (`A ⊑ B ⊔ C`,
   `B ⊑ A ⊔ D`, with `A ⊓ B` empty), the saturation engine took that into account for only one of

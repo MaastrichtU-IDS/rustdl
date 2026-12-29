@@ -168,6 +168,82 @@ fn a_value_in_the_range_is_enough() {
     }
 }
 
+/// The value is in the range demanded and in what a `∀` allows. `$WIDE` alone is not enough.
+#[test]
+fn a_range_that_a_forall_narrows_is_enough() {
+    let demand = "SubClassOf(:U DataMinCardinality(1 :d $WIDE))";
+    let rule = "SubClassOf(DataSomeValuesFrom(:d $K) :T)";
+    let e_rule = "SubClassOf(DataSomeValuesFrom(:e $K) :T)";
+    for body in [
+        // No `∀` on this property, or one on a sub-property, or one that allows more.
+        format!("{demand} {rule} SubClassOf(:U DataAllValuesFrom(:e $K))"),
+        format!("{demand} {rule} SubDataPropertyOf(:e :d) SubClassOf(:U DataAllValuesFrom(:e $K))"),
+        format!("{demand} {rule} SubClassOf(:U DataAllValuesFrom(:d $WIDE))"),
+        format!("{demand} {rule} DataPropertyRange(:e $K)"),
+        format!("{demand} {rule} SubDataPropertyOf(:e :d) DataPropertyRange(:e $K)"),
+        // The `∀` holds in one case only, whichever that is.
+        format!("{demand} {rule} SubClassOf(:U ObjectUnionOf(:Q DataAllValuesFrom(:d $K)))"),
+        format!("{demand} {rule} SubClassOf(:U ObjectUnionOf(DataAllValuesFrom(:d $K) :Q))"),
+        // No value at all.
+        format!("{rule} SubClassOf(:U DataAllValuesFrom(:d $K))"),
+    ] {
+        assert!(!below(&body), "{body}");
+        assert!(satisfiable(&body), "{body}");
+    }
+    for body in [
+        format!("{demand} {rule} SubClassOf(:U DataAllValuesFrom(:d $K))"),
+        format!("{demand} {rule} DataPropertyRange(:d $K)"),
+        format!("{demand} {rule} SubDataPropertyOf(:d :e) DataPropertyRange(:e $K)"),
+        format!("{demand} {rule} SubDataPropertyOf(:d :e) SubClassOf(:U DataAllValuesFrom(:e $K))"),
+        format!(
+            "{demand} {e_rule} SubDataPropertyOf(:d :e) SubClassOf(:U DataAllValuesFrom(:d $K))"
+        ),
+        format!(
+            "{demand} {rule} SubClassOf(:U ObjectUnionOf(:A :B))
+            SubClassOf(:A DataAllValuesFrom(:d $K)) SubClassOf(:B DataAllValuesFrom(:d $K))"
+        ),
+        format!(
+            "SubClassOf(:U ObjectUnionOf(:A :B)) SubClassOf(:A DataMinCardinality(1 :d $WIDE))
+            SubClassOf(:B DataMinCardinality(2 :d $WIDE)) {rule} DataPropertyRange(:d $K)"
+        ),
+        format!(
+            "SubClassOf(:U ObjectUnionOf(:A :B)) SubClassOf(:A DataMinCardinality(1 :d $WIDE))
+            SubClassOf(:B DataMinCardinality(2 :d $WIDE)) {rule} SubDataPropertyOf(:d :e)
+            DataPropertyRange(:e $K)"
+        ),
+        // The `∀` stands in a union, and is a label.
+        format!(
+            "{demand} {rule} SubClassOf(:U ObjectUnionOf(:Q DataAllValuesFrom(:d $K)))
+            SubClassOf(:Q owl:Nothing)"
+        ),
+    ] {
+        assert!(below(&body), "{body}");
+    }
+    // Only one case has the `∀`, or only one has the value: its clash leaves the other.
+    let two = "SubClassOf(:U ObjectUnionOf(:A :B)) SubClassOf(:U ObjectUnionOf(:X :Y))";
+    let forall = "SubClassOf(:U DataMinCardinality(1 :d $WIDE))
+        SubClassOf(:U DataMinCardinality(1 :e $WIDE))
+        SubClassOf(:A DataAllValuesFrom(:d $K)) SubClassOf(:B DataAllValuesFrom(:e $K))";
+    let value = "SubClassOf(:U DataAllValuesFrom(:d $K)) SubClassOf(:U DataAllValuesFrom(:e $K))
+        SubClassOf(:A DataMinCardinality(1 :d $WIDE)) SubClassOf(:B DataMinCardinality(1 :e $WIDE))";
+    for (p, other, case) in [
+        ("d", "B", forall),
+        ("e", "A", forall),
+        ("d", "B", value),
+        ("e", "A", value),
+    ] {
+        let not_with = |c: &str| {
+            format!(
+                "SubClassOf(ObjectIntersectionOf(:{c} DataSomeValuesFrom(:{p} $K)) owl:Nothing)"
+            )
+        };
+        let body = format!("{two} {case} {} {}", not_with("X"), not_with("Y"));
+        assert!(satisfiable(&body), "{body}");
+        let none = format!("{body} SubClassOf(:{other} owl:Nothing)");
+        assert!(!satisfiable(&none), "{none}");
+    }
+}
+
 /// `U` is empty here, so it is below everything, with or without the rule.
 #[test]
 fn a_demand_that_cannot_be_met_stays_a_clash() {

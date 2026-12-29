@@ -364,8 +364,14 @@ fn the_second_search_changes_no_answer() {
     assert!(settled > 0, "the second search was never used");
 }
 
-/// Alone it does nothing: the check it needs is off.
-/// The frame's `C0`, asked for by the chain, implies `DEF` by something the wedge's clauses
+/// A frame whose first model of `C6` is invalid, and whose class `C0` occurs in it.
+const LOOP: &str = "SubObjectPropertyOf(:s ObjectInverseOf(:t)) SubObjectPropertyOf(:s :t)
+    SubClassOf(:C6 ObjectSomeValuesFrom(ObjectInverseOf(:s) :C6))
+    SubClassOf(:C6 ObjectAllValuesFrom(:s :C5)) SubClassOf(:C5 :C4)
+    SubClassOf(:C4 ObjectSomeValuesFrom(:t ObjectSomeValuesFrom(:t ObjectIntersectionOf(:C4 :C0))))
+    SubClassOf(:C5 ObjectMaxCardinality(1 :t)) SubClassOf(:C0 ObjectSomeValuesFrom(:r :C4))";
+
+/// [`LOOP`]'s `C0` implies `DEF` by something the wedge's clauses
 /// do not state: a repaired model of the clauses is then no answer, and neither are its
 /// labels for another class.
 #[test]
@@ -402,18 +408,13 @@ fn a_repaired_model_does_not_stand_for_what_the_clauses_leave_out() {
                 .to_owned(),
         ),
     ] {
-        let body = format!(
-            "{}\nSubClassOf(:C0 ObjectSomeValuesFrom(:r :C7))\n{extra}",
-            frame(Form::Subrole, 2)
-        );
-        let v = classify(name, &body, ON);
+        let v = classify(name, &format!("{LOOP}\n{extra}"), ON);
         assert!(found_invalid(&v), "{name}: {v}");
         // (An `Unsat` of the second search counts as well.)
         assert!(repaired(&v) > 0 || !stated, "{name}: {v}");
-        assert!(
-            has(&v, "C10", "DEF") || (has(&v, "C10", "C0") && has(&v, "C0", "DEF")),
-            "{name}: {v}"
-        );
+        // (`C6 ⊑ C0`. The deferred clause hides `C0 ⊑ DEF`, and says so.)
+        let found = has(&v, "C0", "DEF") || has(&v, "C6", "DEF");
+        assert!(found, "{name}: {v}");
     }
 }
 
@@ -421,6 +422,26 @@ fn found_invalid(v: &serde_json::Value) -> bool {
     v["wedge_block_validation"]["invalid"].as_u64().unwrap() > 0
 }
 
+/// With a nominal the check cannot judge a blocked model, and says so. So none is repaired or
+/// lent, and what the result rests on is never swapped for a model whose missing `ABox` facts
+/// go unreported.
+#[test]
+fn a_model_with_a_nominal_is_not_repaired_and_stays_blind() {
+    let body = format!(
+        "{}\nSubClassOf(:C0 ObjectSomeValuesFrom(:r :C7))
+         SubClassOf(:C0 ObjectSomeValuesFrom(:p ObjectOneOf(:a)))
+         ObjectPropertyAssertion(:p :a :b) ClassAssertion(:K :b)",
+        frame(Form::Subrole, 2)
+    );
+    let v = classify("nominal", &body, ON);
+    assert!(!found_invalid(&v), "{v}");
+    assert_eq!(repaired(&v), 0, "{v}");
+    let unjudged = &v["wedge_block_validation"]["unvalidatable"];
+    assert!(unjudged.as_u64().unwrap() > 0, "{v}");
+    assert_eq!(v["wedge_abox_blind"], true, "{v}");
+}
+
+/// Alone it does nothing: the check it needs is off.
 #[test]
 fn the_second_search_needs_the_flag() {
     let on = [("RUSTDL_WEDGE_INVALID_REPAIR", "1")];
@@ -555,18 +576,22 @@ fn snapshot_replay_is_not_used() {
 /// by it never asked for `C ⊑ DEF`. With any setting.
 #[test]
 fn a_class_that_counts_data_values_is_pruned_on_the_main_tableaus_labels() {
-    let body = |n: u32| {
+    let body = |n: u32, goal: &str| {
         format!(
             "SubClassOf(:C DataMinCardinality({n} :d)) SubClassOf(:B :C)
-             SubClassOf(:C ObjectUnionOf(DataAllValuesFrom(:d DatatypeRestriction(xsd:integer xsd:minInclusive \"0\"^^xsd:integer xsd:maxInclusive \"1\"^^xsd:integer)) :DEF))"
+             EquivalentClasses(:DEF ObjectIntersectionOf(:G :H))
+             SubClassOf(:C ObjectUnionOf(DataAllValuesFrom(:d DatatypeRestriction(xsd:integer xsd:minInclusive \"0\"^^xsd:integer xsd:maxInclusive \"1\"^^xsd:integer)) {goal}))"
         )
     };
-    for env in [&[][..], ON] {
-        let v = classify("datacount3", &body(3), env);
-        assert!(has(&v, "C", "DEF"), "{v}");
-        assert!(has(&v, "B", "C"), "{v}");
-        let v = classify("datacount2", &body(2), env);
-        assert!(!has(&v, "C", "DEF"), "{v}");
+    // `DEF` is a defined class: another part of `classify` asks for those.
+    for (goal, sup) in [(":G", "G"), ("ObjectIntersectionOf(:G :H)", "DEF")] {
+        for env in [&[][..], ON] {
+            let v = classify("datacount3", &body(3, goal), env);
+            assert!(has(&v, "C", sup), "{v}");
+            assert!(has(&v, "B", "C"), "{v}");
+            let v = classify("datacount2", &body(2, goal), env);
+            assert!(!has(&v, "C", sup), "{v}");
+        }
     }
 }
 

@@ -8513,7 +8513,12 @@ impl HyperCache {
                         } else {
                             Vec::new()
                         };
+                        // #896: labels borrowed from another class's model come with this
+                        // engine's own graph, but both graphs are free of nominals then:
+                        // a nominal is a gap in [`clauses_cover`], without which nothing
+                        // is lent. So neither model is blind.
                         let abox_blind = self.sat_is_abox_blind(&engine);
+                        debug_assert!(!abox_blind || self.verified_nodes.is_none());
                         if abox_blind && let Some(dp) = self.dprime_for(&engine) {
                             match dp.probe(&[c], self.hard_deadline) {
                                 Some(DPrimeAnswer {

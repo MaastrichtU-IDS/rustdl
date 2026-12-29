@@ -76,7 +76,8 @@ All notable changes to rustdl are documented here. Format is based on
   model. That answer is used only if it is a contradiction, or a model that passes the
   check of an ontology that its clauses state in full (`RUSTDL_WEDGE_INVALID_REPAIR=0`
   turns this off). `repaired` in `wedge_block_validation` counts those. The check itself no longer
-  matches the domain and range axioms of every property at every node.
+  matches the domain and range axioms of every property at every node. The text output of
+  `classify` now also says how many models the check could not judge.
 
 ### Fixed
 - `classify` no longer misses superclasses of a class that needs several values of a data

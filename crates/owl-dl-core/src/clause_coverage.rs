@@ -16,6 +16,7 @@ use crate::ontology::{Axiom, InternalOntology, SubRolePath};
 use std::collections::{BTreeSet, HashSet};
 
 /// What [`gaps`] cannot read off the ontology.
+#[allow(clippy::struct_excessive_bools)] // independent facts, each read once
 pub struct Clausified<'a> {
     /// What the clausifier was given: the ontology with what was added for the wedge.
     pub given: &'a InternalOntology,
@@ -111,7 +112,9 @@ impl Scan<'_> {
                     SubRolePath::Role(r) => self.role(*r),
                     SubRolePath::Chain(rs) => {
                         self.note(unencoded_chains, "role chain not encoded");
-                        rs.iter().for_each(|&r| self.role(r));
+                        for &r in rs {
+                            self.role(r);
+                        }
                     }
                 }
             }
@@ -120,7 +123,9 @@ impl Scan<'_> {
                 self.role(*r);
             }
             Axiom::EquivalentObjectProperties(rs) | Axiom::DisjointObjectProperties(rs) => {
-                rs.iter().for_each(|&r| self.role(r));
+                for &r in rs {
+                    self.role(r);
+                }
             }
             Axiom::InverseObjectProperties(r, s) => {
                 self.role(*r);

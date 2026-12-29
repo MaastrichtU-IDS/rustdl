@@ -7,8 +7,8 @@ use anyhow::{Result, bail};
 use horned_owl::curie::PrefixMapping;
 use horned_owl::io::ofn::writer::write as write_ofn;
 use horned_owl::model::{
-    Build, ClassExpression, Component, Individual, MutableOntology, NamedIndividual, RcStr,
-    SubClassOf,
+    Build, ClassExpression, Component, EquivalentClasses, Individual, MutableOntology,
+    NamedIndividual, RcStr, SubClassOf,
 };
 use horned_owl::ontology::component_mapped::RcComponentMappedOntology;
 use horned_owl::ontology::set::SetOntology;
@@ -2103,11 +2103,20 @@ pub(crate) struct JustificationJson {
 /// anti-fabrication), written with the SOURCE ontology's `PrefixMapping` so
 /// prefixes round-trip on reparse. Shared by `justify --json`'s
 /// per-justification rendering and `prove --json`'s per-node/fallback
-/// rendering.
+/// rendering. RDF can hold a `DisjointUnion(C D)` with the one member `D`. OFN cannot, and
+/// the writer leaves it out, so it is written as what it says: `EquivalentClasses(C D)`.
 fn axioms_to_ofn_doc(axioms: &[Component<RcStr>], pm: &PrefixMapping) -> String {
     let mut so: SetOntology<RcStr> = SetOntology::new();
     for ax in axioms {
-        so.insert(ax.clone());
+        so.insert(match ax {
+            Component::DisjointUnion(du) if du.1.len() == 1 => {
+                Component::EquivalentClasses(EquivalentClasses(vec![
+                    ClassExpression::Class(du.0.clone()),
+                    du.1[0].clone(),
+                ]))
+            }
+            _ => ax.clone(),
+        });
     }
     let cmo: RcComponentMappedOntology = so.into();
     let mut buf: Vec<u8> = Vec::new();

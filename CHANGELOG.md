@@ -117,6 +117,9 @@ All notable changes to rustdl are documented here. Format is based on
   did not fire. This also held where the count is `=n`, or one case of a union.
   A `∀d.J` or a range `J` that holds beside the count is read as well: `U ⊑ ≥1 d.[0,9]`,
   `U ⊑ ∀d.[0,1]` and `∃d.[0,1] ⊑ T` give `U ⊑ T`.
+- `justify --laconic` and the JSON of `justify` and `prove` keep a `DisjointUnion` that has one
+  member (`DisjointUnion(A B B)`, or `owl:disjointUnionOf` with one class in RDF). It says `A ≡ B` and is
+  written that way. Before, the justification in the JSON was an empty ontology.
 - `individuals` (Python: `same_individuals`, `different_individuals`) reports an inconsistent ontology
   as an error, as the other commands do. It checked the ontology only after its own search had found a
   pair, so it printed empty lists for many inconsistent ontologies, and could list a pair as both the same

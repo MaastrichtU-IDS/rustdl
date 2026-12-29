@@ -82,7 +82,8 @@ All notable changes to rustdl are documented here. Format is based on
 - `RUSTDL_WEDGE_DISTRUST_INVALID=1` (off by default) stops `classify`, `consistent`,
   `realize` and the queries from trusting a hypertableau model that fails the block check.
   The main tableau decides instead, and a cut is reported as `incomplete`. This finds
-  subsumptions and empty classes that are otherwise missed without a sign (#896). `=2`
+  subsumptions and empty classes that are otherwise missed without a sign (#896). In
+  `classify` the retries that fail get 20 s in all, also in a run without any time limit. `=2`
   also checks models the block check cannot judge (#892), which can be slow. Ontologies
   with nominals can still lose answers at either level. Before the main tableau is asked,
   the hypertableau searches once more, with a limit, without the blocks that broke its
@@ -91,8 +92,31 @@ All notable changes to rustdl are documented here. Format is based on
   turns this off). `repaired` in `wedge_block_validation` counts those. The check itself no longer
   matches the domain and range axioms of every property at every node. The text output of
   `classify` now also says how many models the check could not judge.
+- `RUSTDL_WEDGE_DISTRUST_GAPS=1` (off by default, used with `RUSTDL_WEDGE_DISTRUST_INVALID`)
+  also lets the main tableau decide where the hypertableau's model touches something that
+  its clauses leave out, such as an axiom with too many cases or a data range. `=2` adds
+  nominals, `=3` also models that the block check cannot judge. These retries get 2 s per
+  run in all, also in a run without any time limit; what is not decided by then is reported as `incomplete`, and the text output of
+  `classify` says so in a line of its own. `uncovered` in `wedge_block_validation` counts
+  those models.
+- `RUSTDL_ID_SHALLOW_MATCHES=N` (off by default): the first, shallow searches for a class
+  pair end after `N` clause matches instead of 5 ms, so the machine's load no longer
+  chooses which of these searches answers. The limits per pair and per run still count time.
 
 ### Fixed
+- `data_case_split_risk` is now also set where a class condition counts data values, such as
+  `SubClassOf(DataMaxCardinality(0 :d K) :T)` or `SubClassOf(DataMinCardinality(1 :d K) :T)`,
+  and something else in the ontology limits or demands values of `:d`; also where
+  `DataMaxCardinality(n :d K)` is one member of a union, a filler, or a superclass of a
+  complex class; and where `DataMinCardinality(n :d K)` stands in such a place, or holds of an
+  individual, and something follows from having any value of `:d` or limits its values to
+  another range. `classify` can miss subclasses there, and gave no sign of it.
+- `subclass`, `sat` and the pairs that `classify` tests in the tableau now find what follows from a
+  data value that only a count demands: `U ⊑ ≥1 d.K` with `≥1 d ⊑ T`, a domain on a
+  super-property of `d`, or `∃d.K ⊑ T`. The tableau makes no node for such a value, so these rules
+  did not fire. This also held where the count is `=n`, or one case of a union.
+  A `∀d.J` or a range `J` that holds beside the count is read as well: `U ⊑ ≥1 d.[0,9]`,
+  `U ⊑ ∀d.[0,1]` and `∃d.[0,1] ⊑ T` give `U ⊑ T`.
 - `classify --saturation-only` could leave out a subsumption that follows from a union, and which one
   changed from run to run. If several unions rule out the same pair of classes (`A ⊑ B ⊔ C`,
   `B ⊑ A ⊔ D`, with `A ⊓ B` empty), the saturation engine took that into account for only one of

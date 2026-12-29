@@ -82,10 +82,10 @@ pub use graph::{CompletionGraph, DepSet, Node, NodeId};
 pub use regime::{BlockingProfile, NonSimpleRoles};
 pub use replay::{ReplayVerdict, replay_with_neg_sup, replay_with_neg_sup_full_rerun};
 pub use rules::{
-    RuleOutcome, apply_and, apply_concept_rules, apply_deferred_concept_or_rules,
-    apply_deferred_or_residuals, apply_exists, apply_forall, apply_max, apply_min,
-    apply_nominal_assignment, apply_nominal_rules, apply_residual_gcis, apply_role_axioms,
-    apply_role_chains, apply_role_rules, apply_self_restriction,
+    RuleOutcome, apply_and, apply_concept_rules, apply_data_min_role_rules,
+    apply_deferred_concept_or_rules, apply_deferred_or_residuals, apply_exists, apply_forall,
+    apply_max, apply_min, apply_nominal_assignment, apply_nominal_rules, apply_residual_gcis,
+    apply_role_axioms, apply_role_chains, apply_role_rules, apply_self_restriction,
 };
 pub use saturate::{SaturationResult, saturate, verify_node_local_clash};
 pub use search::{SearchVerdict, search};
@@ -332,6 +332,13 @@ pub struct TableauContext<'pool, 'tbox, 'hier> {
     /// [`Self::set_dkey_ranges`] from the rule loop it already runs (it is called per
     /// tableau, so no pool scan); the pre-filter reads it in O(1).
     dkey_roles: HashSet<RoleId>,
+    /// The role rules that read an edge from its target, if there are data ranges. For
+    /// [`crate::apply_data_min_role_rules`]; built with `dkey_roles`.
+    value_role_rules: Vec<owl_dl_core::RoleRule>,
+    /// The role rules that give an edge's target a `¬G` or `⊥`, if there are data ranges:
+    /// absorption writes `X ⊓ ∃d.K ⊑ ⊥` as `X ⊑ ∀d.¬K` in this form. For
+    /// `data_min_filter_clash`; built with `dkey_roles`.
+    value_filter_rules: Vec<owl_dl_core::RoleRule>,
     /// Anywhere (pairwise) blocking toggle. When `true`, [`Self::is_blocked`]
     /// scopes the pair-blocking candidate `x'` to ANY earlier-created
     /// non-excluded node instead of only tree-ancestors of `y`. Cached once at
@@ -527,6 +534,8 @@ impl<'pool> TableauContext<'pool, 'static, 'static> {
             int_value_keys: false,
             dkey_guarded_rules: HashMap::new(),
             dkey_roles: HashSet::new(),
+            value_role_rules: Vec::new(),
+            value_filter_rules: Vec::new(),
             anywhere_blocking: anywhere_blocking_enabled(),
             parent_eq_blocking: tableau_parent_eq_block_enabled(),
             generate_last: tableau_generate_last_enabled(),
@@ -602,6 +611,8 @@ impl<'pool, 'tbox> TableauContext<'pool, 'tbox, 'static> {
             int_value_keys: false,
             dkey_guarded_rules: HashMap::new(),
             dkey_roles: HashSet::new(),
+            value_role_rules: Vec::new(),
+            value_filter_rules: Vec::new(),
             anywhere_blocking: anywhere_blocking_enabled(),
             parent_eq_blocking: tableau_parent_eq_block_enabled(),
             generate_last: tableau_generate_last_enabled(),
@@ -682,6 +693,8 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
             int_value_keys: false,
             dkey_guarded_rules: HashMap::new(),
             dkey_roles: HashSet::new(),
+            value_role_rules: Vec::new(),
+            value_filter_rules: Vec::new(),
             anywhere_blocking: anywhere_blocking_enabled(),
             parent_eq_blocking: tableau_parent_eq_block_enabled(),
             generate_last: tableau_generate_last_enabled(),
@@ -731,6 +744,17 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
         self.dkey_unguarded_rules.clear();
         self.dkey_guarded_rules.clear();
         self.dkey_roles.clear();
+        self.value_role_rules.clear();
+        self.value_filter_rules.clear();
+        if let Some(t) = self.tbox.filter(|_| !self.dkey_ranges.is_empty()) {
+            let backward = t.role_rules.iter().filter(|r| r.role.is_inverse());
+            self.value_role_rules.extend(backward.copied());
+            let filters = t.role_rules.iter().filter(|r| {
+                let target = self.pool.get(r.target_label);
+                !r.role.is_inverse() && matches!(target, ConceptExpr::Bot | ConceptExpr::Not(_))
+            });
+            self.value_filter_rules.extend(filters.copied());
+        }
         if let Some(tbox) = self.tbox {
             for rule in &tbox.role_rules {
                 let Role::Named(rid) = rule.role else {
@@ -1159,6 +1183,20 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
             }
         }
         false
+    }
+
+    /// Whether the named class `sub` is, or is told to be, a `sup`.
+    pub(crate) fn told_class_of(&self, sub: ConceptId, sup: owl_dl_core::ClassId) -> bool {
+        let owl_dl_core::ConceptExpr::Atomic(sub) = self.pool.get(sub) else {
+            return false;
+        };
+        let is_sup = |&c: &ConceptId| matches!(self.pool.get(c), owl_dl_core::ConceptExpr::Atomic(id) if *id == sup);
+        *sub == sup
+            || self
+                .told_super_closure
+                .get_or_init(|| self.build_told_super_closure())
+                .get(sub)
+                .is_some_and(|supers| supers.iter().any(is_sup))
     }
 
     /// Build the transitive told-subsumer closure over atomic classes from the
@@ -3974,8 +4012,121 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
         // subset is `Unsat` on the full set ⇒ sound (under-collection only
         // misses clashes, never false-clashes).
         self.concrete_domain_clash(node)
+            .or_else(|| self.data_min_filter_clash(node))
             .or_else(|| self.string_value_clash(node))
             .or_else(|| self.integer_value_clash(node))
+    }
+
+    /// The data ranges that hold a value which `≥n d.K` (`n ≥ 1`, the label at `min_at`)
+    /// needs at `node`: `K` itself, first, and each `F` of an `∀e.F` with `d ⊑ e`, which is
+    /// a label or a role rule. With each the labels it rests on: the `≥n`, and the `∀` or
+    /// the rule's guard (the range of a property has none).
+    pub(crate) fn counted_value_ranges(
+        &self,
+        node: NodeId,
+        min_at: usize,
+        role: Role,
+        range: ConceptId,
+    ) -> Vec<(ConceptId, crate::graph::DepSet)> {
+        let n = self.graph.node(node);
+        let min_deps = &n.label_deps[min_at];
+        let mut out = vec![(range, min_deps.clone())];
+        for (&wide, targets) in &self.dkey_unguarded_rules {
+            if self.edge_satisfies(role, Role::Named(wide)) {
+                out.extend(targets.iter().map(|&f| (f, min_deps.clone())));
+            }
+        }
+        for (at, &label) in n.labels().iter().enumerate() {
+            let mut add = |wide: Role, f: ConceptId| {
+                if self.edge_satisfies(role, wide) && self.dkey_range_of(f).is_some() {
+                    out.push((f, crate::deps::union(min_deps, &n.label_deps[at])));
+                }
+            };
+            match self.pool.get(label) {
+                &ConceptExpr::All(wide, f) => add(wide, f),
+                ConceptExpr::Atomic(guard) => {
+                    for &(wide, f) in self.dkey_guarded_rules.get(guard).into_iter().flatten() {
+                        add(Role::Named(wide), f);
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// `≥n d.K` over a data range `K` (`n ≥ 1`) against `∀e.¬G` or `∀e.⊥`, with `d ⊑ e` and
+    /// `K`, or another range that holds the value ([`Self::counted_value_ranges`]), told to
+    /// be a `G`. The value in `K` that the `≥n` needs has no node (see
+    /// [`crate::apply_data_min_role_rules`]), so neither `apply_forall` nor
+    /// `apply_role_rules` meets it, and the counting reads no `¬G`. The `∀` is a label, or a
+    /// role rule whose guard is one. The labels read contradict each other, so the clash
+    /// depends on them and on nothing else.
+    fn data_min_filter_clash(&self, node: NodeId) -> Option<crate::graph::DepSet> {
+        if self.dkey_ranges.is_empty() {
+            return None;
+        }
+        let n = self.graph.node(node);
+        let labels = || n.labels().iter().map(|&c| self.pool.get(c)).enumerate();
+        for (min_at, min) in labels() {
+            let &ConceptExpr::Min(1.., role, range) = min else {
+                continue;
+            };
+            if self.dkey_range_of(range).is_none() {
+                continue;
+            }
+            // `∀wide.¬G` or `∀wide.⊥`: the outer `None` is anything else, the inner one `⊥`.
+            let excluded = |wide: Role, filler: ConceptId| {
+                let class = match self.pool.get(filler) {
+                    ConceptExpr::Bot => None,
+                    ConceptExpr::Not(g) => match self.pool.get(*g) {
+                        ConceptExpr::Atomic(g) => Some(*g),
+                        _ => return None,
+                    },
+                    _ => return None,
+                };
+                self.edge_satisfies(role, wide).then_some(class)
+            };
+            let mut filters = Vec::new();
+            for (at, label) in labels() {
+                let deps = &n.label_deps[at];
+                match *label {
+                    ConceptExpr::All(wide, filler) => {
+                        filters.extend(excluded(wide, filler).map(|g| (g, Some(deps))));
+                    }
+                    ConceptExpr::Atomic(class) => {
+                        let rules = self.value_filter_rules.iter();
+                        filters.extend(
+                            rules
+                                .filter(|r| r.guard == Some(class))
+                                .filter_map(|r| excluded(r.role, r.target_label))
+                                .map(|g| (g, Some(deps))),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            let everywhere = self.value_filter_rules.iter().filter(|r| r.guard.is_none());
+            filters.extend(
+                everywhere
+                    .filter_map(|r| excluded(r.role, r.target_label))
+                    .map(|g| (g, None)),
+            );
+            if filters.is_empty() {
+                continue;
+            }
+            for (range, range_deps) in self.counted_value_ranges(node, min_at, role, range) {
+                for &(class, deps) in &filters {
+                    if class.is_none_or(|g| self.told_class_of(range, g)) {
+                        return Some(match deps {
+                            Some(deps) => crate::deps::union(&range_deps, deps),
+                            None => range_deps,
+                        });
+                    }
+                }
+            }
+        }
+        None
     }
 
     /// #767: all integer enumeration labels on this witness constrain one value.
@@ -7906,6 +8057,75 @@ mod tests {
         assert!(!ctx.graph().node(m).has_label(not_dkey));
     }
 
+    /// #896: a value of a data range that is demanded by count fires what reads its edge from
+    /// the value, for the demanded range only, and for no count of zero.
+    #[test]
+    fn a_counted_data_value_fires_rules_on_its_range_only() {
+        let mut pool = ConceptPool::new();
+        let d = Role::named(RoleId::new(0));
+        let (range, other) = (ClassId::new(1), ClassId::new(2));
+        let key = pool.atomic(range);
+        let not_key = pool.not(key);
+        let bot = pool.bot();
+        let t = pool.atomic(ClassId::new(3));
+        let one = pool.min(1, d, key);
+        let zero = pool.min(0, d, key);
+        let none = pool.all(d, not_key);
+        let nothing = pool.all(d, bot);
+        let any = owl_dl_datatypes::CardRange::Int(owl_dl_datatypes::IntInterval {
+            min: None,
+            max: None,
+        });
+        for (guard, demand, fires) in [
+            (None, one, true),
+            (Some(range), one, true),
+            (Some(other), one, false),
+            (None, zero, false),
+        ] {
+            let tbox = AbsorbedTBox {
+                role_rules: vec![RoleRule {
+                    role: d.flip(),
+                    guard,
+                    target_label: t,
+                }],
+                ..AbsorbedTBox::default()
+            };
+            let mut ctx = TableauContext::with_tbox(&pool, &tbox);
+            ctx.set_dkey_ranges(HashMap::from([(range, any.clone())]));
+            let n = ctx.new_node();
+            ctx.add_label(n, demand);
+            let _ = crate::rules::apply_data_min_role_rules(&mut ctx, n);
+            assert_eq!(ctx.graph().node(n).has_label(t), fires, "{guard:?}");
+        }
+        for (demand, filter, clash) in [
+            (one, none, true),
+            (one, nothing, true),
+            (zero, none, false),
+            (zero, nothing, false),
+        ] {
+            let mut ctx = TableauContext::new(&pool);
+            ctx.set_dkey_ranges(HashMap::from([(range, any.clone())]));
+            let n = ctx.new_node();
+            ctx.add_label(n, demand);
+            ctx.add_label(n, filter);
+            assert_eq!(ctx.data_min_filter_clash(n).is_some(), clash);
+        }
+        // `⊤ ⊑ ∀d.¬K` as a role rule.
+        let tbox = AbsorbedTBox {
+            role_rules: vec![RoleRule {
+                role: d,
+                guard: None,
+                target_label: not_key,
+            }],
+            ..AbsorbedTBox::default()
+        };
+        let mut ctx = TableauContext::with_tbox(&pool, &tbox);
+        ctx.set_dkey_ranges(HashMap::from([(range, any)]));
+        let n = ctx.new_node();
+        ctx.add_label(n, one);
+        assert!(ctx.data_min_filter_clash(n).is_some());
+    }
+
     /// #498 (A2): a merge reads the `Nominal` label's deps where the label is when
     /// it merges. `fresh` names `m` (decision d0) and `a` (decision d1); the first
     /// merge moves `{a}` onto `m`'s node and adds d0 to it, so the second merge, of
@@ -9597,10 +9817,42 @@ pub fn wedge_invalid_repair_enabled() -> bool {
     std::env::var_os("RUSTDL_WEDGE_INVALID_REPAIR").is_none_or(|v| v != "0")
 }
 
+/// #896 `RUSTDL_WEDGE_DISTRUST_GAPS` (default OFF): which gaps in the wedge's clauses
+/// count ([`owl_dl_core::clause_coverage::GapCheck`]). It does nothing without
+/// [`wedge_distrust_invalid_enabled`]. `classify` and the subsumption queries then also
+/// drop a wedge `Sat` whose graph touches such a gap, as they drop an invalid one: the
+/// main tableau decides. `=1` leaves nominals out and `=2` has them too. `=3` also drops a
+/// `Sat` that the block check could not judge. With `=any` a gap anywhere in the ontology
+/// is enough (to measure what telling them apart is worth).
+#[must_use]
+pub fn wedge_distrust_gaps() -> Option<owl_dl_core::clause_coverage::GapLevel> {
+    use owl_dl_core::clause_coverage::GapLevel;
+    match std::env::var_os("RUSTDL_WEDGE_DISTRUST_GAPS")?.to_str()? {
+        "1" => Some(GapLevel::AllButNominals),
+        "2" => Some(GapLevel::All),
+        "3" => Some(GapLevel::AllAndUnjudged),
+        "any" => Some(GapLevel::EvenUntouched),
+        _ => None,
+    }
+}
+
+/// Whether [`wedge_distrust_gaps`] also drops what the block check could not judge.
+#[must_use]
+pub fn wedge_distrust_unjudged_enabled() -> bool {
+    use owl_dl_core::clause_coverage::GapLevel::AllAndUnjudged;
+    wedge_distrust_gaps() == Some(AllAndUnjudged)
+}
+
+/// Whether [`wedge_distrust_gaps`] is on.
+#[must_use]
+pub fn wedge_distrust_gaps_enabled() -> bool {
+    wedge_distrust_gaps().is_some()
+}
+
 /// #661: process-wide counts of [`wedge_block_validate_enabled`]'s verdicts. The CLI runs
 /// one command per process and reports them.
-static WEDGE_BLOCK_COUNTS: [std::sync::atomic::AtomicU64; 8] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 8];
+static WEDGE_BLOCK_COUNTS: [std::sync::atomic::AtomicU64; 10] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 10];
 
 /// #661: the verdicts of `RUSTDL_WEDGE_BLOCK_VALIDATE` over this process, cumulative.
 /// All zero with the flag off.
@@ -9630,6 +9882,12 @@ pub struct WedgeBlockValidation {
     /// answer that was used ([`wedge_invalid_repair_enabled`]), and those of a class
     /// that a model found that way already has at some node. Counted in `invalid` too.
     pub repaired: u64,
+    /// #896: exits not counted in `invalid` that were dropped because the graph touches
+    /// something the clauses leave out ([`wedge_distrust_gaps_enabled`]), or because the
+    /// check could not judge it ([`wedge_distrust_unjudged_enabled`]).
+    pub uncovered: u64,
+    /// Of `unvalidatable`, those in `uncovered`. The others were trusted.
+    pub unvalidatable_dropped: u64,
 }
 
 /// #661: [`WedgeBlockValidation`] so far.
@@ -9646,11 +9904,19 @@ pub fn wedge_block_validation() -> WedgeBlockValidation {
         not_star_exits: c(5),
         back_readable_exits: c(6),
         repaired: c(7),
+        uncovered: c(8),
+        unvalidatable_dropped: c(9),
     }
 }
 
 pub(crate) fn note_wedge_model_repaired() {
     WEDGE_BLOCK_COUNTS[7].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Count one [`WedgeBlockValidation::uncovered`]; `unjudged`: an `unvalidatable` one.
+pub fn note_wedge_model_uncovered(unjudged: bool) {
+    WEDGE_BLOCK_COUNTS[8].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    WEDGE_BLOCK_COUNTS[9].fetch_add(u64::from(unjudged), std::sync::atomic::Ordering::Relaxed);
 }
 
 pub(crate) fn note_wedge_block_verdict(

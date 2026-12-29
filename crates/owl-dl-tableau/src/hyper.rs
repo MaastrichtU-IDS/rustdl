@@ -1002,6 +1002,9 @@ pub struct SearchStats {
     /// #896: the `Sat` graph was found not to be a model, under
     /// `RUSTDL_WEDGE_DISTRUST_INVALID` (set by the reasoner; `false` with the flag off).
     pub invalid_model: bool,
+    /// #896: that graph touches something the clauses leave out, under
+    /// `RUSTDL_WEDGE_DISTRUST_GAPS` (set by the reasoner).
+    pub uncovered_model: bool,
     /// #667 D': the blind model touches an individual with `ABox` facts (set by the
     /// reasoner alongside `abox_blind`). Only such a model can change on the full `ABox`.
     pub dprime_relevant: bool,
@@ -1350,7 +1353,7 @@ pub struct HyperEngine<'c> {
     /// #896: use a `Sat` of that search, too.
     repaired_sat: bool,
     /// #896: the clause matches ([`SearchStats::match_attempts`]) after which this search
-    /// gives up.
+    /// gives up ([`Self::stop_after_matches`]).
     most_matches: u64,
     /// #896: this is that second search ([`Self::repair_blocks`]): the nodes that only a
     /// pair the block check cannot object to may block ([`Self::blocks_equally`]). An entry
@@ -3345,7 +3348,8 @@ impl<'c> HyperEngine<'c> {
         again.set_block_guards(engine.block_guards);
         again.equal_only = Some(Vec::new());
         let first = engine.stats.match_attempts.max(LEAST_REPAIR_MATCHES);
-        again.most_matches = first.saturating_mul(MOST_REPAIR_MATCHES);
+        let most = first.saturating_mul(MOST_REPAIR_MATCHES);
+        again.most_matches = most.min(again.most_matches);
         let slice_end = budget.map(|slice| Instant::now() + slice);
         let answer = decide(&mut again, earlier(slice_end, hard));
         let model = engine.repaired_sat
@@ -11589,6 +11593,29 @@ impl<'c> HyperEngine<'c> {
         out.sort_unstable();
         out.dedup();
         out
+    }
+
+    /// #896: the labels and roles of this graph, to tell which parts of the ontology it
+    /// touches. Pruned nodes are included: that can only make it touch more.
+    #[must_use]
+    pub fn touched(&self) -> owl_dl_core::clause_coverage::Graph<'_> {
+        let live = |&(i, _): &(usize, &HyperNode)| {
+            let n = HNode(u32::try_from(i).unwrap_or(u32::MAX));
+            self.resolve(n) == n
+        };
+        let nodes = || self.nodes.iter().enumerate().filter(live);
+        owl_dl_core::clause_coverage::Graph::new(
+            nodes().map(|(_, n)| n.labels.as_slice()).collect(),
+            nodes()
+                .flat_map(|(_, n)| n.edges.iter().chain(&n.preds))
+                .map(|(r, _)| r.role_id())
+                .collect(),
+        )
+    }
+
+    /// Give up ([`HyperResult::Stalled`]) after this many clause matches.
+    pub fn stop_after_matches(&mut self, most: u64) {
+        self.most_matches = most;
     }
 
     /// The seed (root) node — node `0`, where [`Self::new`] asserts the

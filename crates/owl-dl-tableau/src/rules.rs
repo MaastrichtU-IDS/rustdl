@@ -424,6 +424,67 @@ pub fn apply_role_rules(ctx: &mut TableauContext<'_, '_, '_>, node: NodeId) -> R
     }
 }
 
+/// `≥n d.K` over a data range `K` (`n ≥ 1`) fires the role rules that read a `d`-edge from
+/// its value back to its source.
+///
+/// [`apply_min`] makes no node for the values of a data range (they are counted, not
+/// built), so [`apply_role_rules`] never sees the edge. An absorbed `∃d.⊤ ⊑ T`, which is the
+/// rule `⊤ ⊑ ∀d⁻.T`, stayed silent on a node with `≥1 d.K`.
+///
+/// Sound: in every model of the branch the node's element `x` has a `d`-value `v` in `K`,
+/// whatever `n ≥ 1` is and whatever the hierarchy, a `≤` or a disjointness say about the
+/// others. If no such `v` can exist (`K` too small, `≤0 d`), the branch has no model, and
+/// every consequence is right. `d ⊑ e` makes `x` an `e⁻`-neighbour of `v`, so a rule
+/// `G ⊑ ∀e⁻.T` with `v` in `G` gives `x : T`. `v` is known to be in `K`, in the `F` of each
+/// `∀e.F` at the node, and in what these are told to be, and in no other class.
+///
+/// Deps: the rules hold everywhere and `v` exists because of the `≥n` label alone, so the
+/// conclusion depends on exactly what that label depends on, and on the `∀` where `F` was
+/// used. When a branch that added a label is undone, the trail takes the conclusion with it.
+pub fn apply_data_min_role_rules(
+    ctx: &mut TableauContext<'_, '_, '_>,
+    node: NodeId,
+) -> RuleOutcome {
+    if ctx.value_role_rules.is_empty() {
+        return RuleOutcome::NoChange;
+    }
+    let pending: Vec<(ConceptId, DepSet)> = {
+        let n = ctx.graph().node(node);
+        let mut out = Vec::new();
+        for (pos, &c) in n.labels().iter().enumerate() {
+            let &ConceptExpr::Min(count, role, range) = ctx.pool().get(c) else {
+                continue;
+            };
+            if count == 0 || ctx.dkey_range_of(range).is_none() {
+                continue;
+            }
+            let ranges = ctx.counted_value_ranges(node, pos, role, range);
+            for rule in &ctx.value_role_rules {
+                if !ctx.edge_satisfies(role.flip(), rule.role) {
+                    continue;
+                }
+                let within = |r: &&(ConceptId, DepSet)| match rule.guard {
+                    None => true,
+                    Some(guard) => ctx.told_class_of(r.0, guard),
+                };
+                if let Some((_, deps)) = ranges.iter().find(within) {
+                    out.push((rule.target_label, deps.clone()));
+                }
+            }
+        }
+        out
+    };
+    let mut applied = false;
+    for (c, deps) in pending {
+        applied |= ctx.add_label_with_deps(node, c, &deps);
+    }
+    if applied {
+        RuleOutcome::Applied
+    } else {
+        RuleOutcome::NoChange
+    }
+}
+
 /// Residual-GCI family: add every *eager* `⊤ ⊑ φ` body that
 /// survived absorption to every node's label set. A data value is no `owl:Thing`, so
 /// it gets none of them (#915).

@@ -108,6 +108,10 @@ All notable changes to rustdl are documented here. Format is based on
   and something else in the ontology limits or demands values of `:d`; also where
   `DataMaxCardinality(n :d K)` is one member of a union, a filler, or a superclass of a
   complex class. `classify` can miss subclasses there, and gave no sign of it.
+- `subclass`, `sat` and the pairs that `classify` tests in the tableau now find what follows from a
+  data value that only a count demands: `U ⊑ ≥1 d.K` with `≥1 d ⊑ T`, a domain on a
+  super-property of `d`, or `∃d.K ⊑ T`. The tableau makes no node for such a value, so these rules
+  did not fire. This also held where the count is `=n`, or one case of a union.
 - `classify --saturation-only` could leave out a subsumption that follows from a union, and which one
   changed from run to run. If several unions rule out the same pair of classes (`A ⊑ B ⊔ C`,
   `B ⊑ A ⊔ D`, with `A ⊓ B` empty), the saturation engine took that into account for only one of

@@ -82,10 +82,10 @@ pub use graph::{CompletionGraph, DepSet, Node, NodeId};
 pub use regime::{BlockingProfile, NonSimpleRoles};
 pub use replay::{ReplayVerdict, replay_with_neg_sup, replay_with_neg_sup_full_rerun};
 pub use rules::{
-    RuleOutcome, apply_and, apply_concept_rules, apply_deferred_concept_or_rules,
-    apply_deferred_or_residuals, apply_exists, apply_forall, apply_max, apply_min,
-    apply_nominal_assignment, apply_nominal_rules, apply_residual_gcis, apply_role_axioms,
-    apply_role_chains, apply_role_rules, apply_self_restriction,
+    RuleOutcome, apply_and, apply_concept_rules, apply_data_min_role_rules,
+    apply_deferred_concept_or_rules, apply_deferred_or_residuals, apply_exists, apply_forall,
+    apply_max, apply_min, apply_nominal_assignment, apply_nominal_rules, apply_residual_gcis,
+    apply_role_axioms, apply_role_chains, apply_role_rules, apply_self_restriction,
 };
 pub use saturate::{SaturationResult, saturate, verify_node_local_clash};
 pub use search::{SearchVerdict, search};
@@ -332,6 +332,13 @@ pub struct TableauContext<'pool, 'tbox, 'hier> {
     /// [`Self::set_dkey_ranges`] from the rule loop it already runs (it is called per
     /// tableau, so no pool scan); the pre-filter reads it in O(1).
     dkey_roles: HashSet<RoleId>,
+    /// The role rules that read an edge from its target, if there are data ranges. For
+    /// [`crate::apply_data_min_role_rules`]; built with `dkey_roles`.
+    value_role_rules: Vec<owl_dl_core::RoleRule>,
+    /// The role rules that give an edge's target a `¬G` or `⊥`, if there are data ranges:
+    /// absorption writes `X ⊓ ∃d.K ⊑ ⊥` as `X ⊑ ∀d.¬K` in this form. For
+    /// `data_min_filter_clash`; built with `dkey_roles`.
+    value_filter_rules: Vec<owl_dl_core::RoleRule>,
     /// Anywhere (pairwise) blocking toggle. When `true`, [`Self::is_blocked`]
     /// scopes the pair-blocking candidate `x'` to ANY earlier-created
     /// non-excluded node instead of only tree-ancestors of `y`. Cached once at
@@ -527,6 +534,8 @@ impl<'pool> TableauContext<'pool, 'static, 'static> {
             int_value_keys: false,
             dkey_guarded_rules: HashMap::new(),
             dkey_roles: HashSet::new(),
+            value_role_rules: Vec::new(),
+            value_filter_rules: Vec::new(),
             anywhere_blocking: anywhere_blocking_enabled(),
             parent_eq_blocking: tableau_parent_eq_block_enabled(),
             generate_last: tableau_generate_last_enabled(),
@@ -602,6 +611,8 @@ impl<'pool, 'tbox> TableauContext<'pool, 'tbox, 'static> {
             int_value_keys: false,
             dkey_guarded_rules: HashMap::new(),
             dkey_roles: HashSet::new(),
+            value_role_rules: Vec::new(),
+            value_filter_rules: Vec::new(),
             anywhere_blocking: anywhere_blocking_enabled(),
             parent_eq_blocking: tableau_parent_eq_block_enabled(),
             generate_last: tableau_generate_last_enabled(),
@@ -682,6 +693,8 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
             int_value_keys: false,
             dkey_guarded_rules: HashMap::new(),
             dkey_roles: HashSet::new(),
+            value_role_rules: Vec::new(),
+            value_filter_rules: Vec::new(),
             anywhere_blocking: anywhere_blocking_enabled(),
             parent_eq_blocking: tableau_parent_eq_block_enabled(),
             generate_last: tableau_generate_last_enabled(),
@@ -731,6 +744,17 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
         self.dkey_unguarded_rules.clear();
         self.dkey_guarded_rules.clear();
         self.dkey_roles.clear();
+        self.value_role_rules.clear();
+        self.value_filter_rules.clear();
+        if let Some(t) = self.tbox.filter(|_| !self.dkey_ranges.is_empty()) {
+            let backward = t.role_rules.iter().filter(|r| r.role.is_inverse());
+            self.value_role_rules.extend(backward.copied());
+            let filters = t.role_rules.iter().filter(|r| {
+                let target = self.pool.get(r.target_label);
+                !r.role.is_inverse() && matches!(target, ConceptExpr::Bot | ConceptExpr::Not(_))
+            });
+            self.value_filter_rules.extend(filters.copied());
+        }
         if let Some(tbox) = self.tbox {
             for rule in &tbox.role_rules {
                 let Role::Named(rid) = rule.role else {
@@ -1159,6 +1183,20 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
             }
         }
         false
+    }
+
+    /// Whether the named class `sub` is, or is told to be, a `sup`.
+    pub(crate) fn told_class_of(&self, sub: ConceptId, sup: owl_dl_core::ClassId) -> bool {
+        let owl_dl_core::ConceptExpr::Atomic(sub) = self.pool.get(sub) else {
+            return false;
+        };
+        let is_sup = |&c: &ConceptId| matches!(self.pool.get(c), owl_dl_core::ConceptExpr::Atomic(id) if *id == sup);
+        *sub == sup
+            || self
+                .told_super_closure
+                .get_or_init(|| self.build_told_super_closure())
+                .get(sub)
+                .is_some_and(|supers| supers.iter().any(is_sup))
     }
 
     /// Build the transitive told-subsumer closure over atomic classes from the
@@ -3957,8 +3995,59 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
         // subset is `Unsat` on the full set ⇒ sound (under-collection only
         // misses clashes, never false-clashes).
         self.concrete_domain_clash(node)
+            .or_else(|| self.data_min_filter_clash(node))
             .or_else(|| self.string_value_clash(node))
             .or_else(|| self.integer_value_clash(node))
+    }
+
+    /// `≥n d.K` over a data range `K` (`n ≥ 1`) against `∀e.¬G` or `∀e.⊥`, with `d ⊑ e` and
+    /// `K` told to be a `G`. The value in `K` that the `≥n` needs has no node (see
+    /// [`crate::apply_data_min_role_rules`]), so neither `apply_forall` nor
+    /// `apply_role_rules` meets it, and the counting reads no `¬G`. The `∀` is a label, or a
+    /// role rule whose guard is one. The two labels alone contradict each other, so the
+    /// clash depends on both and on nothing else.
+    fn data_min_filter_clash(&self, node: NodeId) -> Option<crate::graph::DepSet> {
+        if self.dkey_ranges.is_empty() {
+            return None;
+        }
+        let n = self.graph.node(node);
+        let labels = || n.labels().iter().map(|&c| self.pool.get(c)).enumerate();
+        for (min_at, min) in labels() {
+            let &ConceptExpr::Min(1.., role, range) = min else {
+                continue;
+            };
+            if self.dkey_range_of(range).is_none() {
+                continue;
+            }
+            let excluded = |wide: Role, filler: ConceptId| {
+                let out = match self.pool.get(filler) {
+                    ConceptExpr::Bot => true,
+                    ConceptExpr::Not(g) => match self.pool.get(*g) {
+                        ConceptExpr::Atomic(g) => self.told_class_of(range, *g),
+                        _ => false,
+                    },
+                    _ => false,
+                };
+                out && self.edge_satisfies(role, wide)
+            };
+            let min_deps = &n.label_deps[min_at];
+            for (at, label) in labels() {
+                let clash = match *label {
+                    ConceptExpr::All(wide, filler) => excluded(wide, filler),
+                    ConceptExpr::Atomic(class) => (self.value_filter_rules.iter())
+                        .any(|r| r.guard == Some(class) && excluded(r.role, r.target_label)),
+                    _ => false,
+                };
+                if clash {
+                    return Some(crate::deps::union(min_deps, &n.label_deps[at]));
+                }
+            }
+            let mut everywhere = self.value_filter_rules.iter().filter(|r| r.guard.is_none());
+            if everywhere.any(|r| excluded(r.role, r.target_label)) {
+                return Some(min_deps.clone());
+            }
+        }
+        None
     }
 
     /// #767: all integer enumeration labels on this witness constrain one value.
@@ -7887,6 +7976,75 @@ mod tests {
             RuleOutcome::NoChange
         );
         assert!(!ctx.graph().node(m).has_label(not_dkey));
+    }
+
+    /// #896: a value of a data range that is demanded by count fires what reads its edge from
+    /// the value, for the demanded range only, and for no count of zero.
+    #[test]
+    fn a_counted_data_value_fires_rules_on_its_range_only() {
+        let mut pool = ConceptPool::new();
+        let d = Role::named(RoleId::new(0));
+        let (range, other) = (ClassId::new(1), ClassId::new(2));
+        let key = pool.atomic(range);
+        let not_key = pool.not(key);
+        let bot = pool.bot();
+        let t = pool.atomic(ClassId::new(3));
+        let one = pool.min(1, d, key);
+        let zero = pool.min(0, d, key);
+        let none = pool.all(d, not_key);
+        let nothing = pool.all(d, bot);
+        let any = owl_dl_datatypes::CardRange::Int(owl_dl_datatypes::IntInterval {
+            min: None,
+            max: None,
+        });
+        for (guard, demand, fires) in [
+            (None, one, true),
+            (Some(range), one, true),
+            (Some(other), one, false),
+            (None, zero, false),
+        ] {
+            let tbox = AbsorbedTBox {
+                role_rules: vec![RoleRule {
+                    role: d.flip(),
+                    guard,
+                    target_label: t,
+                }],
+                ..AbsorbedTBox::default()
+            };
+            let mut ctx = TableauContext::with_tbox(&pool, &tbox);
+            ctx.set_dkey_ranges(HashMap::from([(range, any.clone())]));
+            let n = ctx.new_node();
+            ctx.add_label(n, demand);
+            let _ = crate::rules::apply_data_min_role_rules(&mut ctx, n);
+            assert_eq!(ctx.graph().node(n).has_label(t), fires, "{guard:?}");
+        }
+        for (demand, filter, clash) in [
+            (one, none, true),
+            (one, nothing, true),
+            (zero, none, false),
+            (zero, nothing, false),
+        ] {
+            let mut ctx = TableauContext::new(&pool);
+            ctx.set_dkey_ranges(HashMap::from([(range, any.clone())]));
+            let n = ctx.new_node();
+            ctx.add_label(n, demand);
+            ctx.add_label(n, filter);
+            assert_eq!(ctx.data_min_filter_clash(n).is_some(), clash);
+        }
+        // `⊤ ⊑ ∀d.¬K` as a role rule.
+        let tbox = AbsorbedTBox {
+            role_rules: vec![RoleRule {
+                role: d,
+                guard: None,
+                target_label: not_key,
+            }],
+            ..AbsorbedTBox::default()
+        };
+        let mut ctx = TableauContext::with_tbox(&pool, &tbox);
+        ctx.set_dkey_ranges(HashMap::from([(range, any)]));
+        let n = ctx.new_node();
+        ctx.add_label(n, one);
+        assert!(ctx.data_min_filter_clash(n).is_some());
     }
 
     /// #498 (A2): a merge reads the `Nominal` label's deps where the label is when

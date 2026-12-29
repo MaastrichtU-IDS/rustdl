@@ -1,6 +1,7 @@
 //! RDF/XML input shared by the CLI, Python bindings and benchmark runner.
 //! Report unmapped content identified by the RDF reader.
 
+mod definitions;
 mod header;
 
 use horned_owl::error::HornedError;
@@ -371,7 +372,9 @@ fn retry_graph(src: &[u8], pending: &mut usize) -> Result<Option<Vec<u8>>, Horne
             repeats.push((index, id.clone()));
         }
     }
-    let mut changed = restore_annotation_declarations(&mut triples) || *pending > 0;
+    // First, so that the new classes count as schema subjects.
+    let mut changed = definitions::declare(&mut triples, &cells);
+    changed |= restore_annotation_declarations(&mut triples) || *pending > 0;
     if !repeats.is_empty() {
         let mut targets = annotation_targets(&cells, &triples);
         let mut remaining = triples.len().saturating_mul(4).max(1024);

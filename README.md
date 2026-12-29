@@ -397,6 +397,11 @@ language-tagged strings on declared schema entities or the ontology. It checks
 the whole graph. For example, a predicate used in a restriction or on a
 declared individual is ineligible, as are reserved RDF, RDFS, OWL and XSD terms.
 
+It also reads definitions in the OWL 1 style (`:P owl:unionOf ( :A :B )`, and
+`intersectionOf`, `oneOf`, `complementOf`) of a name that is an `rdfs:Class` or has
+no type, as if it were an `owl:Class`. If the file also uses the name as a datatype, an
+individual or a property, or an operand does not fit, they stay unmapped (#775).
+
 If the parser reports unmapped content, rustdl reasons over the axioms it could read.
 Check `dropped` for `RDF/XML: unmapped triples` and, separately, `RDF/XML:
 unmapped structures` (such as disconnected expressions already assembled

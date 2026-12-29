@@ -107,6 +107,11 @@ All notable changes to rustdl are documented here. Format is based on
 - `classify` finds the superclasses of `C ≡ D₁ ⊔ D₂` also if one of the `Dᵢ` is empty: its quick check
   for these asked for a superclass of both. If both are empty, it reports `C` as empty.
 - With `RUSTDL_SAT_INVERSE=1`, `E ⊓ F ⊑ ∀R.D` is used as `E ⊑ ∀R.D` is.
+- RDF/XML: a definition in the OWL 1 style (`:P owl:intersectionOf ( :A :B )`, and `owl:unionOf`,
+  `owl:oneOf`, `owl:complementOf`) is also read if `:P` is an `rdfs:Class` or has no type. Before,
+  it was dropped and counted in `dropped`, as it still is if the file uses `:P` as a datatype, an individual or
+  a property too, or if an operand is not a class (for `owl:oneOf`, not an individual) or the
+  list is malformed (#775).
 - `classify` no longer misses superclasses of a class that needs several values of a data
   property, where they follow from counting the values of a data range. It asked the main
   tableau for the class but went on to discard candidate superclasses by the hypertableau's

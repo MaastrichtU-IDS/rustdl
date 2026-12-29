@@ -95,6 +95,10 @@ All notable changes to rustdl are documented here. Format is based on
 - The saturation engine reads `DisjointUnion(A B C)`: `B ⊑ A`, `C ⊑ A`, that `B` and `C` are disjoint, and
   that all of `A` is in one of them. Before, only the other engines did, so
   `--saturation-only` left these out. Members that are not named classes are still left to the others.
+- `classify` no longer leaves out what a complement in a `DisjointUnion` says because another member is
+  `owl:Nothing`: with `DisjointUnion(A owl:Nothing ObjectComplementOf(C))` and `C ⊑ A`, every class is
+  below `A`. The members that are neither named classes nor `∃` have two places per ontology in the
+  hypertableau, and `owl:Nothing` took them. The same holds for `DisjointClasses`.
 - With `RUSTDL_SAT_INVERSE=1`, `E ⊓ F ⊑ ∀R.D` is used as `E ⊑ ∀R.D` is.
 - `classify` no longer misses superclasses of a class that needs several values of a data
   property, where they follow from counting the values of a data range. It asked the main

@@ -302,7 +302,8 @@ pub fn sat_nominal_edges_enabled() -> bool {
 /// #297: two `R`-facts of a class whose fillers are provably distinct (disjoint
 /// classes, or nominals of `DifferentIndividuals`) give its `≥2 R'.B` key, for a
 /// super-role `R'` and a common filler subsumer `B`; `n` pairwise-distinct fillers give
-/// `≥n`. See [`WorklistEngine::fire_distinct_min`]. Default **ON**;
+/// `≥n`. A told `≥m R.T` counts `m` times, and a told `≤k R.E` makes a class with `≥k+1 R.E`
+/// empty. See [`WorklistEngine::fire_distinct_min`]. Default **ON**;
 /// `RUSTDL_SAT_DISTINCT_MIN=0` reverts.
 #[must_use]
 pub fn sat_distinct_min_enabled() -> bool {
@@ -1250,7 +1251,8 @@ struct WorklistEngine {
 /// - the functional merge mints a synthetic per growth step of its atom set, and adds the
 ///   merged fact without passing it on to subclasses (`functional_supers_of`, reflexive, so
 ///   also the functional roles themselves);
-/// - [`WorklistEngine::fire_distinct_min`] picks fillers greedily (`min_keys_by_role`);
+/// - [`WorklistEngine::fire_distinct_min`] tries the fillers in the order of the edges, up to
+///   a bound (`min_keys_by_role`);
 /// - a poisoned super-role ends `process_fact`'s loop over the domains, while
 ///   `process_subsumer` applies all of them, so it matters whether a class got the fact
 ///   before or after its superclass did (`poisoned_roles`);
@@ -1504,6 +1506,61 @@ impl ChainLift {
             row[ti] = pair;
         }
         pair
+    }
+}
+
+/// A search for pairwise distinct fillers with enough successors between them
+/// ([`WorklistEngine::fire_distinct_min`]).
+#[derive(Default)]
+struct DistinctFillers<'a> {
+    /// `(T, m, partners of T)`.
+    fillers: Vec<(ClassId, u32, &'a [ClassId])>,
+}
+
+impl DistinctFillers<'_> {
+    /// After so many comparisons of two fillers, no other choice is tried.
+    const TESTS_MAX: u32 = 2_000;
+
+    /// Whether some pairwise `distinct` fillers have `n` successors together. The first try
+    /// takes each filler that fits, in order; the bound holds for the others.
+    fn reaches(&self, n: u32, distinct: impl Fn(&[ClassId], ClassId) -> bool) -> bool {
+        // `left[i]`: the successors of the fillers from `i` on, if all were distinct.
+        let mut left: Vec<u64> = vec![0; self.fillers.len() + 1];
+        for (i, &(_, m, _)) in self.fillers.iter().enumerate().rev() {
+            left[i] = left[i + 1] + u64::from(m);
+        }
+        let need = u64::from(n);
+        let mut tests = 0;
+        let mut picked: Vec<usize> = Vec::new();
+        let mut have = 0;
+        let mut i = 0;
+        loop {
+            if have + left[i] < need {
+                // Not with this choice: give up the last filler picked and go on after it.
+                let Some(last) = picked.pop() else {
+                    return false;
+                };
+                if tests > Self::TESTS_MAX {
+                    return false;
+                }
+                have -= u64::from(self.fillers[last].1);
+                i = last + 1;
+                continue;
+            }
+            // `left[len] = 0`, so there is a filler at `i`, or enough already.
+            let (t, m, _) = self.fillers[i];
+            if picked.iter().all(|&p| {
+                tests += 1;
+                distinct(self.fillers[p].2, t)
+            }) {
+                picked.push(i);
+                have += u64::from(m);
+                if have >= need {
+                    return true;
+                }
+            }
+            i += 1;
+        }
     }
 }
 
@@ -2601,6 +2658,10 @@ impl WorklistEngine {
                 self.fire_distinct_min(sub, role);
             }
         }
+        // A new key of `c` makes its filler count for more.
+        if let Some(&role) = self.rules.min_key_role.get(&d) {
+            self.fire_distinct_min(c, role);
+        }
         // #296: a nominal `c` newly in `E` sends `∃S⁻.E` along its nominal edges.
         if self.rules.inv_exists_by_body.contains_key(&d)
             && self.rules.nominal_to_ind.contains_key(&c)
@@ -3195,16 +3256,33 @@ impl WorklistEngine {
         }
     }
 
-    /// #297 ([`sat_distinct_min_enabled`]): `x ⊑ ∃r₁.T₁ ⊓ … ⊓ ∃rₙ.Tₙ` with every `rᵢ ⊑ R`,
-    /// every `Tᵢ ⊑ B` and the `Tᵢ` pairwise provably distinct gives `x ⊑ ≥n R.B`, i.e.
-    /// `x ⊑ MinKey(n, R, B)`. Each `x`-instance has those `n` successors, and distinct
-    /// fillers cannot share one. The `Tᵢ` are picked greedily, which can miss a count
-    /// (never invent one). Skipped while recording proofs (no inference is recorded).
+    /// #297 ([`sat_distinct_min_enabled`]): `x ⊑ ≥m₁ r₁.T₁ ⊓ … ⊓ ≥mₖ rₖ.Tₖ` with every
+    /// `rᵢ ⊑ R`, every `Tᵢ ⊑ B` and the `Tᵢ` pairwise provably distinct gives `x ⊑ ≥n R.B`,
+    /// i.e. `x ⊑ MinKey(n, R, B)`, for `n = m₁ + … + mₖ`. Skipped while recording proofs (no
+    /// inference is recorded).
+    ///
+    /// `mᵢ` is 1 for an edge `x ⊑ ∃r.Tᵢ`, and `m` if `x` has the key of `≥m r.Tᵢ`. Take any
+    /// instance of `x`. By that edge or key it has a set `Sᵢ` of `mᵢ` successors, in `Tᵢ`, by
+    /// `rᵢ` and so by `R`. Distinct fillers have no common instance, so `Sᵢ` and `Sⱼ` have
+    /// none, and their union has `n` elements. All that could count a successor twice comes
+    /// down to this:
+    /// - Two edges or keys with the same filler may have the same successors. A filler counts
+    ///   once, for the largest `m`, not for the sum.
+    /// - So may a filler and a class below it, or two that merely might share an instance: two
+    ///   fillers count together only if they are proven distinct.
+    /// - The same successor by two sub-roles of `R` is again one filler, or two that are not
+    ///   distinct.
+    /// - A nominal has one instance. `≥2 r.{a}` then has none, and all is true of it; the `m`
+    ///   comes from that key, never from the filler. Two nominals are distinct only by
+    ///   `DifferentIndividuals` or by disjoint classes.
+    ///
+    /// The search over the fillers is bounded, so it can miss a count, never invent one.
     fn fire_distinct_min(&mut self, x: ClassId, role: RoleId) {
         if self.record_proofs {
             return;
         }
         let mut found: Vec<ClassId> = Vec::new();
+        let mut partners: HashMap<ClassId, Vec<ClassId>> = HashMap::new();
         for &s in supers_of(&self.role_super, role) {
             let Some(keys) = self.rules.min_keys_by_role.get(&s) else {
                 continue;
@@ -3213,23 +3291,26 @@ impl WorklistEngine {
                 if self.subsumers.contains(x, key) {
                     continue;
                 }
-                let mut picked: Vec<ClassId> = Vec::new();
-                for f in self.facts.of_sub(x) {
-                    let t = f.target;
-                    if !self.role_super_bitset[f.role.index() as usize].contains(s.index() as usize)
-                        || body.is_some_and(|b| t != b && !self.subsumers.contains(t, b))
-                        || picked.contains(&t)
-                    {
-                        continue;
-                    }
-                    if picked.iter().all(|&p| self.provably_distinct(t, p)) {
-                        picked.push(t);
-                        if picked.len() >= n as usize {
-                            break;
-                        }
+                let fillers = self.counted_fillers(x, s, body);
+                if fillers.iter().any(|&(_, m)| m >= n) {
+                    found.push(key);
+                    continue;
+                }
+                if fillers.iter().map(|&(_, m)| u64::from(m)).sum::<u64>() < u64::from(n) {
+                    continue;
+                }
+                for &(t, _) in &fillers {
+                    partners
+                        .entry(t)
+                        .or_insert_with(|| self.distinct_partners(t));
+                }
+                let mut search = DistinctFillers::default();
+                for (t, m) in fillers {
+                    if !partners[&t].is_empty() {
+                        search.fillers.push((t, m, &partners[&t]));
                     }
                 }
-                if picked.len() >= n as usize {
+                if search.reaches(n, |p, t| self.provably_distinct(p, t)) {
                     found.push(key);
                 }
             }
@@ -3239,13 +3320,57 @@ impl WorklistEngine {
         }
     }
 
-    /// `a` and `b` cannot share an instance: some class of `a` is disjoint from (or a
-    /// `DifferentIndividuals` partner of) some class of `b`.
-    fn provably_distinct(&self, a: ClassId, b: ClassId) -> bool {
-        let under_b = |d: ClassId| d == b || self.subsumers.contains(b, d);
+    /// The fillers of the edges of `x` by roles below `s` that are in `body` (any, if `None`),
+    /// in the order of the edges, each once, with the most successors that a key of `x` gives
+    /// it by such a role. The key's own `∃` marker brings the edge for its filler.
+    fn counted_fillers(&self, x: ClassId, s: RoleId, body: Option<ClassId>) -> Vec<(ClassId, u32)> {
+        let below_s =
+            |r: RoleId| self.role_super_bitset[r.index() as usize].contains(s.index() as usize);
+        let mut seen: hashbrown::HashSet<ClassId> = hashbrown::HashSet::new();
+        let mut out: Vec<(ClassId, u32)> = Vec::new();
+        for f in self.facts.of_sub(x) {
+            let t = f.target;
+            if !below_s(f.role)
+                || body.is_some_and(|b| t != b && !self.subsumers.contains(t, b))
+                || !seen.insert(t)
+            {
+                continue;
+            }
+            let told = self.rules.min_keys_by_body.get(&t).into_iter().flatten();
+            let most = told
+                .filter(|(_, r, key)| {
+                    below_s(*r)
+                        && self.rules.min_key_role.contains_key(key)
+                        && self.subsumers.contains(x, *key)
+                })
+                .map(|&(m, _, _)| m)
+                .max();
+            out.push((t, most.unwrap_or(1)));
+        }
+        out
+    }
+
+    /// The classes above `a` that are known distinct from some class.
+    fn distinct_partners(&self, a: ClassId) -> Vec<ClassId> {
         std::iter::once(a)
-            .chain(self.subsumers.subsumers_of(a))
-            .filter_map(|d1| self.distinct_of.get(&d1))
+            .chain(
+                self.subsumers
+                    .subsumers_of(a)
+                    .into_iter()
+                    .filter(|&d| d != a),
+            )
+            .filter(|d| self.distinct_of.contains_key(d))
+            .collect()
+    }
+
+    /// A class with [`Self::distinct_partners`] `partners`, and `b`, cannot share an instance:
+    /// one of `partners` is disjoint from (or a `DifferentIndividuals` partner of) some class
+    /// of `b`.
+    fn provably_distinct(&self, partners: &[ClassId], b: ClassId) -> bool {
+        let under_b = |d: ClassId| d == b || self.subsumers.contains(b, d);
+        partners
+            .iter()
+            .filter_map(|d1| self.distinct_of.get(d1))
             .flatten()
             .any(|&d2| under_b(d2))
     }
@@ -4314,6 +4439,11 @@ struct ElRules {
     /// unless the flag is on.
     /// A `None` body is an unqualified `≥n R` (any filler counts).
     min_keys_by_role: std::collections::HashMap<RoleId, Vec<(u32, Option<ClassId>, ClassId)>>,
+    /// `MinKey(n, R, B)` ↦ `R`, if [`WorklistEngine::fire_distinct_min`] may count it for `n`:
+    /// not for a role with values. Empty with `min_keys_by_role`.
+    min_key_role: std::collections::HashMap<ClassId, RoleId>,
+    /// See [`roles_with_values`]. No at-most on them is read.
+    roles_with_values: HashSet<RoleId>,
     /// #297: pairs of `NomKey`s whose individuals are asserted `DifferentIndividuals`.
     distinct_nominal_pairs: Vec<(ClassId, ClassId)>,
     /// Atomic classes told directly to be unsatisfiable via
@@ -5046,7 +5176,10 @@ fn collect_el_rules_with_provenance(
     // This is O(n_axioms * rules_per_axiom) and only happens when record_proofs=true.
     {
         use std::collections::HashMap as SMap;
-        let mut mini_rules = ElRules::default();
+        let mut mini_rules = ElRules {
+            roles_with_values: rules.roles_with_values.clone(),
+            ..ElRules::default()
+        };
         let mut mini_tseitin = TseitinAllocator::new(num_classes);
         // Pass 1 mini: range (needed for effective_ranges) and, since #84, the
         // length-2 chain axioms `chain_ranges` is keyed on. Both must mirror the
@@ -5399,7 +5532,10 @@ fn collect_el_rules_with(
     role_super: &HashMap<RoleId, HashSet<RoleId>>,
     inverse: Option<&inverse::unions::Unions>,
 ) -> (ElRules, TseitinAllocator, usize) {
-    let mut rules = ElRules::default();
+    let mut rules = ElRules {
+        roles_with_values: roles_with_values(internal, role_super),
+        ..ElRules::default()
+    };
     let mut tseitin = TseitinAllocator::new(internal.vocabulary.num_classes());
     // Pass 1: metadata that the SubClassOf lowering needs to see — in
     // particular `role_ranges`, used below to fold range constraints
@@ -5715,6 +5851,9 @@ fn collect_el_rules_with(
                     .entry(*r)
                     .or_default()
                     .push((*n, body, *key));
+                if !rules.roles_with_values.contains(r) {
+                    rules.min_key_role.insert(*key, *r);
+                }
             }
         }
         // Same body, larger count: `≥n R.B ⊑ ≥m R.B` for `n > m`.
@@ -6182,6 +6321,12 @@ fn lower_atomic_sub(
             });
         }
     }
+    // A told `≤k R.E` (top-level or `And` operand; `=k` has one) clashes with `≥k+1 R.E`.
+    for excluded in excluded_by_at_most(sup, pool, rules, tseitin, effective_ranges, chain_ranges) {
+        rules.conjunctive_unsat.push(ConjunctiveUnsat {
+            bodies: vec![sub_id, excluded],
+        });
+    }
     // Cluster-B lever: a told `∀R.OneOf(S)` (top-level or And operand)
     // seeds `sub ⊑ ForallKey(R,S)` — the same opaque key a defined
     // class's `∀R.OneOf(S)` conjunct lowers to. Sound: `C ⊑ ∀R.OneOf(S)`
@@ -6623,6 +6768,14 @@ fn lower_sub_class_of(
                     });
                 }
             }
+            // A `≤k R.E` head clashes with `≥k+1 R.E`, as on an atomic left side.
+            for excluded in
+                excluded_by_at_most(sup, pool, rules, tseitin, effective_ranges, chain_ranges)
+            {
+                let mut bodies = bodies.clone();
+                bodies.push(excluded);
+                rules.conjunctive_unsat.push(ConjunctiveUnsat { bodies });
+            }
         }
         ConceptExpr::Nominal(ind) if sat_nominal_equiv_enabled() => {
             let n = tseitin.introduce_nominal_quiet(*ind);
@@ -7038,16 +7191,35 @@ fn top_level_min_key(
     let ConceptExpr::Min(n, role, inner) = pool.get(c) else {
         return None;
     };
-    if *n < 2 || role.is_inverse() {
+    min_key_of(
+        (*n, *role, *inner),
+        pool,
+        rules,
+        tseitin,
+        effective_ranges,
+        chain_ranges,
+    )
+}
+
+/// [`top_level_min_key`] for `(n, R, B)`, whether or not the pool has `≥n R.B`.
+fn min_key_of(
+    (n, role, inner): (u32, Role, ConceptId),
+    pool: &ConceptPool,
+    rules: &mut ElRules,
+    tseitin: &mut TseitinAllocator,
+    effective_ranges: &HashMap<RoleId, Vec<ClassId>>,
+    chain_ranges: &HashMap<(RoleId, RoleId), Vec<ClassId>>,
+) -> Option<ClassId> {
+    if n < 2 || role.is_inverse() {
         return None;
     }
     let r = role.role_id();
-    if min_top_key_applies(*n, *role, *inner, pool) {
+    if min_top_key_applies(n, role, inner, pool) {
         let witness = tseitin.introduce_top_witness(r);
-        return Some(tseitin.introduce_min_key(*n, r, witness, rules));
+        return Some(tseitin.introduce_min_key(n, r, witness, rules));
     }
     let body = atomic_or_tseitin_body_with_extras(
-        *inner,
+        inner,
         &nested_extras(effective_ranges, chain_ranges, None, r),
         pool,
         rules,
@@ -7057,7 +7229,127 @@ fn top_level_min_key(
         Some(r),
         Pos::Fact,
     )?;
-    Some(tseitin.introduce_min_key(*n, r, body, rules))
+    Some(tseitin.introduce_min_key(n, r, body, rules))
+}
+
+/// The classes that a told `≤k R.E` excludes, one for each at-most among `c` itself and its
+/// top-level `And` operands: the `MinKey` of `≥k+1 R.E`, or for `k = 0` the marker of `∃R.E`.
+/// The caller makes each of them disjoint with whatever is `⊑ c`.
+///
+/// `≤k R.E ⊓ ≥k+1 R.E ⊑ ⊥` is what the two mean, and a class gets the key or the marker only
+/// where `≥k+1 R.E` or `∃R.E` holds. The key's body is `E` with the ranges of `R`, which is no
+/// weaker: every `R`-successor is in them.
+///
+/// Left out: inverse roles, an `E` with no lowering, and roles with data values
+/// ([`roles_with_values`]).
+fn excluded_by_at_most(
+    c: ConceptId,
+    pool: &ConceptPool,
+    rules: &mut ElRules,
+    tseitin: &mut TseitinAllocator,
+    effective_ranges: &HashMap<RoleId, Vec<ClassId>>,
+    chain_ranges: &HashMap<(RoleId, RoleId), Vec<ClassId>>,
+) -> Vec<ClassId> {
+    if !sat_distinct_min_enabled() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for op in self_or_conjuncts(c, pool) {
+        let ConceptExpr::Max(k, role, inner) = pool.get(op) else {
+            continue;
+        };
+        let r = role.role_id();
+        if role.is_inverse() || rules.roles_with_values.contains(&r) {
+            continue;
+        }
+        let excluded = match k.checked_add(1) {
+            None => None,
+            Some(1) if matches!(pool.get(*inner), ConceptExpr::Top) => {
+                Some(tseitin.introduce_top_marker(r, rules))
+            }
+            Some(1) => existential_body_alternatives(
+                *inner,
+                pool,
+                rules,
+                tseitin,
+                effective_ranges,
+                chain_ranges,
+            )
+            .map(|bodies| match bodies[..] {
+                [body] => tseitin.introduce_existential_marker(r, body, rules),
+                _ => tseitin.introduce_union_existential_marker(r, bodies, rules),
+            }),
+            Some(n) => min_key_of(
+                (n, *role, *inner),
+                pool,
+                rules,
+                tseitin,
+                effective_ranges,
+                chain_ranges,
+            ),
+        };
+        out.extend(excluded);
+    }
+    out
+}
+
+/// The roles that have data values for successors (`DKey` fillers or ranges), with all their
+/// super-roles, and the roles below a role that has them. When two values are the same one
+/// is not for the counting of successors to say.
+fn roles_with_values(
+    internal: &InternalOntology,
+    role_super: &HashMap<RoleId, HashSet<RoleId>>,
+) -> HashSet<RoleId> {
+    let is_value =
+        |id: ClassId| owl_dl_core::convert::is_dkey_iri(internal.vocabulary.class_iri(id));
+    let pool = &internal.concepts;
+    // Through the Boolean operators only: in `∃r.∃p.v` it is `p` that has the value.
+    let with_value = |c: ConceptId| {
+        let mut todo = vec![c];
+        while let Some(c) = todo.pop() {
+            match pool.get(c) {
+                ConceptExpr::Atomic(id) if is_value(*id) => return true,
+                ConceptExpr::And(ops) | ConceptExpr::Or(ops) => todo.extend(ops),
+                ConceptExpr::Not(op) => todo.push(*op),
+                _ => {}
+            }
+        }
+        false
+    };
+    let mut direct: HashSet<RoleId> = HashSet::new();
+    if !(0..internal.vocabulary.num_classes()).any(|i| {
+        is_value(ClassId::new(
+            u32::try_from(i).expect("class count fits in u32"),
+        ))
+    }) {
+        return direct;
+    }
+    for expr in pool.iter_exprs() {
+        if let ConceptExpr::Some(role, inner)
+        | ConceptExpr::All(role, inner)
+        | ConceptExpr::Min(_, role, inner)
+        | ConceptExpr::Max(_, role, inner) = expr
+            && !direct.contains(&role.role_id())
+            && with_value(*inner)
+        {
+            direct.insert(role.role_id());
+        }
+    }
+    for ax in &internal.axioms {
+        if let Axiom::ObjectPropertyRange { role, range } = ax
+            && with_value(*range)
+        {
+            direct.insert(role.role_id());
+        }
+    }
+    let mut all = direct.clone();
+    for (r, supers) in role_super {
+        if direct.contains(r) || supers.iter().any(|s| direct.contains(s)) {
+            all.insert(*r);
+            all.extend(supers);
+        }
+    }
+    all
 }
 
 /// #297: an unqualified `≥n R` (`n ≥ 2`) gets a `MinKey` whose body is `R`'s ⊤-witness,
@@ -9140,6 +9432,22 @@ mod tests {
         inverse::unions::Unions::default()
     }
 
+    /// The first filler overlaps the two others, which are distinct.
+    ///
+    /// Sabotage: giving up when the first choice fails, or adding up all fillers, fails.
+    #[test]
+    fn the_search_for_distinct_fillers_tries_other_choices() {
+        let c = ClassId::new;
+        let (e, two, three) = ([c(0)], [c(1)], [c(2)]);
+        let search = DistinctFillers {
+            fillers: vec![(c(0), 2, &e), (c(1), 2, &two), (c(2), 3, &three)],
+        };
+        let distinct = |p: &[ClassId], t: ClassId| p[0] != c(0) && t != c(0) && p[0] != t;
+        assert!(search.reaches(5, distinct));
+        assert!(!search.reaches(6, distinct));
+        assert!(!DistinctFillers::default().reaches(2, distinct));
+    }
+
     /// #900: both bounds of an exact cardinality hold the same filler, which each scan reads
     /// once. Scans that walk the tree report the leaf `2^12` times, and at 60 levels never end.
     #[test]
@@ -9470,8 +9778,9 @@ mod tests {
         let functional = "FunctionalObjectProperty(:p)
             SubClassOf(:A ObjectSomeValuesFrom(:p :B))";
         let at_least = "SubClassOf(ObjectMinCardinality(2 :p) :A)";
+        let at_most = "SubClassOf(:A ObjectMaxCardinality(1 :p :B))";
         let mut next = xorshift(0x0bad_cafe_1234_5678);
-        for src in [poisoned, union_and_keys, functional, at_least] {
+        for src in [poisoned, union_and_keys, functional, at_least, at_most] {
             let axioms: Vec<String> = src.lines().map(str::to_owned).collect();
             for _ in 0..60 {
                 let src = shuffled(&axioms, &mut next);
@@ -9497,7 +9806,8 @@ mod tests {
     fn chain_order_does_not_matter_where_the_gate_allows_it() {
         let mut next = xorshift(0x5a7u64 << 32 | 0x1f2e_3d4c);
         let (mut local_runs, mut local_unions) = (0, 0);
-        for round in 0..240 {
+        // Half of them have an at-most, whose key takes them off the free side.
+        for round in 0..600 {
             let n = 6 + next(8);
             let mut axioms: Vec<String> = [
                 "SubObjectPropertyOf(ObjectPropertyChain(:p :q) :s)",

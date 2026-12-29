@@ -100,6 +100,11 @@ All notable changes to rustdl are documented here. Format is based on
 - The saturation engine reads `ObjectMinCardinality(n R B)`, `n ≥ 2`, as one operand of a left side:
   `SubClassOf(ObjectIntersectionOf(A ObjectMinCardinality(2 R B)) C)`, and definitions. Before, it left
   out the whole axiom, so `--saturation-only` missed what follows (three subsumptions in Uberon).
+- The saturation engine uses a told `ObjectMaxCardinality(k R E)` (also from an exact cardinality): a class that
+  must have more than `k` successors there is empty. It adds up the successors that minimum
+  cardinalities and existentials give in classes that are known to be disjoint. This finds nine empty
+  classes in Uberon with `RUSTDL_SAT_UNION=1`. `RUSTDL_SAT_DISTINCT_MIN=0` turns it off, with
+  the counting that was there before. Data properties are left out.
 - The saturation engine reads `DisjointUnion(A B C)`: `B ⊑ A`, `C ⊑ A`, that `B` and `C` are disjoint, and
   that all of `A` is in one of them. Before, only the other engines did, so
   `--saturation-only` left these out. Members that are not named classes are still left to the others.

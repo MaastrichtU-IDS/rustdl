@@ -5934,14 +5934,14 @@ pub(crate) struct NoMoreRetries;
 impl InvalidModelRepair {
     /// The time retries may spend without a verdict before the run stops retrying. A
     /// retry that decides costs nothing here, so only a run whose retries keep failing is
-    /// stopped. A soft limit: a retry is charged when it ends, so those already running
-    /// (one per thread) still add their own budgets.
+    /// stopped. Each retry also ends when this time, less what was charged when it began, is
+    /// over ([`Self::retry_budget`]). A retry is charged when it ends, so with several
+    /// threads the sum can be this much per thread.
     const MAX_WASTED: std::time::Duration = std::time::Duration::from_secs(20);
     /// The time retries because of a gap in the clauses may take, those that decide too.
     /// Such a gap can touch the model of every class (a nominal in a large `ABox`), and
     /// nearly all of those models are right. Past it the models are used, and what was not
-    /// asked is recorded as cut. A soft limit too: each thread may still have one retry
-    /// running, with that retry's own budget, when it is reached.
+    /// asked is recorded as cut. It limits each retry in the same way.
     const MAX_GAP_TIME: std::time::Duration = std::time::Duration::from_secs(2);
 
     /// Pair tests one class without a usable model may cause. The main tableau's own
@@ -5953,23 +5953,40 @@ impl InvalidModelRepair {
     /// (`ore_ont_9662`: 72 pairs of one class, none decided).
     const MAX_CLASS_CUTS: u32 = 4;
 
-    /// The budget for `class`'s own main-tableau probe (`None`: no limit of its own), or an
-    /// error to leave it undecided.
+    /// The budget for `class`'s own main-tableau probe, or an error to leave it undecided.
     /// `budget` is the probe's usual limit; where there is one it is raised to `recheck`,
     /// since this probe settles the class and gives the labels for all its pairs.
-    /// `global`: the run has a deadline. With no limit at all, nothing is refused.
     pub(crate) fn class_budget(
         &self,
         class: owl_dl_core::ir::ClassId,
         budget: Option<std::time::Duration>,
         recheck: Option<std::time::Duration>,
-        global: bool,
         uncovered: bool,
-    ) -> Result<Option<std::time::Duration>, NoMoreRetries> {
-        if (budget.is_some() || global) && !self.may_retry(class, uncovered) {
+    ) -> Result<std::time::Duration, NoMoreRetries> {
+        if !self.may_retry(class, uncovered) {
             return Err(NoMoreRetries);
         }
-        Ok(budget.map(|b| recheck.map_or(b, |r| b.max(r))))
+        let budget = budget.map(|b| recheck.map_or(b, |r| b.max(r)));
+        Ok(self.retry_budget(budget, uncovered))
+    }
+
+    /// The limit for one retry: `budget`, but no more than what is left of
+    /// [`Self::MAX_GAP_TIME`] (`uncovered`) or [`Self::MAX_WASTED`]. A run without any time
+    /// limit has this one too: one retry can take hours (`galen`).
+    pub(crate) fn retry_budget(
+        &self,
+        budget: Option<std::time::Duration>,
+        uncovered: bool,
+    ) -> std::time::Duration {
+        let (limit, spent) = if uncovered {
+            (self.max_gap_time(), &self.gap_us)
+        } else {
+            (Self::MAX_WASTED, &self.wasted_us)
+        };
+        let spent =
+            std::time::Duration::from_micros(spent.load(std::sync::atomic::Ordering::Relaxed));
+        let left = limit.saturating_sub(spent);
+        budget.map_or(left, |b| b.min(left))
     }
 
     /// Whether to put another retry into `class`; `uncovered`: because of a gap.
@@ -5998,6 +6015,8 @@ impl InvalidModelRepair {
                 .ok()
                 .and_then(|v| v.trim().parse().ok())
                 .map_or(Self::MAX_GAP_TIME, std::time::Duration::from_millis)
+                // It is added to an `Instant`.
+                .min(std::time::Duration::from_secs(365 * 24 * 3600))
         })
     }
 
@@ -6058,13 +6077,16 @@ pub(crate) enum InvalidPair {
 impl InvalidLabels {
     /// A class in the graph's labels is always tested, as with a trusted model. Any other
     /// is charged once, whichever pass asks and however often. `unlimited`: the caller set
-    /// no time limit at all, so nothing is cut here either.
+    /// no time limit at all, so the number of tests has none either.
     pub(crate) fn next_pair(&self, sup: owl_dl_core::ir::ClassId, unlimited: bool) -> InvalidPair {
-        if unlimited || self.labels.contains(&sup) {
+        if self.labels.contains(&sup) {
             return InvalidPair::Test;
         }
         if self.settled.load(std::sync::atomic::Ordering::Relaxed) {
             return InvalidPair::Skip;
+        }
+        if unlimited {
+            return InvalidPair::Test;
         }
         let mut charged = self
             .charged
@@ -12894,6 +12916,8 @@ mod invalid_model_tests {
         assert!(!repair.settles(id(2), &labels), "recorded once");
         assert_eq!(labels.next_pair(id(7), false), InvalidPair::Test);
         assert_eq!(labels.next_pair(id(3), false), InvalidPair::Skip);
+        assert_eq!(labels.next_pair(id(7), true), InvalidPair::Test);
+        assert_eq!(labels.next_pair(id(3), true), InvalidPair::Skip);
     }
 
     #[test]
@@ -12923,21 +12947,30 @@ mod invalid_model_tests {
         let id = owl_dl_core::ir::ClassId::new;
         let ms = std::time::Duration::from_millis;
         let repair = InvalidModelRepair::default();
-        let budget = |b, r, global| repair.class_budget(id(1), b, r, global, false);
-        assert_eq!(budget(Some(ms(5)), Some(ms(9)), false), Ok(Some(ms(9))));
-        assert_eq!(budget(Some(ms(9)), Some(ms(5)), false), Ok(Some(ms(9))));
+        let budget = |b, r| repair.class_budget(id(1), b, r, false);
+        assert_eq!(budget(Some(ms(5)), Some(ms(9))), Ok(ms(9)));
+        assert_eq!(budget(Some(ms(9)), Some(ms(5))), Ok(ms(9)));
         // `RUSTDL_WEDGE_RECHECK_MS=0`: no raise, but still a limit.
-        assert_eq!(budget(Some(ms(5)), None, false), Ok(Some(ms(5))));
-        assert_eq!(budget(None, Some(ms(9)), true), Ok(None));
-        let start = std::time::Instant::now().checked_sub(InvalidModelRepair::MAX_WASTED);
+        assert_eq!(budget(Some(ms(5)), None), Ok(ms(5)));
+        // A run without limits: what is left for all retries.
+        let max = InvalidModelRepair::MAX_WASTED;
+        assert_eq!(budget(None, Some(ms(9))), Ok(max));
+        let start = std::time::Instant::now().checked_sub(max / 2);
         repair.note_cut(id(3), start.expect("up longer than that"));
-        assert_eq!(budget(Some(ms(5)), None, false), Err(NoMoreRetries));
-        assert_eq!(
-            budget(None, None, true),
-            Err(NoMoreRetries),
-            "a global limit alone"
-        );
-        assert_eq!(budget(None, None, false), Ok(None), "no limit at all");
+        assert!(budget(None, None).expect("half is left") <= max / 2);
+        assert!(budget(Some(max), None).expect("half is left") <= max / 2);
+        assert_eq!(budget(Some(ms(5)), None), Ok(ms(5)));
+        repair.note_cut(id(3), start.expect("up longer than that"));
+        assert_eq!(budget(Some(ms(5)), None), Err(NoMoreRetries));
+        assert_eq!(budget(None, None), Err(NoMoreRetries), "no limit set");
+        // Those for gaps have their own.
+        let max = repair.max_gap_time();
+        assert_eq!(repair.retry_budget(None, true), max);
+        let start = std::time::Instant::now().checked_sub(max / 2);
+        drop(GapRetry(&repair, start.expect("up longer than that")));
+        assert!(repair.retry_budget(None, true) <= max / 2);
+        assert!(repair.retry_budget(Some(max), true) <= max / 2);
+        assert_eq!(repair.retry_budget(Some(ms(5)), true), ms(5));
     }
 
     #[test]

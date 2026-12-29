@@ -6251,10 +6251,9 @@ fn classify_top_down_internal_impl(
                 class_id,
                 budget,
                 wedge_recheck_budget(),
-                global_deadline.is_some(),
                 uncovered.is_some(),
             ) {
-                budget = b;
+                budget = Some(b);
             } else {
                 record_refused_probe(&cut_probes, i);
                 prepared.invalid_models.note_refused();
@@ -7021,7 +7020,6 @@ fn classify_top_down_internal_impl(
             }
             let limited = global_deadline.is_some() || per_pair_timeout.is_some();
             if let Some(crate::LabelOracle::Invalid(old)) = label_cache.get(*cand)
-                && limited
                 && prepared
                     .invalid_models
                     .settles(reported.class_id(*cand), old)
@@ -7773,8 +7771,8 @@ fn find_direct_parents_top_down(
 /// #896: decide `sub ⊑ sup` where `sub`'s label model is invalid and nothing took its
 /// place. Each pair is tested as after a wedge timeout, up to the class's allowance
 /// ([`crate::InvalidLabels::next_pair`]); past it the class is recorded as undecided once.
-/// `limits`: the global deadline and the caller's per-pair limit. With neither, no
-/// allowance applies.
+/// `limits`: the global deadline and the caller's per-pair limit. With neither, the number
+/// of pairs has no limit; the time for retries always has one.
 #[allow(clippy::too_many_arguments)]
 fn invalid_class_pair(
     labels: &crate::InvalidLabels,
@@ -7787,7 +7785,7 @@ fn invalid_class_pair(
     stats: &mut ClassificationStats,
 ) -> Result<bool, ReasonError> {
     let unlimited = limits.0.is_none() && limits.1.is_none();
-    if !unlimited && prepared.invalid_models.settles(sub, labels) {
+    if prepared.invalid_models.settles(sub, labels) {
         stats.timed_out_pairs += 1;
         push_undecided_pair(stats, reported, sub, sup);
         prepared.invalid_models.note_refused();
@@ -8172,8 +8170,7 @@ fn subsumes_via_tableau(
     if uncovered {
         let pairs = &prepared.invalid_models.pairs;
         pairs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let limited = per_pair_timeout.is_some() || global_deadline.is_some();
-        if limited && !prepared.invalid_models.may_retry(sub, true) {
+        if !prepared.invalid_models.may_retry(sub, true) {
             stats.timed_out_pairs += 1;
             push_undecided_pair(stats, reported, sub, sup);
             prepared.invalid_models.note_refused();
@@ -8265,9 +8262,8 @@ fn subsumes_via_tableau(
         // such retries keep failing.
         crate::HyperVerdict::InvalidModel => {
             use std::sync::atomic::Ordering::Relaxed;
-            let unlimited = per_pair_timeout.is_none() && global_deadline.is_none();
             prepared.invalid_models.pairs.fetch_add(1, Relaxed);
-            if !unlimited && !prepared.invalid_models.may_retry(sub, false) {
+            if !prepared.invalid_models.may_retry(sub, false) {
                 stats.timed_out_pairs += 1;
                 push_undecided_pair(stats, reported, sub, sup);
                 prepared.invalid_models.note_refused();
@@ -8279,6 +8275,12 @@ fn subsumes_via_tableau(
     let _charge = uncovered.then(|| prepared.invalid_models.gap_retry());
     let retry_started =
         (uncovered || verdict == crate::HyperVerdict::InvalidModel).then(Instant::now);
+    let tableau_budget = if retry_started.is_some() {
+        let repair = &prepared.invalid_models;
+        Some(repair.retry_budget(per_pair_timeout, uncovered))
+    } else {
+        per_pair_timeout
+    };
     let note_cut = || {
         if let Some(started) = retry_started {
             prepared.invalid_models.note_cut(sub, started);
@@ -8314,7 +8316,7 @@ fn subsumes_via_tableau(
     };
     // Use effective_deadline so that a global wall-clock budget bounds the
     // tableau probe even when per_pair_timeout is None (global-only mode).
-    match effective_deadline(global_deadline, per_pair_timeout) {
+    match effective_deadline(global_deadline, tableau_budget) {
         None => {
             let sat = match prepared.decide_classify_raw(build) {
                 Ok(Some(sat)) => sat,

@@ -82,7 +82,8 @@ All notable changes to rustdl are documented here. Format is based on
 - `RUSTDL_WEDGE_DISTRUST_INVALID=1` (off by default) stops `classify`, `consistent`,
   `realize` and the queries from trusting a hypertableau model that fails the block check.
   The main tableau decides instead, and a cut is reported as `incomplete`. This finds
-  subsumptions and empty classes that are otherwise missed without a sign (#896). `=2`
+  subsumptions and empty classes that are otherwise missed without a sign (#896). In
+  `classify` the retries that fail get 20 s in all, also in a run without any time limit. `=2`
   also checks models the block check cannot judge (#892), which can be slow. Ontologies
   with nominals can still lose answers at either level. Before the main tableau is asked,
   the hypertableau searches once more, with a limit, without the blocks that broke its
@@ -95,7 +96,7 @@ All notable changes to rustdl are documented here. Format is based on
   also lets the main tableau decide where the hypertableau's model touches something that
   its clauses leave out, such as an axiom with too many cases or a data range. `=2` adds
   nominals, `=3` also models that the block check cannot judge. These retries get 2 s per
-  run in all; what is not asked by then is reported as `incomplete`, and the text output of
+  run in all, also in a run without any time limit; what is not decided by then is reported as `incomplete`, and the text output of
   `classify` says so in a line of its own. `uncovered` in `wedge_block_validation` counts
   those models.
 - `RUSTDL_ID_SHALLOW_MATCHES=N` (off by default): the first, shallow searches for a class

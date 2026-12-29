@@ -6182,7 +6182,216 @@ fn capacity_admits(filter: Option<&SplitKey<'_>>, fspace: u16, v: &CapValue) -> 
 /// whose membership no told edge decides.
 #[must_use]
 pub fn data_case_split_risk(out: &InternalOntology) -> bool {
-    out.dkey_split_risk_keys > 0 || disjoint_data_value_risk(out) || uncounted_filter_risk(out)
+    out.dkey_split_risk_keys > 0
+        || disjoint_data_value_risk(out)
+        || uncounted_filter_risk(out)
+        || counted_condition_risk(out)
+}
+
+/// #896: what [`counted_condition_risk`] collects about one property and all that the
+/// property hierarchy connects it to.
+#[derive(Default)]
+struct CountFacts {
+    /// Some restriction has a data range as its filler.
+    data: bool,
+    /// The `≤n r.F` in a condition: a class that holds of whoever has few values.
+    asked: std::collections::HashSet<(crate::ir::RoleId, ConceptId)>,
+    /// The `≤n r.F` the ontology demands of something.
+    demanded: std::collections::HashSet<(crate::ir::RoleId, ConceptId)>,
+    /// The values are limited by their kind: a range, or a demanded `∀`.
+    filtered: bool,
+    /// They are limited in another way: a functional property, a domain, a condition
+    /// `∃` or `≥n` (whoever must not meet it has no such value), or an axiom not read here.
+    limited: bool,
+    /// The `≥n r.F` in a condition, and those demanded.
+    asked_least: std::collections::HashSet<(crate::ir::RoleId, ConceptId)>,
+    demanded_least: std::collections::HashSet<(crate::ir::RoleId, ConceptId)>,
+    /// Something else demands a value: an `∃`, an assertion, or a condition `∀` or `≤n`.
+    given: bool,
+}
+
+/// #896: whether a condition that counts data values (left of an inclusion, in an
+/// equivalence, or wherever else its negation is demanded) may hold without being found.
+///
+/// `≤n d.K` may follow from what limits `d`'s values: `U ⊑ ∀d.¬K` with `≤0 d.K ⊑ T` gives
+/// `U ⊑ T`. `≥n d.K` may follow from the values demanded: so does `U ⊑ ∃d.K` with
+/// `≥1 d.K ⊑ T`. The wedge has neither count, and the main tableau compares only some limits.
+/// Not reported, since they are found: the same count demanded over the same property and
+/// range, and an unqualified count that no data range bears on.
+fn counted_condition_risk(out: &InternalOntology) -> bool {
+    use crate::ir::Visit;
+    use std::collections::{HashMap, HashSet};
+
+    let pool = &out.concepts;
+    let counts = |e| matches!(e, &ConceptExpr::Max(..) | &ConceptExpr::Min(..));
+    if !pool.iter_exprs().any(counts) {
+        return false;
+    }
+    // A data range is its keys under `¬`, `⊓` and `⊔`.
+    let keyed = |f: ConceptId| {
+        let mut found = false;
+        pool.visit_subconcepts(f, |e| match e {
+            ConceptExpr::Atomic(id) if is_dkey_iri(out.vocabulary.class_iri(*id)) => {
+                found = true;
+                Visit::Stop
+            }
+            ConceptExpr::Not(_) | ConceptExpr::And(_) | ConceptExpr::Or(_) => Visit::Operands,
+            _ => Visit::Skip,
+        });
+        found
+    };
+    let ri = |r: Role| r.role_id().index() as usize;
+    let mut uf = crate::locality::UnionFind::new(out.vocabulary.num_roles().max(1));
+    let mut facts: HashMap<usize, CountFacts> = HashMap::new();
+    // Concepts to read, and whether a condition (`true`) or a demand.
+    let mut todo: Vec<(ConceptId, bool)> = Vec::new();
+    for ax in &out.axioms {
+        match ax {
+            Axiom::SubClassOf { sub, sup } => todo.extend([(*sub, true), (*sup, false)]),
+            Axiom::EquivalentClasses(cs) | Axiom::DisjointUnion { members: cs, .. } => {
+                todo.extend(cs.iter().flat_map(|&c| [(c, true), (c, false)]));
+            }
+            Axiom::DisjointClasses(cs) => todo.extend(cs.iter().map(|&c| (c, true))),
+            Axiom::ClassAssertion { class, .. } => todo.push((*class, false)),
+            Axiom::ObjectPropertyDomain { role, domain } => {
+                facts.entry(ri(*role)).or_default().limited = true;
+                todo.push((*domain, false));
+            }
+            Axiom::ObjectPropertyRange { role, range } => {
+                let f = facts.entry(ri(*role)).or_default();
+                f.filtered = true;
+                f.data |= keyed(*range);
+                todo.push((*range, false));
+            }
+            Axiom::SubObjectPropertyOf { sub, sup } => match sub {
+                SubRolePath::Role(r) => uf.union(ri(*r), ri(*sup)),
+                SubRolePath::Chain(parts) => {
+                    for p in parts {
+                        uf.union(ri(*p), ri(*sup));
+                    }
+                }
+            },
+            Axiom::EquivalentObjectProperties(rs) => {
+                for w in rs.windows(2) {
+                    uf.union(ri(w[0]), ri(w[1]));
+                }
+            }
+            Axiom::InverseObjectProperties(p, q) => uf.union(ri(*p), ri(*q)),
+            Axiom::DisjointObjectProperties(rs) => {
+                for r in rs {
+                    facts.entry(ri(*r)).or_default().limited = true;
+                }
+            }
+            Axiom::FunctionalRole(r)
+            | Axiom::InverseFunctionalRole(r)
+            | Axiom::TransitiveRole(r)
+            | Axiom::SymmetricRole(r)
+            | Axiom::AsymmetricRole(r)
+            | Axiom::ReflexiveRole(r)
+            | Axiom::IrreflexiveRole(r)
+            | Axiom::NegativeObjectPropertyAssertion { role: r, .. } => {
+                facts.entry(ri(*r)).or_default().limited = true;
+            }
+            Axiom::ObjectPropertyAssertion { role, .. } => {
+                facts.entry(ri(*role)).or_default().given = true;
+            }
+            Axiom::SameIndividual(_)
+            | Axiom::DifferentIndividuals(_)
+            | Axiom::DeclareClass(_)
+            | Axiom::DeclareObjectProperty(_)
+            | Axiom::DeclareNamedIndividual(_) => {}
+        }
+    }
+    let mut seen: HashSet<(ConceptId, bool)> = HashSet::new();
+    while let Some((c, asked)) = todo.pop() {
+        if !seen.insert((c, asked)) {
+            continue;
+        }
+        let e = pool.get(c);
+        if let ConceptExpr::Some(r, f)
+        | ConceptExpr::All(r, f)
+        | ConceptExpr::Min(_, r, f)
+        | ConceptExpr::Max(_, r, f) = e
+        {
+            let facts = facts.entry(ri(*r)).or_default();
+            facts.data |= keyed(*f);
+            match e {
+                ConceptExpr::Max(..) if asked => {
+                    facts.asked.insert((r.role_id(), *f));
+                    facts.given = true;
+                }
+                ConceptExpr::Max(..) => {
+                    facts.demanded.insert((r.role_id(), *f));
+                }
+                ConceptExpr::Min(..) if asked => {
+                    facts.asked_least.insert((r.role_id(), *f));
+                    facts.limited = true;
+                }
+                ConceptExpr::Min(..) => {
+                    facts.demanded_least.insert((r.role_id(), *f));
+                }
+                ConceptExpr::All(..) => {
+                    facts.filtered |= !asked;
+                    facts.given |= asked;
+                }
+                _ => {
+                    facts.limited |= asked;
+                    facts.given |= !asked;
+                }
+            }
+        }
+        match e {
+            ConceptExpr::Not(d) | ConceptExpr::Max(_, _, d) => todo.push((*d, !asked)),
+            ConceptExpr::And(ds) | ConceptExpr::Or(ds) => {
+                todo.extend(ds.iter().map(|&d| (d, asked)));
+            }
+            ConceptExpr::Some(_, d) | ConceptExpr::All(_, d) | ConceptExpr::Min(_, _, d) => {
+                todo.push((*d, asked));
+            }
+            ConceptExpr::Top
+            | ConceptExpr::Bot
+            | ConceptExpr::Atomic(_)
+            | ConceptExpr::Nominal(_)
+            | ConceptExpr::SelfRestriction(_) => {}
+        }
+    }
+    // Above every data property without an axiom that says so.
+    let top = crate::top_bottom_roles::OWL_TOP_DATA_PROPERTY;
+    if let Some(top) = out.vocabulary.role_id(top) {
+        for (&r, f) in &facts {
+            if f.data {
+                uf.union(r, top.index() as usize);
+            }
+        }
+    }
+    let mut joined: HashMap<usize, CountFacts> = HashMap::new();
+    for (r, f) in facts {
+        let all = joined.entry(uf.find(r)).or_default();
+        all.data |= f.data;
+        all.asked.extend(f.asked);
+        all.demanded.extend(f.demanded);
+        all.filtered |= f.filtered;
+        all.limited |= f.limited;
+        all.asked_least.extend(f.asked_least);
+        all.demanded_least.extend(f.demanded_least);
+        all.given |= f.given;
+    }
+    let least = |p: &CountFacts| {
+        p.asked_least.iter().any(|least| {
+            keyed(least.1) && (p.given || p.demanded_least.iter().any(|other| other != least))
+        })
+    };
+    joined.values().any(|p| {
+        least(p)
+            || p.data
+                && p.asked.iter().any(|&(r, f)| {
+                    let unqualified = !keyed(f);
+                    p.filtered
+                        || p.limited && !unqualified
+                        || (p.demanded.iter())
+                            .any(|&(q, g)| (q, g) != (r, f) && !(unqualified && !keyed(g)))
+                })
+    })
 }
 
 /// #651: a data filter the main tableau cannot count against (a `plain:` or `lang:`

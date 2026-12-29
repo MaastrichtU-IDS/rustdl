@@ -68,6 +68,7 @@ A claim marked *unverified* has no record behind it.
 | H17 | HermiT | DL-safe rules beside an inconsistent TBox and ABox | wrong `consistent`, not on every run | reproduced locally |
 | H18 | HermiT | `≥2 r {i}` plus a DL-safe rule on other properties | wrong `consistent` | reproduced locally |
 | H19 | HermiT | a transitivity axiom written as a chain through a declared inverse | wrong `inconsistent` | reproduced locally |
+| H20 | HermiT | `≤1` over a `DataUnionOf` of overlapping ranges, beside `≥2` | misses an unsatisfiable class | reproduced locally |
 | KM1 | KM v170 | a range axiom beside a recursive chain `r0 ∘ r0 ∘ r3 ⊑ r3` | false subsumption | fixed in KM v2.1.3 |
 | KM2 | KM v1.7.0 | converse, symmetric and sub-roles with two chains | false subsumption | fixed in KM v2.1.3 |
 | KM3 | KM v1.7.0 | `DisjointUnion` with `owl:Thing`, inverses and a chain | wrong `inconsistent` | fixed in KM v2.1.3 |
@@ -832,6 +833,38 @@ ClassAssertion(ObjectOneOf(:a :b) :c)
 - **Guard.** Do not take a HermiT `inconsistent` as proof on chains written through inverses.
 - **Found.** Review of the inverse-roles branch, 2026-12-28. Status: reproduced locally; not
   reported from here.
+
+### H20. `≤1` over a union of overlapping data ranges: unsatisfiable class missed
+
+- **Shape.** A class needs two values in a range, and at most one value in a `DataUnionOf` that
+  contains that range. The union's members are integer ranges that overlap.
+- **Example:**
+  ```
+  Prefix(:=<http://e/>)
+  Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+  Ontology(<http://e/h20>
+  Declaration(Class(:A))
+  Declaration(DataProperty(:d))
+  SubClassOf(:A DataMinCardinality(2 :d DatatypeRestriction(xsd:integer xsd:maxInclusive "3"^^xsd:integer)))
+  SubClassOf(:A DataMaxCardinality(1 :d DataUnionOf(
+    DatatypeRestriction(xsd:integer xsd:minExclusive "0"^^xsd:integer)
+    DatatypeRestriction(xsd:integer xsd:maxInclusive "3"^^xsd:integer))))
+  )
+  ```
+- **Wrong vs right.** HermiT 1.4.5.456: `:A` is satisfiable. Right: `:A` is unsatisfiable.
+  - An instance of `:A` has two different `d` values that are integers `≤ 3`.
+  - Both values are in the union, because `≤ 3` is one of its members.
+  - So it has two values in the union, and at most one is allowed.
+  - rustdl says unsatisfiable.
+- **Also wrong** with `DataUnionOf(xsd:integer xsd:nonNegativeInteger)` as the union.
+- **Controls.** With `xsd:integer`, or with the `≤ 3` range alone, in place of the union, HermiT
+  reports `:A` unsatisfiable.
+- **Related.** H2 is the same direction over a union of enumerations.
+- **Guard.** Check such a case by hand before reading HermiT's "satisfiable". No fixture is
+  stored.
+- **Found.** 2026-12-29, in the review of #914, on two generated files. The example above was
+  reduced by hand and run on HermiT and on rustdl `main` at `edf72f78`. Status: reproduced
+  locally; not reported from here.
 
 ## KM
 

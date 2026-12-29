@@ -7,23 +7,6 @@ All notable changes to rustdl are documented here. Format is based on
 ## [Unreleased]
 
 ### Added
-- Experimental, off by default: `RUSTDL_SAT_INVERSE=1` makes the saturation engine follow inverse
-  roles, by separate contexts for what a class says about its successors. On full Uberon,
-  `classify --saturation-only` then finds 48 of the 169 subsumptions and 352 of the 495 empty
-  classes it misses, for about 8 minutes of CPU instead of one, and 2.8 GB. It respects
-  `--global-timeout-ms` and has bounds for its contexts and memory (`RUSTDL_SAT_INVERSE_MAX`). If it
-  stops early, a note and the new `saturation_inverse_cuts` of the JSON outputs say so, and what it
-  found stays. It does not change `completeness_guaranteed`. A command without a time limit can
-  take minutes longer on an ontology made of many independent choices; `consistent` without one
-  uses a sixteenth of the bounds, so that it takes some seconds there, not minutes.
-- Experimental, off by default: `RUSTDL_SAT_UNION=1` makes the saturation engine rule out members of
-  a union (`C ⊑ D₁ ⊔ D₂`, also from domains, ranges and covering axioms), by a clash or by trying the case.
-  It turns on what `RUSTDL_SAT_INVERSE=1` does as well, and also helps ontologies without inverse roles.
-  On full Uberon, `classify --saturation-only` then finds 165 of the 169 subsumptions and 486 of the
-  495 empty classes it misses, for about 8 minutes of CPU and 3.1 GB. It keeps to the same
-  time limit and bounds. If it stops early, or if the ontology is so large that it splits
-  unions only for the classes and not for their successors, a note and the new `saturation_union_cuts` of the
-  JSON outputs say so. It does not change `completeness_guaranteed`.
 - SWRL rules are applied, by every command and in every input syntax, as DL-safe rules: their
   variables range over the named individuals. Class, object property, `sameAs`,
   `differentFrom` and data property atoms are supported. A rule with a built-in atom, or
@@ -34,6 +17,7 @@ All notable changes to rustdl are documented here. Format is based on
   only if some instance fails there or is in doubt; a "consistent" from that check is reported
   as `relies_on_trusted_consistency`. `RUSTDL_RULES_LAST=0` turns the check off. On an ontology
   with many individuals or nominals, applying rules can still take much longer than skipping them did.
+  Rules on data values can also be expensive.
   A rule that closes a role under itself, such as `r(x,y), r(y,z) → r(x,z)`, is slow on long
   chains: `consistent` gives no verdict on 300 individuals in a row. `property-values` (Python:
   `object_property_values`) lists the object property assertions that rules derive; it proves
@@ -46,6 +30,25 @@ All notable changes to rustdl are documented here. Format is based on
 - `rustdl finite-model --write-certificate` saves a checked model as a versioned JSON
   certificate. `--check-certificate` validates one against the original ontology and
   query without a search.
+- Experimental, off by default: `RUSTDL_SAT_INVERSE=1` makes the saturation engine follow inverse
+  roles, by separate contexts for what a class says about its successors. On full Uberon,
+  `classify --saturation-only` then finds 48 of the 169 subsumptions and 352 of the 495 empty
+  classes it misses, for about 7 to 13
+  minutes of CPU, depending on load, instead of one, and 2.9 GB. It respects
+  `--global-timeout-ms` and has bounds for its contexts and memory (`RUSTDL_SAT_INVERSE_MAX`). If it
+  stops early, a note and the new `saturation_inverse_cuts` of the JSON outputs say so, and what it
+  found stays. It does not change `completeness_guaranteed`. A command without a time limit can
+  take minutes longer on an ontology made of many independent choices; `consistent` without one
+  uses a sixteenth of the bounds, so that it takes some seconds there, not minutes. `E ⊓ F ⊑ ∀R.D` is used
+  as `E ⊑ ∀R.D` is.
+- Experimental, off by default: `RUSTDL_SAT_UNION=1` makes the saturation engine rule out members of
+  a union (`C ⊑ D₁ ⊔ D₂`, also from domains, ranges and covering axioms), by a clash or by trying the case.
+  It turns on what `RUSTDL_SAT_INVERSE=1` does as well, and also helps ontologies without inverse roles.
+  On full Uberon, `classify --saturation-only` then finds 165 of the 169 subsumptions and 486 of the
+  495 empty classes it misses, for about 8 minutes of CPU and 3.1 GB. It keeps to the same
+  time limit and bounds. If it stops early, or if the ontology is so large that it splits
+  unions only for the classes and not for their successors, a note and the new `saturation_union_cuts` of the
+  JSON outputs say so. It does not change `completeness_guaranteed`.
 - Experimental, off by default: `RUSTDL_SHARED_MODEL=1` makes `classify` build a finite
   model shared by all classes, check it against the axioms of the input, and take
   non-subsumptions from it instead of searching a model per class. Pairs and classes the
@@ -56,7 +59,7 @@ All notable changes to rustdl are documented here. Format is based on
   An ontology that is too large to build for at once is done in batches of classes. A class
   for which the construction runs into a clash is reported empty once the wedge or the
   tableau proves that from the few axioms behind the clash.
-  Its choices take at-most bounds into account, which decides ontologies with definitions by
+  Its choices take at-most bounds into account, which helps ontologies with definitions by
   exact cardinalities. Besides the first and the last named class in a union it tries up to four
   between them, if at most 1,000 classes are undecided and it did not need batches. The
   flag works well together with `RUSTDL_SAT_INVERSE=1`, which proves many of the subsumptions
@@ -67,18 +70,6 @@ All notable changes to rustdl are documented here. Format is based on
   large ontologies with few axioms outside that fragment, and does not change
   `completeness_guaranteed`. `RUSTDL_TRACE=1` prints how many classes were certified.
   Verdicts from certified classes are not counted in `trusted_sat_refutations`.
-- Checking a finite model reads each class and property of the model once instead of once
-  per use. On ORE certificates of size 16 the check took up to 36% of the command before
-  and now takes about 5%. Verdicts, limits and the certificate format are unchanged.
-- `rustdl finite-model` encodes only the axioms that can matter for the query, in a smaller
-  form, and no longer waits to refute one size before it tries the next. With a 60 s
-  budget, 210 instead of 197 of 215 queries over 43 ORE files gave a checked model.
-  The model found is not always the smallest one. The checker, options, output wording and
-  certificate format are unchanged.
-- Diagnostic, hidden: `rustdl shared-model` builds one finite
-  model for all classes of an ontology and checks it against the source axioms. It prints
-  the classes that the model proves satisfiable and the superclasses left undecided, and
-  certifies nothing when the ontology has anything the checker does not evaluate exactly.
 - `RUSTDL_WEDGE_DISTRUST_INVALID=1` (off by default) stops `classify`, `consistent`,
   `realize` and the queries from trusting a hypertableau model that fails the block check.
   The main tableau decides instead, and a cut is reported as `incomplete`. This finds
@@ -91,8 +82,19 @@ All notable changes to rustdl are documented here. Format is based on
   turns this off). `repaired` in `wedge_block_validation` counts those. The check itself no longer
   matches the domain and range axioms of every property at every node. The text output of
   `classify` now also says how many models the check could not judge.
+- Diagnostic, hidden: `rustdl shared-model` builds one finite
+  model for all classes of an ontology and checks it against the source axioms. It prints
+  the classes that the model proves satisfiable and the superclasses left undecided, and
+  certifies nothing when the ontology has anything the checker does not evaluate exactly.
 
 ### Fixed
+- `consistent` and `classify` find inconsistencies, and `realize` finds types, that travel
+  from individual to individual through an inverse or symmetric role. The hypertableau did
+  not retry a rule when the class it needs arrived at a neighbour on the other side of a
+  stored edge, or two edges away, and took its incomplete model as an answer without a
+  sign (#902).
+- Fixed missed subsumptions, empty classes and inconsistencies when reflexivity
+  or a functional role follows through multiple inverse property declarations (#883).
 - `classify --saturation-only` could leave out a subsumption that follows from a union, and which one
   changed from run to run. If several unions rule out the same pair of classes (`A ⊑ B ⊔ C`,
   `B ⊑ A ⊔ D`, with `A ⊓ B` empty), the saturation engine took that into account for only one of
@@ -106,50 +108,38 @@ All notable changes to rustdl are documented here. Format is based on
   hypertableau, and `owl:Nothing` took them. The same holds for `DisjointClasses`.
 - `classify` finds the superclasses of `C ≡ D₁ ⊔ D₂` also if one of the `Dᵢ` is empty: its quick check
   for these asked for a superclass of both. If both are empty, it reports `C` as empty.
-- With `RUSTDL_SAT_INVERSE=1`, `E ⊓ F ⊑ ∀R.D` is used as `E ⊑ ∀R.D` is.
 - `classify` no longer misses superclasses of a class that needs several values of a data
   property, where they follow from counting the values of a data range. It asked the main
   tableau for the class but went on to discard candidate superclasses by the hypertableau's
   model, which does not count data values.
-- `property-values`, `realize --properties` and Python's `materialize_*` no longer list edges of the
-  internal helper roles (`urn:rustdl-aux-role:…`) that a chain of three or more properties is split into.
-- `consistent` and `classify` find inconsistencies, and `realize` finds types, that travel
-  from individual to individual through an inverse or symmetric role. The hypertableau did
-  not retry a rule when the class it needs arrived at a neighbour on the other side of a
-  stored edge, or two edges away, and took its incomplete model as an answer without a
-  sign (#902).
-- `classify` no longer lists every pair of classes that force different individuals on a
-  functional role. The pairs were quadratic in those classes: 141.6 million on
-  `ore_ont_10621` and `ore_ont_11270`, which ran out of memory at 8 GB. The hypertableau
-  now looks a pair up by role and value, with the same meaning.
-- `classify --pair-timeout-ms 0` now removes the time limit from every probe. The
-  defined-superclass sweep and the same-tier pass kept a 200 ms limit, so a busy
-  machine could report `incomplete: true` with "hit the 0 ms per-pair timeout".
-  The library (`None`) and Python defaults are unchanged.
+- `classify` finds empty classes and subsumptions that blocking in the hypertableau made it miss
+  (#876, #877, #880):
+  - Find empty classes when an inverse rule starts at a blocked witness or
+    returns to two differently labelled targets through the same role (#876).
+  - Find empty classes when blocking hides a nested witness needed by an
+    inverse rule, a disjunction, a parent label or a longer return path (#876).
+  - Preserve local witnesses when a joint rule follows one extra edge on the
+    trigger or the return path to prove a class empty (#876).
+  - Check joint rules that constrain another node before blocking and prioritize
+    generators that can impose a maximum on a predecessor path (#876, #880).
+  - Before retrying with weaker blocking guards at the parent scan limit, check
+    whether a maximum already has too many provably distinct successors. This
+    prevents classification from silently missing empty classes (#880).
+  - Before accepting a completed branch, recheck skipped generators that can deliver
+    a parent class or maximum. If rechecking wakes work and stalls the search,
+    retry the original blocking guards without late rechecks to recover missed
+    subsumptions. If a parent check times out during shallow search, let the
+    full search run. Report incomplete when Sat follows a parent timeout or
+    an exhausted recheck allowance, or when only one of fallback and required
+    replay returns Sat (#877).
 - Mark the classes that require an empty filler as empty whichever engine proved
   the filler empty, also when the two complex-disjointness runs are merged. This
   finds classes that classification missed before, on a busy machine with
   `incomplete: false` (#836).
-- Find empty classes when an inverse rule starts at a blocked witness or
-  returns to two differently labelled targets through the same role (#876).
-- Find empty classes when blocking hides a nested witness needed by an
-  inverse rule, a disjunction, a parent label or a longer return path (#876).
-- Preserve local witnesses when a joint rule follows one extra edge on the
-  trigger or the return path to prove a class empty (#876).
-- Before retrying with weaker blocking guards at the parent scan limit, check
-  whether a maximum already has too many provably distinct successors. This
-  prevents classification from silently missing empty classes (#880).
-- Check joint rules that constrain another node before blocking and prioritize
-  generators that can impose a maximum on a predecessor path (#876, #880).
-- Before accepting a completed branch, recheck skipped generators that can deliver
-  a parent class or maximum. If rechecking wakes work and stalls the search,
-  retry the original blocking guards without late rechecks to recover missed
-  subsumptions. If a parent check times out during shallow search, let the
-  full search run. Report incomplete when Sat follows a parent timeout or
-  an exhausted recheck allowance, or when only one of fallback and required
-  replay returns Sat (#877).
-- Fixed missed subsumptions, empty classes and inconsistencies when reflexivity
-  or a functional role follows through multiple inverse property declarations (#883).
+- `classify` no longer lists every pair of classes that force different individuals on a
+  functional role. The pairs were quadratic in those classes: 141.6 million on
+  `ore_ont_10621` and `ore_ont_11270`, which ran out of memory at 8 GB. The hypertableau
+  now looks a pair up by role and value, with the same meaning.
 - Nested `ObjectExactCardinality` no longer doubles time and memory with every level when an
   ontology is loaded, classified or checked: 22 levels took 43 CPU-seconds and 5 GB, and 300 now
   take a fraction of a second. The search order can change on such ontologies, and with it the
@@ -157,13 +147,20 @@ All notable changes to rustdl are documented here. Format is based on
   bounds. A converted axiom that is written back, as in `prove --json`, shows an exact
   cardinality as one again, not as an intersection of a minimum and a maximum; with a further
   conjunct on each level that text still doubles (`nonsimple-encode`) (#900).
+- `property-values`, `realize --properties` and Python's `materialize_*` no longer list edges of the
+  internal helper roles (`urn:rustdl-aux-role:…`) that a chain of three or more properties is split into.
+- `classify --pair-timeout-ms 0` now removes the time limit from every probe. The
+  defined-superclass sweep and the same-tier pass kept a 200 ms limit, so a busy
+  machine could report `incomplete: true` with "hit the 0 ms per-pair timeout".
+  The library (`None`) and Python defaults are unchanged.
 
 ### Performance
 - Saturation is faster on ontologies with many role-chain, transitive-role or
   conjunction consequences or tens of thousands of classes, and uses less memory
   for its facts and class rows. The set of derived facts is unchanged.
-- The saturation engine is faster on a union of many disjoint classes (2,000 of them took
-  54 CPU-seconds and take 3) and on unions nested in unions (200 levels took 11 and take 1). A union no longer turns off its faster order for role chains,
+- The saturation engine is faster on a union of many disjoint classes (2,000 of them, written as
+  `SubClassOf` and `DisjointClasses`, took 54 CPU-seconds and take 3; written as one
+  `DisjointUnion`, which the engine skipped before, they take 3 instead of 2) and on unions nested in unions (200 levels took 11 and take 1). A union no longer turns off its faster order for role chains,
   unless the ontology also has `∀` restrictions that the engine compares.
 - After a parent-driven scan stall, give each remaining disjunct up to 1,024 steps
   to find an independent contradiction before the wedge retries (#868).
@@ -172,6 +169,14 @@ All notable changes to rustdl are documented here. Format is based on
   out. Seven ORE files that took 78 to 180 CPU-seconds now take 6 to 41.
 - Main-tableau probes reuse a copy of the concept table instead of copying it for every
   probe, which saves about 30% CPU on ontologies with many small probes.
+- Checking a finite model reads each class and property of the model once instead of once
+  per use. On ORE certificates of size 16 the check took up to 36% of the command before
+  and now takes about 5%. Verdicts, limits and the certificate format are unchanged.
+- `rustdl finite-model` encodes only the axioms that can matter for the query, in a smaller
+  form, and no longer waits to refute one size before it tries the next. With a 60 s
+  budget, 210 instead of 197 of 215 queries over 43 ORE files gave a checked model.
+  The model found is not always the smallest one. The checker, options, output wording and
+  certificate format are unchanged.
 
 ## [0.8.3] — 2026-12-25
 

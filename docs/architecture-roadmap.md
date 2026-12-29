@@ -111,6 +111,10 @@ now decides them, and with inverse roles in saturation the answer is KM's pair b
 cut. Without the inverse roles it takes 51 CPU seconds and misses 66 pairs, with `incomplete` set.
 The two flags work well together, but neither turns the other on.
 
+On full Uberon without its three `ObjectOneOf` axioms, the `shared-model` command now takes 6,535 CPU
+seconds instead of 7,356 (one run each) and certifies 25,975 of 26,739 classes instead of 25,916. It
+proves the same 352 empty classes.
+
 Neither KM version finished the Uberon human view, `ore_ont_11553`, `11196` or `15695` in 900 s.
 rustdl classifies the human view with the shared model in 226 CPU seconds, with 99 pairs left open.
 KM v2.1.3 did not finish full Uberon in 900 s; its author's run with an unreleased build took

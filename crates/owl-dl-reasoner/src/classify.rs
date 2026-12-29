@@ -1068,6 +1068,9 @@ pub struct ClassificationStats {
     /// #896: of both, those the main tableau left undecided within its budgets. The
     /// result is then `incomplete`.
     pub wedge_invalid_undecided: usize,
+    /// #896: of those, the ones the main tableau was not asked about, because such
+    /// questions had used up the time or number they get. Also in `timed_out_pairs`.
+    pub wedge_invalid_refused: usize,
     /// Flagged class answers tried again by the main tableau.
     pub wedge_rechecked: usize,
     /// Direct rechecks that established unsatisfiability, excluding classes inferred empty by propagation.
@@ -4818,6 +4821,7 @@ fn read_invalid_models(stats: &mut ClassificationStats, prepared: &PreparedOntol
     stats.wedge_invalid_classes = repair.classes.load(Relaxed);
     stats.wedge_invalid_pairs = repair.pairs.load(Relaxed);
     stats.wedge_invalid_undecided = repair.undecided.load(Relaxed);
+    stats.wedge_invalid_refused = repair.refused.load(Relaxed);
 }
 
 /// #533: read the classify wedge's `ABox`-blind model counts into `stats`.
@@ -4881,6 +4885,18 @@ fn record_cut_probe(
                 mark,
             });
     }
+}
+
+/// #896: class `i` was refused its probe, so no engine's depth cap had a part in it.
+fn record_refused_probe(cut: &std::sync::Mutex<Vec<CutProbe>>, i: usize) {
+    cut.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(CutProbe {
+            class: i,
+            depth_capped: false,
+            no_verdict: false,
+            mark: true,
+        });
 }
 
 /// One cut per-class unsat probe (see [`record_cut_probe`]).
@@ -6121,6 +6137,35 @@ fn classify_top_down_internal_impl(
                     .iter()
                     .any(|s| prepared.data_counting_classes.contains(s)))
     };
+    // Classes whose wedge `Sat` the main tableau checks.
+    let needs_verify = |class_id: owl_dl_core::ClassId| {
+        let below_any = |set: &std::collections::HashSet<owl_dl_core::ClassId>| {
+            !set.is_empty()
+                && (set.contains(&class_id)
+                    || (closure.subsumers_of(class_id).iter()).any(|s| set.contains(s)))
+        };
+        // Same defect as `counts_data` one construct over (issue #49): the wedge does no
+        // NOMINAL counting either, so it reports `Sat` for a class whose `Min`/`Max` filler
+        // is bounded to finitely many individuals: `C ≡ {a₁…a_N}` + `B ≡ ≥(N+1) r.C` ⟹
+        // `B ⊑ ⊥` by pigeonhole. Measured: `classify` missed that while `rustdl sat B`
+        // decided it. Gated OFF by default pending a wall measurement; sound either way,
+        // since it only ever swaps a wedge `Sat` for the complete path.
+        let counts_nominals = || {
+            crate::nominal_counting_verify_enabled()
+                && below_any(&prepared.nominal_counting_classes)
+        };
+        // THE SAME DEFECT ONE CONSTRUCT FURTHER (issue #91): `A ⊑ ≤1 r.(B ⊓ C)` with
+        // `A ⊑ ≥2 r.(B ⊓ C)` makes `A` unsatisfiable (Konclude, HermiT, `rustdl sat A`),
+        // but `classify` reported `unsatisfiable: []`. The clausifier named the complex `≤`
+        // qualifier with only `Q ⊑ C`, so the wedge counted a name no node carried. Since
+        // #554 (`RUSTDL_MAX_QUALIFIER_COVER`, default ON) a `≤` qualifier gets `C ⊑ Q` and
+        // the wedge finds `A` itself; this probe stays as an independent second check.
+        let complex_qualifier = || {
+            crate::complex_qualifier_verify_enabled()
+                && below_any(&prepared.complex_qualifier_counting_classes)
+        };
+        verify_trusted_sat || counts_data(class_id) || counts_nominals() || complex_qualifier()
+    };
     let want_labels = |i: usize| {
         // #896: this model replaces the wedge's, or adds to it.
         if is_invalid(i) || counts_data(reported.class_id(i)) {
@@ -6175,41 +6220,8 @@ fn classify_top_down_internal_impl(
                     // #584: under `RUSTDL_CLASSIFY_VERIFY_REFUTATIONS`, every label
                     // `Sat` is verified (a cut verification is recorded as a cut
                     // probe, so it reads `incomplete`, never a silent "sat").
-                    let needs_verify = *origin != crate::LabelOrigin::SharedModel
-                        && (verify_trusted_sat
-                            || counts_data(class_id)
-                            // Same defect one construct over (issue #49): the wedge does
-                            // no NOMINAL counting either, so it reports `Sat` for a class
-                            // whose `Min`/`Max` filler is bounded to finitely many
-                            // individuals — `C ≡ {a₁…a_N}` + `B ≡ ≥(N+1) r.C` ⟹ `B ⊑ ⊥`
-                            // by pigeonhole. Measured: `classify` missed that while
-                            // `rustdl sat B` decided it. Gated OFF by default pending a
-                            // wall measurement; sound either way, since it only ever
-                            // swaps a wedge `Sat` for the complete path.
-                            || (crate::nominal_counting_verify_enabled()
-                                && !prepared.nominal_counting_classes.is_empty()
-                                && (prepared.nominal_counting_classes.contains(&class_id)
-                                    || closure
-                                        .subsumers_of(class_id)
-                                        .iter()
-                                        .any(|s| prepared.nominal_counting_classes.contains(s))))
-                            // THE SAME DEFECT ONE CONSTRUCT FURTHER (issue #91):
-                            // `A ⊑ ≤1 r.(B ⊓ C)` with `A ⊑ ≥2 r.(B ⊓ C)` makes `A`
-                            // unsatisfiable (Konclude, HermiT, `rustdl sat A`), but
-                            // `classify` reported `unsatisfiable: []`. The clausifier
-                            // named the complex `≤` qualifier with only `Q ⊑ C`, so the
-                            // wedge counted a name no node carried. Since #554
-                            // (`RUSTDL_MAX_QUALIFIER_COVER`, default ON) a `≤` qualifier
-                            // gets `C ⊑ Q` and the wedge finds `A` itself; this probe
-                            // stays as an independent second check.
-                            || (crate::complex_qualifier_verify_enabled()
-                                && !prepared.complex_qualifier_counting_classes.is_empty()
-                                && (prepared
-                                    .complex_qualifier_counting_classes
-                                    .contains(&class_id)
-                                    || closure.subsumers_of(class_id).iter().any(|s| {
-                                        prepared.complex_qualifier_counting_classes.contains(s)
-                                    }))));
+                    let needs_verify =
+                        *origin != crate::LabelOrigin::SharedModel && needs_verify(class_id);
                     if !needs_verify {
                         let by = match origin {
                             crate::LabelOrigin::ProvenRow => ProbeBy::ProvenRow,
@@ -6227,22 +6239,37 @@ fn classify_top_down_internal_impl(
                 Some(crate::LabelOracle::Invalid(_) | crate::LabelOracle::NoVerdict) | None => {}
             }
         }
-        let invalid = is_invalid(i);
+        let mut invalid = is_invalid(i);
         let started = invalid.then(Instant::now);
+        let mut uncovered = match label_cache.get(i) {
+            Some(crate::LabelOracle::Invalid(labels)) if labels.uncovered => Some(labels),
+            _ => None,
+        };
         let mut budget = unsat_probe_budget(per_pair_timeout);
         if invalid {
-            let Ok(b) = prepared.invalid_models.class_budget(
+            if let Ok(b) = prepared.invalid_models.class_budget(
                 class_id,
                 budget,
                 wedge_recheck_budget(),
-                global_deadline.is_some(),
-            ) else {
-                record_cut_probe(&cut_probes, i, false, true);
-                prepared.invalid_models.note_undecided();
-                return Ok((i, true, ProbeBy::Tableau));
-            };
-            budget = b;
+                uncovered.is_some(),
+            ) {
+                budget = Some(b);
+            } else {
+                record_refused_probe(&cut_probes, i);
+                prepared.invalid_models.note_refused();
+                if let Some(labels) = uncovered.take() {
+                    (labels.settled).store(true, std::sync::atomic::Ordering::Relaxed);
+                    invalid = false;
+                }
+                if invalid {
+                    return Ok((i, true, ProbeBy::Tableau));
+                }
+                if !needs_verify(class_id) {
+                    return Ok((i, true, ProbeBy::WedgeSat));
+                }
+            }
         }
+        let _charge = uncovered.map(|_| prepared.invalid_models.gap_retry());
         // Use effective_deadline so that a global wall-clock budget
         // bounds the unsat probe just as it bounds pair probes. The per-class
         // budget is additionally capped by `RUSTDL_UNSAT_PROBE_MS` (inert when
@@ -6318,6 +6345,21 @@ fn classify_top_down_internal_impl(
         unsat_probe_results.extend(results?);
     }
     flag_cut_probes(cut_probes, &mut stats);
+    // #896: a class refused its probe goes on with the wedge's labels, as without the flag.
+    // As a `Sat` it also has the cheap ways to skip all other classes at once.
+    for oracle in &mut label_cache {
+        if let crate::LabelOracle::Invalid(old) = &*oracle
+            && old.settled.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            *oracle = prepared.settle_label_oracle(crate::LabelOracle::Sat {
+                labels: old.labels.clone(),
+                derived_sups: old.derived_sups.clone(),
+                abox_blind: old.abox_blind,
+                block_flagged: old.block_flagged,
+                origin: crate::LabelOrigin::Wedge,
+            });
+        }
+    }
     let mut unsatisfiable_idxs: HashSet<usize> = HashSet::new();
     for (i, is_sat, by) in unsat_probe_results {
         match by {
@@ -6976,11 +7018,23 @@ fn classify_top_down_internal_impl(
             if unsatisfiable_idxs.contains(cand) {
                 continue;
             }
+            let limited = global_deadline.is_some() || per_pair_timeout.is_some();
+            if let Some(crate::LabelOracle::Invalid(old)) = label_cache.get(*cand)
+                && prepared
+                    .invalid_models
+                    .settles(reported.class_id(*cand), old)
+            {
+                let marker = u32::try_from(*cand).expect("class index fits in u32");
+                stats.timed_out_pairs += 1;
+                stats.timed_out_pair_ids.push((marker, marker));
+                prepared.invalid_models.note_refused();
+            }
             // #896: here the main tableau's `Sat` need not be a model either, so an absent
             // label means nothing: ask every super the walk could not see, up to the
             // class's allowance.
-            if let Some(crate::LabelOracle::Invalid(old)) = label_cache.get(*cand) {
-                let unlimited = global_deadline.is_none() && per_pair_timeout.is_none();
+            if let Some(crate::LabelOracle::Invalid(old)) = label_cache.get(*cand)
+                && !old.settled.load(std::sync::atomic::Ordering::Relaxed)
+            {
                 let own_id = reported.class_id(*cand);
                 let own = closure.subsumers_count(own_id);
                 let mut ask: Vec<_> = old.labels.iter().copied().collect();
@@ -6996,12 +7050,12 @@ fn classify_top_down_internal_impl(
                     {
                         continue;
                     }
-                    match old.next_pair(sup_id, unlimited) {
+                    match old.next_pair(sup_id, !limited) {
                         crate::InvalidPair::Test => ask.push(sup_id),
                         crate::InvalidPair::RecordCut => {
                             stats.timed_out_pairs += 1;
                             push_undecided_pair(&mut stats, &reported, own_id, sup_id);
-                            prepared.invalid_models.note_undecided();
+                            prepared.invalid_models.note_refused();
                             break;
                         }
                         crate::InvalidPair::Skip => break,
@@ -7717,8 +7771,8 @@ fn find_direct_parents_top_down(
 /// #896: decide `sub ⊑ sup` where `sub`'s label model is invalid and nothing took its
 /// place. Each pair is tested as after a wedge timeout, up to the class's allowance
 /// ([`crate::InvalidLabels::next_pair`]); past it the class is recorded as undecided once.
-/// `limits`: the global deadline and the caller's per-pair limit. With neither, no
-/// allowance applies.
+/// `limits`: the global deadline and the caller's per-pair limit. With neither, the number
+/// of pairs has no limit; the time for retries always has one.
 #[allow(clippy::too_many_arguments)]
 fn invalid_class_pair(
     labels: &crate::InvalidLabels,
@@ -7730,7 +7784,13 @@ fn invalid_class_pair(
     counting_relevant: &std::collections::HashSet<owl_dl_core::ClassId>,
     stats: &mut ClassificationStats,
 ) -> Result<bool, ReasonError> {
-    match labels.next_pair(sup, limits.0.is_none() && limits.1.is_none()) {
+    let unlimited = limits.0.is_none() && limits.1.is_none();
+    if prepared.invalid_models.settles(sub, labels) {
+        stats.timed_out_pairs += 1;
+        push_undecided_pair(stats, reported, sub, sup);
+        prepared.invalid_models.note_refused();
+    }
+    match labels.next_pair(sup, unlimited) {
         crate::InvalidPair::Test => Ok(subsumes_via_tableau(
             prepared,
             reported,
@@ -7746,7 +7806,7 @@ fn invalid_class_pair(
         crate::InvalidPair::RecordCut => {
             stats.timed_out_pairs += 1;
             push_undecided_pair(stats, reported, sub, sup);
-            prepared.invalid_models.note_undecided();
+            prepared.invalid_models.note_refused();
             Ok(false)
         }
         crate::InvalidPair::Skip => Ok(false),
@@ -8080,7 +8140,7 @@ fn subsumes_via_tableau(
     // per-pair timeout and any global wall-clock deadline.
     let hyper_deadline = effective_deadline(global_deadline, per_pair_timeout);
     let wedge_start = Instant::now();
-    let (verdict, abox_blind, wedge_timeout) =
+    let (mut verdict, abox_blind, wedge_timeout) =
         prepared.hyper_decide_blind(sub, sup, hyper_deadline);
     let wedge_elapsed_ms = u64::try_from(wedge_start.elapsed().as_millis()).unwrap_or(u64::MAX);
     // ─── BEGIN report-position ↔ ClassId conversion boundary ─────────────
@@ -8104,6 +8164,20 @@ fn subsumes_via_tableau(
     stats.wedge_cost_histogram_ms[bucket] += 1;
     let mut was_fast_refuted = false;
     let mut counting_verified = false;
+    // #896: past the time for gaps the countermodel is used like any other, so that no more
+    // is lost than without the flag, and the pair is recorded as cut.
+    let mut uncovered = verdict == crate::HyperVerdict::UncoveredModel;
+    if uncovered {
+        let pairs = &prepared.invalid_models.pairs;
+        pairs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if !prepared.invalid_models.may_retry(sub, true) {
+            stats.timed_out_pairs += 1;
+            push_undecided_pair(stats, reported, sub, sup);
+            prepared.invalid_models.note_refused();
+            verdict = crate::HyperVerdict::NotSubsumed;
+            uncovered = false;
+        }
+    }
     match verdict {
         crate::HyperVerdict::Subsumed => {
             stats.hyper_proven_pairs += 1;
@@ -8184,22 +8258,29 @@ fn subsumes_via_tableau(
             push_undecided_pair(stats, reported, sub, sup);
             return Ok(None);
         }
-        // #896: the countermodel is not a model, so the main tableau decides, unless
+        // #896: the countermodel is no evidence, so the main tableau decides, unless
         // such retries keep failing.
         crate::HyperVerdict::InvalidModel => {
             use std::sync::atomic::Ordering::Relaxed;
-            let unlimited = per_pair_timeout.is_none() && global_deadline.is_none();
             prepared.invalid_models.pairs.fetch_add(1, Relaxed);
-            if !unlimited && !prepared.invalid_models.may_retry(sub) {
+            if !prepared.invalid_models.may_retry(sub, false) {
                 stats.timed_out_pairs += 1;
                 push_undecided_pair(stats, reported, sub, sup);
-                prepared.invalid_models.note_undecided();
+                prepared.invalid_models.note_refused();
                 return Ok(None);
             }
         }
         _ => {}
     }
-    let retry_started = (verdict == crate::HyperVerdict::InvalidModel).then(Instant::now);
+    let _charge = uncovered.then(|| prepared.invalid_models.gap_retry());
+    let retry_started =
+        (uncovered || verdict == crate::HyperVerdict::InvalidModel).then(Instant::now);
+    let tableau_budget = if retry_started.is_some() {
+        let repair = &prepared.invalid_models;
+        Some(repair.retry_budget(per_pair_timeout, uncovered))
+    } else {
+        per_pair_timeout
+    };
     let note_cut = || {
         if let Some(started) = retry_started {
             prepared.invalid_models.note_cut(sub, started);
@@ -8235,7 +8316,7 @@ fn subsumes_via_tableau(
     };
     // Use effective_deadline so that a global wall-clock budget bounds the
     // tableau probe even when per_pair_timeout is None (global-only mode).
-    match effective_deadline(global_deadline, per_pair_timeout) {
+    match effective_deadline(global_deadline, tableau_budget) {
         None => {
             let sat = match prepared.decide_classify_raw(build) {
                 Ok(Some(sat)) => sat,

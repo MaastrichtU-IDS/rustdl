@@ -41,6 +41,7 @@ pub mod told;
 pub mod told_definition_match;
 pub mod top_bottom_roles;
 pub mod transform;
+pub mod value_sort;
 pub mod vocab;
 
 pub use absorb::{AbsorbedTBox, ConceptRule, NominalRule, RoleRule, absorb, absorb_roles};
@@ -68,4 +69,5 @@ pub use rules::{is_hidden_class_iri, is_rule_iri};
 pub use set_operands::CollapsedOperands;
 pub use told::{ToldTables, build_told_tables};
 pub use transform::transform;
+pub use value_sort::ValueSort;
 pub use vocab::Vocabulary;

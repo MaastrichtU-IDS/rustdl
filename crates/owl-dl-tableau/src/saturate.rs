@@ -26,10 +26,10 @@
 use crate::TableauContext;
 use crate::graph::{DepSet, NodeId};
 use crate::rules::{
-    RuleOutcome, apply_and, apply_concept_rules, apply_deferred_concept_or_rules,
-    apply_deferred_or_residuals, apply_exists, apply_forall, apply_max, apply_min,
-    apply_nominal_assignment, apply_nominal_rules, apply_residual_gcis, apply_role_axioms,
-    apply_role_chains, apply_role_rules, apply_self_restriction,
+    RuleOutcome, apply_and, apply_concept_rules, apply_data_min_role_rules,
+    apply_deferred_concept_or_rules, apply_deferred_or_residuals, apply_exists, apply_forall,
+    apply_max, apply_min, apply_nominal_assignment, apply_nominal_rules, apply_residual_gcis,
+    apply_role_axioms, apply_role_chains, apply_role_rules, apply_self_restriction,
 };
 
 /// Verdict from one run of [`saturate`].
@@ -244,6 +244,7 @@ fn saturate_loop(
             }
             step!(apply_forall(ctx, node));
             step!(apply_role_rules(ctx, node));
+            step!(apply_data_min_role_rules(ctx, node));
             step!(apply_role_chains(ctx, node));
             step!(apply_self_restriction(ctx, node));
             step!(apply_role_axioms(ctx, node));

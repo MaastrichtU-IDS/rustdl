@@ -1070,7 +1070,7 @@ pub use owl_dl_tableau::hyper::{HyperResult, SearchStats};
 pub use owl_dl_tableau::unencoded_chain_block_sats;
 pub use owl_dl_tableau::{
     WedgeBlockValidation, wedge_block_validate_enabled, wedge_block_validation,
-    wedge_distrust_invalid_enabled,
+    wedge_distrust_gaps_enabled, wedge_distrust_invalid_enabled, wedge_distrust_unjudged_enabled,
 };
 
 /// Per-class concept-satisfiability result from the hypertableau
@@ -1127,7 +1127,8 @@ pub fn hyper_sat_probe<A: horned_owl::model::ForIRI>(
     let (clauses, clause_stats) = owl_dl_core::clause::clausify_with_stats(&internal);
     let mut results = Vec::with_capacity(internal.vocabulary.num_classes());
     for (class_id, iri) in internal.vocabulary.classes() {
-        let mut engine = HyperEngine::new(&clauses, class_id);
+        let mut engine = HyperEngine::new(&clauses, class_id)
+            .with_value_sort(std::sync::Arc::clone(&internal.values));
         if crate::incremental_fixpoint_enabled() {
             engine = engine.with_incremental_fixpoint();
         }
@@ -1563,6 +1564,7 @@ pub fn hyper_subsumption_probe<A: horned_owl::model::ForIRI>(
             let start = std::time::Instant::now();
             let build = || {
                 let mut engine = HyperEngine::new(&clauses, q)
+                    .with_value_sort(std::sync::Arc::clone(&internal.values))
                     .with_sub_roles(sub_role_hierarchy.clone())
                     .with_nominals(num_classes, num_individuals);
                 if hyper_double_block_enabled() {
@@ -2406,12 +2408,14 @@ pub(crate) fn iterative_deepening_enabled() -> bool {
 /// milliseconds separates the population the shallow level rescues from the one
 /// it merely taxes.
 ///
-/// **Bounding the shallow phase cannot change any verdict** when the final level
-/// runs: by the monotonicity argument in
-/// [`HyperCache::decide_iterative_deepening`], a shallow level that is cut short
-/// returns `Stalled`, and the unbounded final level (depth `>= HYPER_WEDGE_DEPTH`)
-/// then reproduces whatever the shallow level would have concluded. The shallow
-/// levels are pure accelerators; their budget is a wall knob, not a semantic one.
+/// **Bounding the shallow phase can change an answer** (#896). An `Unsat` is safe: by the
+/// argument in [`HyperCache::decide_iterative_deepening`] the final level (depth
+/// `>= HYPER_WEDGE_DEPTH`) finds it again. A `Sat` is evidence only if its graph is a
+/// model, and another level can return another graph: branches it stops at the cap of 8
+/// it finishes at 512. While `Sat`s that nobody checked are trusted, one may be wrong
+/// where the other is not, so on such an input the answer depends on whether 5 ms were
+/// enough, that is on the machine's load. `RUSTDL_ID_SHALLOW_MATCHES`
+/// ([`id_shallow_matches`]) puts a count in place of the time.
 const ID_SHALLOW_BUDGET_MS: u64 = 5;
 
 /// Fraction of the caller's remaining per-pair budget that the shallow phase may
@@ -2463,6 +2467,20 @@ fn id_shallow_budget_ms() -> u64 {
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
         .unwrap_or(ID_SHALLOW_BUDGET_MS)
+}
+
+/// #896 `RUSTDL_ID_SHALLOW_MATCHES=N` (default OFF; `0` and garbage leave it off): the
+/// shallow phase of one pair ends after `N` clause matches instead of
+/// [`ID_SHALLOW_BUDGET_MS`], so the same pair takes the same path on every run. The waste
+/// budget then counts matches too, at the rate of `N` for that time. Of the clock only the
+/// caller's own deadline is left, and the pair it cuts is recorded as cut.
+fn id_shallow_matches() -> Option<u64> {
+    std::env::var("RUSTDL_ID_SHALLOW_MATCHES")
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+        .filter(|&n| n > 0)
 }
 
 /// How much wall, in milliseconds, one classify may WASTE on iterative-deepening
@@ -2551,9 +2569,10 @@ fn id_shallow_budget_ms() -> u64 {
 ///
 /// **Determinism note.** The accumulator is shared across rayon workers, so
 /// *which* pairs get a shallow phase can vary run to run. That cannot vary the
-/// ANSWERS on an unbounded run: by the soundness note below, both paths return a
-/// verdict `>=` the flag-OFF verdict for that pair, and the flag-OFF verdict does
-/// not depend on the accumulator. Under a truncating `--pair-timeout-ms` the
+/// answers on an unbounded run as far as every `Sat` is right: by the soundness note
+/// below, both paths return a verdict `>=` the flag-OFF verdict for that pair, and the
+/// flag-OFF verdict does not depend on the accumulator. A trusted `Sat` that is wrong
+/// breaks that (see [`ID_SHALLOW_BUDGET_MS`]). Under a truncating `--pair-timeout-ms` the
 /// hierarchy is already documented as run-to-run nondeterministic on hard
 /// ontologies, independently of this.
 ///
@@ -5579,6 +5598,7 @@ fn sub_ontology(internal: &InternalOntology, idx: &[usize]) -> InternalOntology 
         capacity_folds: internal.capacity_folds.clone(),
         complex_disjoint: internal.complex_disjoint,
         rules: internal.rules,
+        values: std::sync::Arc::clone(&internal.values),
         // Only a batch's verdict is read, never its classes.
         beside: None,
         beside_except: Vec::new(),
@@ -5847,6 +5867,9 @@ pub(crate) enum HyperVerdict {
     /// #896: `Sat`, but the graph was found not to be a model
     /// ([`wedge_distrust_invalid_enabled`]). It says nothing about the pair.
     InvalidModel,
+    /// #896: `Sat`, but the graph touches something the clauses leave out
+    /// ([`wedge_distrust_gaps_enabled`]).
+    UncoveredModel,
 }
 
 /// #896: what is left of a label `Sat` whose graph is not a model
@@ -5861,6 +5884,15 @@ pub(crate) struct InvalidLabels {
     charged: std::sync::Mutex<std::collections::HashSet<owl_dl_core::ir::ClassId>>,
     /// Whether the end of its allowance was recorded.
     over: std::sync::atomic::AtomicBool,
+    /// As [`LabelOracle::Sat`]'s, for when the labels are used after all.
+    pub(crate) abox_blind: bool,
+    pub(crate) block_flagged: bool,
+    /// The graph was not found invalid but touches a gap of the clauses.
+    pub(crate) uncovered: bool,
+    /// Such a graph's class was refused a retry and is recorded as cut: only the classes in
+    /// `labels` are asked for, as if the graph were trusted. After the unsat probes classify
+    /// makes a [`LabelOracle::Sat`] of it.
+    pub(crate) settled: std::sync::atomic::AtomicBool,
 }
 
 /// #896: the work classify may put into wedge models found invalid, shared by the run.
@@ -5878,6 +5910,24 @@ pub(crate) struct InvalidModelRepair {
     pub(crate) pairs: std::sync::atomic::AtomicUsize,
     /// Classes and pairs left undecided, a class's untested pairs counted once.
     pub(crate) undecided: std::sync::atomic::AtomicUsize,
+    /// Of those, the ones no retry was begun for.
+    pub(crate) refused: std::sync::atomic::AtomicUsize,
+    /// Time in retries because of a gap in the clauses, with or without a verdict.
+    gap_us: std::sync::atomic::AtomicU64,
+    /// [`Self::max_gap_time`], read once.
+    gap_limit: std::sync::OnceLock<std::time::Duration>,
+}
+
+/// Charges its lifetime to [`InvalidModelRepair::MAX_GAP_TIME`].
+pub(crate) struct GapRetry<'a>(&'a InvalidModelRepair, std::time::Instant);
+
+impl Drop for GapRetry<'_> {
+    fn drop(&mut self) {
+        self.0.gap_us.fetch_add(
+            u64::try_from(self.1.elapsed().as_micros()).unwrap_or(u64::MAX),
+            std::sync::atomic::Ordering::Relaxed,
+        );
+    }
 }
 
 /// [`InvalidModelRepair::class_budget`]'s refusal.
@@ -5887,9 +5937,16 @@ pub(crate) struct NoMoreRetries;
 impl InvalidModelRepair {
     /// The time retries may spend without a verdict before the run stops retrying. A
     /// retry that decides costs nothing here, so only a run whose retries keep failing is
-    /// stopped. A soft limit: a retry is charged when it ends, so those already running
-    /// (one per thread) still add their own budgets.
+    /// stopped. Each retry also ends when this time, less what was charged when it began, is
+    /// over ([`Self::retry_budget`]). A retry is charged when it ends, so with several
+    /// threads the sum can be this much per thread.
     const MAX_WASTED: std::time::Duration = std::time::Duration::from_secs(20);
+    /// The time retries because of a gap in the clauses may take, those that decide too.
+    /// Such a gap can touch the model of every class (a nominal in a large `ABox`), and
+    /// nearly all of those models are right. Past it the models are used, and what was not
+    /// asked is recorded as cut. It limits each retry in the same way.
+    const MAX_GAP_TIME: std::time::Duration = std::time::Duration::from_secs(2);
+
     /// Pair tests one class without a usable model may cause. The main tableau's own
     /// model normally replaces the invalid one, and then no class needs these.
     const MAX_CLASS_TESTS: usize = 256;
@@ -5899,26 +5956,48 @@ impl InvalidModelRepair {
     /// (`ore_ont_9662`: 72 pairs of one class, none decided).
     const MAX_CLASS_CUTS: u32 = 4;
 
-    /// The budget for `class`'s own main-tableau probe (`None`: no limit of its own), or an
-    /// error to leave it undecided.
+    /// The budget for `class`'s own main-tableau probe, or an error to leave it undecided.
     /// `budget` is the probe's usual limit; where there is one it is raised to `recheck`,
     /// since this probe settles the class and gives the labels for all its pairs.
-    /// `global`: the run has a deadline. With no limit at all, nothing is refused.
     pub(crate) fn class_budget(
         &self,
         class: owl_dl_core::ir::ClassId,
         budget: Option<std::time::Duration>,
         recheck: Option<std::time::Duration>,
-        global: bool,
-    ) -> Result<Option<std::time::Duration>, NoMoreRetries> {
-        if (budget.is_some() || global) && !self.may_retry(class) {
+        uncovered: bool,
+    ) -> Result<std::time::Duration, NoMoreRetries> {
+        if !self.may_retry(class, uncovered) {
             return Err(NoMoreRetries);
         }
-        Ok(budget.map(|b| recheck.map_or(b, |r| b.max(r))))
+        let budget = budget.map(|b| recheck.map_or(b, |r| b.max(r)));
+        Ok(self.retry_budget(budget, uncovered))
     }
 
-    /// Whether to put another retry into `class`.
-    pub(crate) fn may_retry(&self, class: owl_dl_core::ir::ClassId) -> bool {
+    /// The limit for one retry: `budget`, but no more than what is left of
+    /// [`Self::MAX_GAP_TIME`] (`uncovered`) or [`Self::MAX_WASTED`]. A run without any time
+    /// limit has this one too: one retry can take hours (`galen`).
+    pub(crate) fn retry_budget(
+        &self,
+        budget: Option<std::time::Duration>,
+        uncovered: bool,
+    ) -> std::time::Duration {
+        let (limit, spent) = if uncovered {
+            (self.max_gap_time(), &self.gap_us)
+        } else {
+            (Self::MAX_WASTED, &self.wasted_us)
+        };
+        let spent =
+            std::time::Duration::from_micros(spent.load(std::sync::atomic::Ordering::Relaxed));
+        let left = limit.saturating_sub(spent);
+        budget.map_or(left, |b| b.min(left))
+    }
+
+    /// Whether to put another retry into `class`; `uncovered`: because of a gap.
+    pub(crate) fn may_retry(&self, class: owl_dl_core::ir::ClassId, uncovered: bool) -> bool {
+        let gap_us = self.gap_us.load(std::sync::atomic::Ordering::Relaxed);
+        if uncovered && std::time::Duration::from_micros(gap_us) >= self.max_gap_time() {
+            return false;
+        }
         let cuts = self
             .class_cuts
             .lock()
@@ -5932,7 +6011,41 @@ impl InvalidModelRepair {
         std::time::Duration::from_micros(wasted) < Self::MAX_WASTED
     }
 
-    pub(crate) fn note_undecided(&self) {
+    /// [`Self::MAX_GAP_TIME`], or `RUSTDL_WEDGE_DISTRUST_GAPS_MS`.
+    fn max_gap_time(&self) -> std::time::Duration {
+        *self.gap_limit.get_or_init(|| {
+            std::env::var("RUSTDL_WEDGE_DISTRUST_GAPS_MS")
+                .ok()
+                .and_then(|v| v.trim().parse().ok())
+                .map_or(Self::MAX_GAP_TIME, std::time::Duration::from_millis)
+                // It is added to an `Instant`.
+                .min(std::time::Duration::from_secs(365 * 24 * 3600))
+        })
+    }
+
+    /// Whether `class`, with these `labels`, has just run out of the time for gaps: from now
+    /// on its labels are used, and the caller records it as cut.
+    pub(crate) fn settles(&self, class: owl_dl_core::ir::ClassId, labels: &InvalidLabels) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        labels.uncovered
+            && !labels.settled.load(Relaxed)
+            && !self.may_retry(class, true)
+            && !labels.settled.swap(true, Relaxed)
+    }
+
+    /// Charge what follows, until the value is dropped, to the retries for gaps.
+    pub(crate) fn gap_retry(&self) -> GapRetry<'_> {
+        GapRetry(self, std::time::Instant::now())
+    }
+
+    /// A class or pair left undecided without a retry.
+    pub(crate) fn note_refused(&self) {
+        self.refused
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.note_undecided();
+    }
+
+    fn note_undecided(&self) {
         self.undecided
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
@@ -5967,9 +6080,15 @@ pub(crate) enum InvalidPair {
 impl InvalidLabels {
     /// A class in the graph's labels is always tested, as with a trusted model. Any other
     /// is charged once, whichever pass asks and however often. `unlimited`: the caller set
-    /// no time limit at all, so nothing is cut here either.
+    /// no time limit at all, so the number of tests has none either.
     pub(crate) fn next_pair(&self, sup: owl_dl_core::ir::ClassId, unlimited: bool) -> InvalidPair {
-        if unlimited || self.labels.contains(&sup) {
+        if self.labels.contains(&sup) {
+            return InvalidPair::Test;
+        }
+        if self.settled.load(std::sync::atomic::Ordering::Relaxed) {
+            return InvalidPair::Skip;
+        }
+        if unlimited {
             return InvalidPair::Test;
         }
         let mut charged = self
@@ -6919,6 +7038,12 @@ pub(crate) struct HyperCache {
     /// #896: a graph that satisfies the clauses is a model of the ontology
     /// ([`clauses_cover`]). Read only with `repair_invalid`.
     clauses_cover: bool,
+    /// #896: what the clauses leave out that can matter to a graph, if `RUSTDL_WEDGE_DISTRUST_GAPS`
+    /// is on and there is something.
+    gaps: Option<owl_dl_core::clause_coverage::GapCheck>,
+    /// #896: with `RUSTDL_WEDGE_DISTRUST_GAPS=3`, a graph the block check cannot judge
+    /// counts like one that touches a gap.
+    distrust_unjudged: bool,
     /// #896: the nodes of the class models the repair found, `None` without it or where
     /// such a graph need not be a model.
     verified_nodes: Option<std::sync::Arc<owl_dl_tableau::hyper::VerifiedNodes>>,
@@ -7074,6 +7199,8 @@ pub(crate) struct HyperCache {
     /// one (141.6M on `ore_ont_10621`). Every engine over `clauses` gets it through
     /// [`Self::with_values`].
     value_disjoint: Option<std::sync::Arc<owl_dl_tableau::hyper::ValueDisjoint>>,
+    /// #915: which nodes are data values.
+    value_sort: std::sync::Arc<owl_dl_core::ValueSort>,
     /// TAUTOLOGY-SKIP ([`tautology_skip_enabled`], **default OFF** since #666): unordered
     /// index pairs `(a,b)` of a complement pair `b ≡ ¬a` (from `EquivalentClasses(B, ¬A)`),
     /// so the wedge skips the binary disjunction `a ⊔ b`. Threaded into each engine via
@@ -7238,25 +7365,34 @@ fn clauses_cover(
     hierarchy: bool,
     individuals: bool,
 ) -> bool {
-    let o = enc.ontology();
-    let gaps = owl_dl_core::clause_coverage::gaps(
-        o,
-        &owl_dl_core::clause_coverage::Clausified {
-            given,
-            stats,
-            complex_disjoint: o
-                .complex_disjoint
-                .unwrap_or_else(owl_dl_core::clause::complex_disjoint_clausify_enabled),
-            chains: enc.marker(),
-            hierarchy,
-            skips_disjunctions: tautology_skip_enabled(),
-            individuals,
-        },
-    );
+    let wedge = clausified(enc, given, stats, hierarchy, individuals);
+    let gaps = owl_dl_core::clause_coverage::gaps(enc.ontology(), &wedge);
     if !gaps.is_empty() && std::env::var_os("RUSTDL_TRACE").is_some() {
         eprintln!("wedge: a repaired model is not enough here: {gaps:?}");
     }
     gaps.is_empty()
+}
+
+/// What [`owl_dl_core::clause_coverage`] has to be told about this wedge.
+fn clausified<'a>(
+    enc: &owl_dl_core::nonsimple::Encoded<'_>,
+    given: &'a InternalOntology,
+    stats: &'a owl_dl_core::clause::ClauseStats,
+    hierarchy: bool,
+    individuals: bool,
+) -> owl_dl_core::clause_coverage::Clausified<'a> {
+    owl_dl_core::clause_coverage::Clausified {
+        given,
+        stats,
+        complex_disjoint: enc
+            .ontology()
+            .complex_disjoint
+            .unwrap_or_else(owl_dl_core::clause::complex_disjoint_clausify_enabled),
+        chains: enc.marker(),
+        hierarchy,
+        skips_disjunctions: tautology_skip_enabled(),
+        individuals,
+    }
 }
 
 /// Whether a classify wedge without Layer A misses something of the role hierarchy: it
@@ -7267,11 +7403,12 @@ fn blind_to_hierarchy(layer_a: bool, sub_roles: &RoleHierarchy) -> bool {
 
 impl HyperCache {
     /// Give `engine`, built over [`Self::clauses`] and any clauses after them, the
-    /// value-derived disjointness those clauses leave out.
+    /// value-derived disjointness those clauses leave out, and which nodes are values.
     fn with_values<'c>(
         &self,
         engine: owl_dl_tableau::hyper::HyperEngine<'c>,
     ) -> owl_dl_tableau::hyper::HyperEngine<'c> {
+        let engine = engine.with_value_sort(std::sync::Arc::clone(&self.value_sort));
         match &self.value_disjoint {
             Some(v) => engine.with_value_disjoint(std::sync::Arc::clone(v), self.clauses.len()),
             None => engine,
@@ -7332,6 +7469,29 @@ impl HyperCache {
         self.distrust_invalid
             && verdict == owl_dl_tableau::hyper::HyperResult::Sat
             && engine.last_block_verdict() == Some(owl_dl_tableau::hyper::BlockExitVerdict::Invalid)
+    }
+
+    /// #896: whether `engine`'s `Sat` is dropped because its graph touches something the
+    /// clauses leave out ([`owl_dl_core::clause_coverage::GapCheck`]) or was not judged.
+    fn is_uncovered(
+        &self,
+        engine: &owl_dl_tableau::hyper::HyperEngine<'_>,
+        verdict: owl_dl_tableau::hyper::HyperResult,
+    ) -> bool {
+        use owl_dl_tableau::hyper::BlockExitVerdict::{Unvalidatable, Validated};
+        if verdict != owl_dl_tableau::hyper::HyperResult::Sat {
+            return false;
+        }
+        let judged = engine.last_block_verdict();
+        let uncovered = self.distrust_unjudged && judged != Some(Validated)
+            || (self.gaps.as_ref()).is_some_and(|gaps| {
+                gaps.matters_to_every_graph() || gaps.matters(&engine.touched())
+            });
+        if uncovered {
+            let unjudged = matches!(judged, Some(Unvalidatable { .. }));
+            owl_dl_tableau::note_wedge_model_uncovered(unjudged);
+        }
+        uncovered
     }
 
     /// #564: wedge fixpoints the merge-churn guard stopped so far.
@@ -7443,7 +7603,7 @@ impl HyperCache {
                 eprintln!("classify wedge: {added} declined inverse-functional bound(s) added");
             }
         }
-        let (base, clause_stats) = owl_dl_core::clause::clausify_with_stats(&internal);
+        let (base, clause_stats, deferred) = owl_dl_core::clause::clausify_with_deferred(&internal);
         // Build the role hierarchy from the clausified ontology so
         // `domain(p⁻, C)` and symmetric-role domain/range fire on generated
         // successors in the classify subsumption oracle. The hierarchy is built
@@ -7457,10 +7617,19 @@ impl HyperCache {
         let deferred_clauses = clause_stats.deferred;
         let repair_invalid =
             wedge_distrust_invalid_enabled() && owl_dl_tableau::wedge_invalid_repair_enabled();
-        let clauses_cover = repair_invalid && {
-            let reads_hierarchy = !blind_to_hierarchy(layer_a, &sub_roles);
-            clauses_cover(enc, &internal, &clause_stats, reads_hierarchy, false)
-        };
+        let reads_hierarchy = !blind_to_hierarchy(layer_a, &sub_roles);
+        let clauses_cover =
+            repair_invalid && clauses_cover(enc, &internal, &clause_stats, reads_hierarchy, false);
+        let level =
+            owl_dl_tableau::wedge_distrust_gaps().filter(|_| wedge_distrust_invalid_enabled());
+        let gaps = level.and_then(|level| {
+            owl_dl_core::clause_coverage::GapCheck::new(
+                enc.ontology(),
+                &clausified(enc, &internal, &clause_stats, reads_hierarchy, false),
+                deferred,
+                level,
+            )
+        });
         // #533: a pushed fact the clausifier deferred is not in the wedge either.
         let abox_unfed = abox_unfed || (!abox_fed.is_empty() && clause_stats.deferred > 0);
         internal.axioms.truncate(n_axioms);
@@ -7715,6 +7884,9 @@ impl HyperCache {
             distrust_invalid: wedge_distrust_invalid_enabled(),
             repair_invalid,
             clauses_cover,
+            gaps,
+            distrust_unjudged: level
+                == Some(owl_dl_core::clause_coverage::GapLevel::AllAndUnjudged),
             verified_nodes: clauses_cover
                 .then(|| std::sync::Arc::new(owl_dl_tableau::hyper::VerifiedNodes::new(fresh_q))),
             check_unravelling: owl_dl_tableau::wedge_check_unravelling_enabled()
@@ -7730,6 +7902,7 @@ impl HyperCache {
             sat_seed,
             exists_seed,
             value_disjoint,
+            value_sort: std::sync::Arc::clone(&internal.values),
             tautology_pairs,
             defined_exists_bodies,
             defined_body_by_genus,
@@ -7834,6 +8007,9 @@ impl HyperCache {
         if stats.invalid_model {
             return (HyperVerdict::InvalidModel, false, false);
         }
+        if stats.uncovered_model {
+            return (HyperVerdict::UncoveredModel, stats.abox_blind, false);
+        }
         (
             verdict,
             stats.abox_blind,
@@ -7868,6 +8044,9 @@ impl HyperCache {
     ///   continues to the next disjunct — exactly what it did after `Stalled`),
     ///   so the outcome is still `Sat`;
     /// * only `Stalled` can change, and only into a definite verdict.
+    ///
+    /// This is about the verdict, not the graph: a `Sat` at `k'` may rest on another graph.
+    /// Where one of the two is not a model, the answers built on them can differ (#896).
     ///
     /// The adaptive-budget divergence cut does not break this: `is_diverging`
     /// requires depth saturation, so a larger `init_depth` makes it fire *less*,
@@ -7922,7 +8101,15 @@ impl HyperCache {
         // The final level always gets the caller's own deadline, so it is
         // exactly today's search at a deeper cap.
         let started = std::time::Instant::now();
-        let shallow = crate::id_shallow_deadline(started, deadline, crate::id_shallow_budget_ms());
+        let most_matches = crate::id_shallow_matches();
+        let shallow = if most_matches.is_some() {
+            // Only the caller's own deadline, whose cut is reported: a share of it would
+            // let the clock choose the level again.
+            deadline
+        } else {
+            crate::id_shallow_deadline(started, deadline, crate::id_shallow_budget_ms())
+        };
+        let mut matches = 0u64;
         let last = schedule.len() - 1;
         // ADAPTIVE SHUTOFF. The per-pair shallow budget bounds the tax on ONE
         // pair; nothing bounded it across a quadratic pair count, which is the
@@ -7948,9 +8135,12 @@ impl HyperCache {
         // the deeper levels (#836). A level drops at most two attempts, each
         // within its slice, so this stays bounded, and it never passes `hard`.
         let mut credit = std::time::Duration::ZERO;
-        let run_level =
-            |i, credit| self.decide_level(sub, sup, &schedule[i..], level_deadline(i, credit));
-        let (result, stats, dropped) = run_level(start, credit);
+        let run_level = |i, credit, matches: u64| {
+            let most = most_matches.filter(|_| i < last);
+            let most = most.map_or(u64::MAX, |n| n.saturating_sub(matches));
+            self.decide_level(sub, sup, &schedule[i..], level_deadline(i, credit), most)
+        };
+        let (result, stats, dropped) = run_level(start, credit, matches);
         let mut level = (result, stats);
         credit += dropped;
         let mut trace = DeepeningTrace {
@@ -7965,7 +8155,9 @@ impl HyperCache {
                 break;
             }
             // Was this level cut by the SHALLOW budget rather than by its own cap?
-            let shallow_spent = owl_dl_tableau::hyper::past(credited(shallow, credit, hard));
+            matches += level.1.match_attempts;
+            let shallow_spent = owl_dl_tableau::hyper::past(credited(shallow, credit, hard))
+                || most_matches.is_some_and(|n| matches >= n);
             if crate::id_cap_was_not_binding(
                 shallow_spent,
                 level.1.diverged,
@@ -7987,7 +8179,7 @@ impl HyperCache {
             // first deadline check anyway, after paying a full per-pair engine
             // build for nothing.
             i = if shallow_spent { last } else { i + 1 };
-            let (result, stats, dropped) = run_level(i, credit);
+            let (result, stats, dropped) = run_level(i, credit, matches);
             level = (result, stats);
             credit += dropped;
             trace.levels_run += 1;
@@ -8011,12 +8203,17 @@ impl HyperCache {
                 // miss the shallow phase ran until `shallow` (or until it fell
                 // through earlier), and the final level's own wall is work the
                 // flag-OFF path would have done anyway.
-                let spent = shallow
-                    .map_or_else(
-                        || started.elapsed(),
-                        |d| d.saturating_duration_since(started).min(started.elapsed()),
-                    )
-                    .as_micros();
+                let spent = if let Some(n) = most_matches {
+                    u128::from(matches) * u128::from(crate::ID_SHALLOW_BUDGET_MS * 1000)
+                        / u128::from(n)
+                } else {
+                    shallow
+                        .map_or_else(
+                            || started.elapsed(),
+                            |d| d.saturating_duration_since(started).min(started.elapsed()),
+                        )
+                        .as_micros()
+                };
                 self.id_shallow_waste_us
                     .fetch_add(u64::try_from(spent).unwrap_or(u64::MAX), Relaxed);
             }
@@ -8042,7 +8239,7 @@ impl HyperCache {
         owl_dl_tableau::hyper::HyperResult,
         owl_dl_tableau::hyper::SearchStats,
     ) {
-        let (result, stats, _) = self.decide_level(sub, sup, &[depth], deadline);
+        let (result, stats, _) = self.decide_level(sub, sup, &[depth], deadline, u64::MAX);
         (result, stats)
     }
 
@@ -8058,6 +8255,7 @@ impl HyperCache {
         sup: owl_dl_core::ir::ClassId,
         remaining: &[usize],
         deadline: Option<std::time::Instant>,
+        most_matches: u64,
     ) -> (
         owl_dl_tableau::hyper::HyperResult,
         owl_dl_tableau::hyper::SearchStats,
@@ -8206,6 +8404,7 @@ impl HyperCache {
                 if crate::hyper_shadow_dep_probe_enabled() {
                     engine = engine.with_shadow_dep_probe(true);
                 }
+                engine.stop_after_matches(most_matches);
                 self.check_model(&mut engine);
                 engine
             },
@@ -8220,6 +8419,7 @@ impl HyperCache {
             result == owl_dl_tableau::hyper::HyperResult::Sat && self.sat_is_abox_blind(&engine);
         stats.dprime_relevant = stats.abox_blind && self.dprime_for(&engine).is_some();
         stats.invalid_model = self.is_invalid_model(&engine, result);
+        stats.uncovered_model = !stats.invalid_model && self.is_uncovered(&engine, result);
         (result, stats, engine.dropped_time())
     }
 
@@ -8486,15 +8686,22 @@ impl HyperCache {
                 let block_flagged = engine
                     .last_block_verdict()
                     .is_some_and(|v| v != owl_dl_tableau::hyper::BlockExitVerdict::Validated);
-                let invalid = self.is_invalid_model(&engine, result);
+                let uncovered =
+                    !self.is_invalid_model(&engine, result) && self.is_uncovered(&engine, result);
+                let invalid = uncovered || self.is_invalid_model(&engine, result);
                 let keep = |oracle| match oracle {
                     LabelOracle::Sat {
                         labels,
                         derived_sups,
+                        abox_blind,
+                        block_flagged,
                         ..
                     } if invalid => LabelOracle::Invalid(std::sync::Arc::new(InvalidLabels {
                         labels,
                         derived_sups,
+                        abox_blind,
+                        block_flagged,
+                        uncovered,
                         ..InvalidLabels::default()
                     })),
                     trusted => trusted,
@@ -9570,6 +9777,8 @@ pub(crate) struct ConsistencyCache {
     /// asserted `SameIndividual` merges). Distinctness + class
     /// assertions live in `clauses`, not here.
     seed: owl_dl_tableau::hyper::AboxSeed,
+    /// #915: which nodes are data values.
+    value_sort: std::sync::Arc<owl_dl_core::ValueSort>,
     /// Role hierarchy built from the **same un-mutated internal** that
     /// produced `clauses` (un-expanded — matches `HyperCache::build` /
     /// the standalone probe). Supplied to the engine via
@@ -9712,6 +9921,7 @@ impl ConsistencyCache {
         Self {
             clauses,
             seed,
+            value_sort: std::sync::Arc::clone(&internal.values),
             sub_roles,
             num_classes,
             num_individuals,
@@ -9782,6 +9992,7 @@ impl ConsistencyCache {
     ) -> owl_dl_tableau::hyper::HyperEngine<'a> {
         use owl_dl_tableau::hyper::HyperEngine;
         let mut engine = HyperEngine::new_seeded(clauses, &self.seed)
+            .with_value_sort(std::sync::Arc::clone(&self.value_sort))
             .with_sub_roles(self.sub_roles.clone())
             .with_nominals(self.num_classes, self.num_individuals);
         if crate::incremental_fixpoint_enabled() {
@@ -10222,6 +10433,8 @@ pub(crate) struct SnapshotCache {
     /// matching unrelated sups). See Phase 1b T6 recon for the
     /// 25,333-FP regression that motivated this design.
     fresh_q: owl_dl_core::ir::ClassId,
+    /// #915: which nodes are data values.
+    value_sort: std::sync::Arc<owl_dl_core::ValueSort>,
     /// Per-class snapshot, lazily populated. `Arc` for cheap clone-on-read.
     /// Outer `Arc` wraps the `DashMap` so the cache itself is cheap to share
     /// across the rayon pair-loop workers. Snapshot for `sub` has
@@ -10266,6 +10479,7 @@ impl SnapshotCache {
         Self {
             base_clauses,
             fresh_q,
+            value_sort: internal.values,
             snapshots: std::sync::Arc::new(dashmap::DashMap::new()),
             risk,
             per_sup_neg_clauses: std::sync::Arc::new(dashmap::DashMap::new()),
@@ -10403,7 +10617,8 @@ impl SnapshotCache {
         // classify-path acceleration. (engine.decide() does route through
         // decide_with_deadline, so the root seed would engage — this exclusion
         // is by scope, not a seeding limitation.)
-        let mut engine = HyperEngine::new(&clauses, self.fresh_q);
+        let mut engine = HyperEngine::new(&clauses, self.fresh_q)
+            .with_value_sort(std::sync::Arc::clone(&self.value_sort));
         let result = match engine.decide(HYPER_WEDGE_DEPTH) {
             HyperResult::Sat => {
                 let snap = std::sync::Arc::new(engine.satisfiability_snapshot(self.fresh_q)?);
@@ -12683,15 +12898,41 @@ mod invalid_model_tests {
         let id = owl_dl_core::ir::ClassId::new;
         let repair = InvalidModelRepair::default();
         for _ in 0..InvalidModelRepair::MAX_CLASS_CUTS {
-            assert!(repair.may_retry(id(1)));
+            assert!(repair.may_retry(id(1), false));
             repair.note_cut(id(1), std::time::Instant::now());
         }
-        assert!(!repair.may_retry(id(1)));
-        assert!(repair.may_retry(id(2)));
+        assert!(!repair.may_retry(id(1), false));
+        assert!(repair.may_retry(id(2), false));
         // The run's own limit is on time.
         let start = std::time::Instant::now().checked_sub(InvalidModelRepair::MAX_WASTED);
         repair.note_cut(id(3), start.expect("up longer than that"));
-        assert!(!repair.may_retry(id(2)));
+        assert!(!repair.may_retry(id(2), false));
+    }
+
+    #[test]
+    fn retries_for_gaps_have_a_limit_of_their_own() {
+        let id = owl_dl_core::ir::ClassId::new;
+        let repair = InvalidModelRepair::default();
+        assert!(repair.may_retry(id(1), true));
+        // Read once, here before the retry.
+        let start = std::time::Instant::now().checked_sub(repair.max_gap_time());
+        drop(GapRetry(&repair, start.expect("up longer than that")));
+        assert!(!repair.may_retry(id(1), true), "though none failed");
+        assert!(repair.may_retry(id(1), false));
+        let mut labels = InvalidLabels {
+            labels: [id(7)].into_iter().collect(),
+            ..InvalidLabels::default()
+        };
+        assert!(!repair.settles(id(1), &labels), "invalid, not uncovered");
+        labels.uncovered = true;
+        assert!(!InvalidModelRepair::default().settles(id(1), &labels));
+        assert_eq!(labels.next_pair(id(1), false), InvalidPair::Test);
+        assert!(repair.settles(id(2), &labels));
+        assert!(!repair.settles(id(2), &labels), "recorded once");
+        assert_eq!(labels.next_pair(id(7), false), InvalidPair::Test);
+        assert_eq!(labels.next_pair(id(3), false), InvalidPair::Skip);
+        assert_eq!(labels.next_pair(id(7), true), InvalidPair::Test);
+        assert_eq!(labels.next_pair(id(3), true), InvalidPair::Skip);
     }
 
     #[test]
@@ -12721,21 +12962,30 @@ mod invalid_model_tests {
         let id = owl_dl_core::ir::ClassId::new;
         let ms = std::time::Duration::from_millis;
         let repair = InvalidModelRepair::default();
-        let budget = |b, r, global| repair.class_budget(id(1), b, r, global);
-        assert_eq!(budget(Some(ms(5)), Some(ms(9)), false), Ok(Some(ms(9))));
-        assert_eq!(budget(Some(ms(9)), Some(ms(5)), false), Ok(Some(ms(9))));
+        let budget = |b, r| repair.class_budget(id(1), b, r, false);
+        assert_eq!(budget(Some(ms(5)), Some(ms(9))), Ok(ms(9)));
+        assert_eq!(budget(Some(ms(9)), Some(ms(5))), Ok(ms(9)));
         // `RUSTDL_WEDGE_RECHECK_MS=0`: no raise, but still a limit.
-        assert_eq!(budget(Some(ms(5)), None, false), Ok(Some(ms(5))));
-        assert_eq!(budget(None, Some(ms(9)), true), Ok(None));
-        let start = std::time::Instant::now().checked_sub(InvalidModelRepair::MAX_WASTED);
+        assert_eq!(budget(Some(ms(5)), None), Ok(ms(5)));
+        // A run without limits: what is left for all retries.
+        let max = InvalidModelRepair::MAX_WASTED;
+        assert_eq!(budget(None, Some(ms(9))), Ok(max));
+        let start = std::time::Instant::now().checked_sub(max / 2);
         repair.note_cut(id(3), start.expect("up longer than that"));
-        assert_eq!(budget(Some(ms(5)), None, false), Err(NoMoreRetries));
-        assert_eq!(
-            budget(None, None, true),
-            Err(NoMoreRetries),
-            "a global limit alone"
-        );
-        assert_eq!(budget(None, None, false), Ok(None), "no limit at all");
+        assert!(budget(None, None).expect("half is left") <= max / 2);
+        assert!(budget(Some(max), None).expect("half is left") <= max / 2);
+        assert_eq!(budget(Some(ms(5)), None), Ok(ms(5)));
+        repair.note_cut(id(3), start.expect("up longer than that"));
+        assert_eq!(budget(Some(ms(5)), None), Err(NoMoreRetries));
+        assert_eq!(budget(None, None), Err(NoMoreRetries), "no limit set");
+        // Those for gaps have their own.
+        let max = repair.max_gap_time();
+        assert_eq!(repair.retry_budget(None, true), max);
+        let start = std::time::Instant::now().checked_sub(max / 2);
+        drop(GapRetry(&repair, start.expect("up longer than that")));
+        assert!(repair.retry_budget(None, true) <= max / 2);
+        assert!(repair.retry_budget(Some(max), true) <= max / 2);
+        assert_eq!(repair.retry_budget(Some(ms(5)), true), ms(5));
     }
 
     #[test]
@@ -13679,6 +13929,9 @@ mod abox_component_batch_tests {
         );
         assert_eq!(o.capacity_folds.len(), 1);
         assert_eq!(sub_ontology(&o, &[]).capacity_folds, o.capacity_folds);
+        // #915: and which roles lead to data values, or a batch could be inconsistent alone.
+        assert!(!o.values.is_empty());
+        assert_eq!(sub_ontology(&o, &[]).values, o.values);
     }
 
     fn internal(body: &str) -> InternalOntology {
@@ -16170,7 +16423,8 @@ impl PreparedOntology {
             return Ok(None);
         }
         let normalized = nnf_axioms(&mut internal);
-        let tbox = absorb(&normalized, &mut internal.concepts);
+        let mut tbox = absorb(&normalized, &mut internal.concepts);
+        tbox.values = std::sync::Arc::clone(&internal.values);
         // Ensure `⊥` is interned — `apply_max` flags inequality
         // clashes by adding `Bot` to the offending node's label set,
         // and looks up the canonical id via `pool.bot_id()`. Cheap
@@ -24732,6 +24986,56 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
         assert!(res.2.levels_run >= 2, "depth 8 cannot decide this pair");
     }
 
+    /// #896 `RUSTDL_ID_SHALLOW_MATCHES`: the count ends the phase, jumps to the last level
+    /// and is charged as waste at its own rate, with no clock involved.
+    #[test]
+    #[allow(unsafe_code)]
+    fn a_match_count_ends_the_shallow_phase() {
+        let internal = build_disjunction_chain(12);
+        let (a0, y) = (class_id(&internal, "A0"), class_id(&internal, "Y"));
+        let _lock = test_env_lock();
+        let names = [
+            "RUSTDL_ID_SHALLOW_MATCHES",
+            "RUSTDL_ID_SHALLOW_MS",
+            "RUSTDL_ID_SCHEDULE",
+        ];
+        let prev = names.map(|k| (k, std::env::var_os(k)));
+        // SAFETY: serialised by `test_env_lock`; restored below.
+        unsafe { std::env::set_var("RUSTDL_ID_SHALLOW_MS", "0") };
+        unsafe { std::env::set_var("RUSTDL_ID_SCHEDULE", "4,8,256") };
+        let run = |most: &str| {
+            unsafe { std::env::set_var("RUSTDL_ID_SHALLOW_MATCHES", most) };
+            let cache = HyperCache::build(&wedge_input(&internal));
+            let (result, _, trace) = cache.decide_iterative_deepening_traced(a0, y, None);
+            let waste = cache.id_shallow_waste_us_for_test();
+            (result, trace.levels_run, trace.final_depth, waste)
+        };
+        let off = ["", "0", "-1", "x"].map(|v| {
+            unsafe { std::env::set_var("RUSTDL_ID_SHALLOW_MATCHES", v) };
+            id_shallow_matches()
+        });
+        let (ample, one) = (run("5000"), run("1"));
+        for (k, v) in prev {
+            match v {
+                Some(v) => unsafe { std::env::set_var(k, v) },
+                None => unsafe { std::env::remove_var(k) },
+            }
+        }
+        assert_eq!(off, [None; 4]);
+        assert_eq!(ample.0, HyperResult::Unsat);
+        assert_eq!((ample.1, ample.2), (3, 256), "4 and 8 stall by their caps");
+        assert_eq!(one.0, HyperResult::Unsat, "the last level has no count");
+        assert_eq!((one.1, one.2), (2, 256), "level 8 is skipped");
+        // With 5,000 matches for 5 ms, one match is one microsecond.
+        assert!((1..5000).contains(&ample.3), "{ample:?}");
+        assert!(one.3 >= 5000, "{one:?}");
+        let (whole, stopped) = (ample.3, one.3 / 5000);
+        assert!(
+            stopped * 4 < whole,
+            "{stopped} of {whole}: inside the level"
+        );
+    }
+
     /// Flag-OFF, `decide` takes the single fixed-cap path and agrees with a
     /// direct `decide_with_stats(.., HYPER_WEDGE_DEPTH, ..)`.
     ///
@@ -25387,6 +25691,22 @@ mod internal_flag_defaults {
 
     fn table() -> Vec<Row> {
         vec![
+            // #896: a count or a time, so the row says whether it is what it should be.
+            (
+                "RUSTDL_ID_SHALLOW_MATCHES",
+                || super::id_shallow_matches().is_some(),
+                false,
+            ),
+            (
+                "RUSTDL_WEDGE_DISTRUST_GAPS_MS",
+                || {
+                    super::InvalidModelRepair::default()
+                        .max_gap_time()
+                        .as_millis()
+                        == 2000
+                },
+                true,
+            ),
             (
                 "RUSTDL_ADAPTIVE_BUDGET",
                 super::adaptive_budget_enabled as fn() -> bool,

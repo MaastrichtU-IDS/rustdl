@@ -616,31 +616,218 @@ fn a_superclass_only_the_wedge_saw_is_still_asked_for() {
     }
 }
 
-/// A trusted model that the check cannot judge shows in the text output too: its body reads
-/// two steps.
-#[test]
-fn a_model_that_cannot_be_checked_is_mentioned() {
+/// `A` has a model the block check cannot judge: a body reads two steps.
+const UNJUDGED: &str = "SubClassOf(:A ObjectSomeValuesFrom(:r :A))
+    SubClassOf(ObjectSomeValuesFrom(:r ObjectSomeValuesFrom(:r :B)) :D)
+    SubClassOf(:A ObjectUnionOf(:B :C))";
+
+/// What `classify` prints on stderr without `--json`.
+fn notes(name: &str, body: &str, env: &[(&str, &str)]) -> String {
     let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("distrust_text_{}.ofn", std::process::id()));
-    let body = "SubClassOf(:A ObjectSomeValuesFrom(:r :A))
-        SubClassOf(ObjectSomeValuesFrom(:r ObjectSomeValuesFrom(:r :B)) :D)
-        SubClassOf(:A ObjectUnionOf(:B :C))";
+        .join(format!("distrust_text_{}_{name}.ofn", std::process::id()));
     std::fs::write(
         &path,
         format!("Prefix(:=<http://t/>)\nOntology(<http://t/x>\n{body}\n)\n"),
     )
     .unwrap();
-    let text = |flag: &str| {
-        let out = Command::new(env!("CARGO_BIN_EXE_rustdl"))
-            .args(["classify"])
-            .arg(&path)
-            .env("RUSTDL_WEDGE_DISTRUST_INVALID", flag)
-            .output()
-            .unwrap();
-        String::from_utf8(out.stderr).unwrap()
-    };
-    let (on, off) = (text("1"), text("0"));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_rustdl"));
+    for (k, _) in std::env::vars() {
+        if k.starts_with("RUSTDL_") {
+            c.env_remove(k);
+        }
+    }
+    let out = c
+        .args(["classify", "--pair-timeout-ms", "60000"])
+        .arg(&path)
+        .envs(env.iter().copied())
+        .output()
+        .unwrap();
     std::fs::remove_file(&path).unwrap();
+    String::from_utf8(out.stderr).unwrap()
+}
+
+/// A trusted model that the check cannot judge shows in the text output too.
+#[test]
+fn a_model_that_cannot_be_checked_is_mentioned() {
+    let (on, off) = (notes("on", UNJUDGED, ON), notes("off", UNJUDGED, &[]));
     assert!(on.contains("the block check could not judge"), "{on}");
     assert!(!off.contains("the block check could not judge"), "{off}");
+}
+
+/// The third level drops such models of classes and pairs, but not that of the consistency
+/// check, which is still trusted.
+#[test]
+fn at_the_third_level_only_the_consistency_model_is_mentioned() {
+    let strict = [ON[0], ("RUSTDL_WEDGE_DISTRUST_GAPS", "3")];
+    let none = notes("strict", UNJUDGED, &strict);
+    assert!(!none.contains("could not judge"), "{none}");
+    let body = format!("{UNJUDGED} ClassAssertion(:A :a)");
+    let one = notes("strict_abox", &body, &strict);
+    assert!(one.contains("could not judge 1 wedge model(s)"), "{one}");
+}
+
+/// Past the time for gaps the text output names that limit, not the one per pair, which
+/// nothing hit.
+#[test]
+fn refused_retries_are_not_called_timeouts() {
+    let env = [
+        ON[0],
+        ("RUSTDL_WEDGE_DISTRUST_GAPS", "3"),
+        ("RUSTDL_WEDGE_DISTRUST_GAPS_MS", "0"),
+    ];
+    let text = notes("refused", UNJUDGED, &env);
+    assert!(text.contains("were not decided again"), "{text}");
+    assert!(!text.contains("per-pair timeout"), "{text}");
+}
+
+/// Past that limit a class is used like any class with a wedge model, with the marks its
+/// model has: what the check could not judge, and what the `ABox` it did not see may add.
+#[test]
+fn a_class_past_the_limit_keeps_the_marks_of_its_model() {
+    let limited = ["--pair-timeout-ms", "60000"];
+    let cut = [
+        ON[0],
+        ("RUSTDL_WEDGE_DISTRUST_GAPS", "3"),
+        ("RUSTDL_WEDGE_DISTRUST_GAPS_MS", "0"),
+    ];
+    let blind = "InverseObjectProperties(:p :q) SubClassOf(:X ObjectUnionOf(:Y :Z))
+        SubClassOf(:A ObjectSomeValuesFrom(:p ObjectOneOf(:a)))
+        ObjectPropertyAssertion(:p :a :b) ClassAssertion(:K :b)";
+    for (name, body) in [("mark_judge", UNJUDGED), ("mark_blind", blind)] {
+        let with = run("classify", name, body, &limited, &cut);
+        let without = run("classify", name, body, &limited, ON);
+        let flagged =
+            |v: &serde_json::Value| v["wedge_block_validation"]["flagged_sat_classes"].clone();
+        let marks = |v: &serde_json::Value| {
+            (
+                flagged(v),
+                v["wedge_abox_blind"].clone(),
+                v["trusted_sat_refutations"].clone(),
+            )
+        };
+        assert_eq!(with["incomplete"], true, "{with}");
+        assert_eq!(marks(&with), marks(&without), "{name}");
+        if name == "mark_blind" {
+            assert_eq!(with["wedge_abox_blind"], true, "{with}");
+        } else {
+            assert_eq!(flagged(&with), serde_json::json!(["http://t/A"]), "{with}");
+        }
+    }
+}
+
+const GAPS: &[(&str, &str)] = &[
+    ("RUSTDL_WEDGE_DISTRUST_INVALID", "1"),
+    ("RUSTDL_WEDGE_DISTRUST_GAPS", "1"),
+];
+
+const ALL_GAPS: &[(&str, &str)] = &[
+    ("RUSTDL_WEDGE_DISTRUST_INVALID", "1"),
+    ("RUSTDL_WEDGE_DISTRUST_GAPS", "2"),
+];
+
+/// `A` starts an endless `s⁻`-chain of its own kind, and the functional `s` leads back over
+/// it. The graph cannot be judged. It has a node for `b`, which only `=2` counts as a gap.
+#[test]
+fn a_model_that_names_an_individual_is_not_trusted_at_the_second_level() {
+    let body = "SubObjectPropertyOf(:u ObjectInverseOf(:s))
+        SubClassOf(:A ObjectSomeValuesFrom(:u :A)) SubClassOf(:A ObjectAllValuesFrom(:s :B))
+        SubClassOf(:B ObjectMaxCardinality(1 :s)) SubClassOf(:B ObjectHasValue(:u :b))
+        SubClassOf(:B ObjectSomeValuesFrom(:s ObjectSomeValuesFrom(:s
+            ObjectIntersectionOf(:B ObjectSomeValuesFrom(:s :C)))))";
+    for env in [ON, GAPS] {
+        let v = classify("named", body, env);
+        assert!(!has(&v, "A", "C"), "{v}");
+    }
+    let v = classify("named", body, ALL_GAPS);
+    assert!(has(&v, "A", "C"), "{v}");
+    assert_eq!(v["incomplete"], false, "{v}");
+}
+
+/// The third level needs no check on the unravelled model: what the block check cannot
+/// judge goes to the main tableau.
+#[test]
+fn a_model_that_was_not_judged_is_not_trusted_at_the_third_level() {
+    let strict = [ON[0], ("RUSTDL_WEDGE_DISTRUST_GAPS", "3")];
+    for (name, body) in [("strict3", DEEP3), ("strict2", ROLE2)] {
+        let v = classify(name, body, ALL_GAPS);
+        assert!(unsat(&v).is_empty(), "{name}: {v}");
+        let v = classify(name, body, &strict);
+        assert_eq!(unsat(&v), ["http://t/C"], "{name}: {v}");
+        assert_eq!(v["incomplete"], false, "{name}: {v}");
+    }
+}
+
+/// With no time for them, the models are used as without the flag, and the result says
+/// that something was cut.
+#[test]
+fn gaps_not_asked_about_are_reported() {
+    let body = "FunctionalDataProperty(:d) SubClassOf(:X ObjectUnionOf(:Y :Z)) SubClassOf(:A :C)
+        SubClassOf(:A ObjectSomeValuesFrom(:r :B)) SubClassOf(ObjectSomeValuesFrom(:r :E) :D)
+        SubClassOf(:B ObjectUnionOf(:E DataMinCardinality(2 :d
+            DatatypeRestriction(xsd:integer xsd:minInclusive \"0\"^^xsd:integer))))";
+    let limited = ["--pair-timeout-ms", "60000"];
+    let ask = |ms| {
+        let none = ("RUSTDL_WEDGE_DISTRUST_GAPS_MS", ms);
+        run(
+            "classify",
+            "gap_cut",
+            body,
+            &limited,
+            &[GAPS[0], GAPS[1], none],
+        )
+    };
+    let v = ask("60000");
+    assert!(has(&v, "A", "D"), "{v}");
+    assert_eq!(v["incomplete"], false, "{v}");
+    let cut = ask("0");
+    assert_eq!(cut["incomplete"], true, "{cut}");
+    let without = run("classify", "gap_cut", body, &limited, ON);
+    assert_eq!(cut["direct_subsumptions"], without["direct_subsumptions"]);
+    assert_eq!(without["incomplete"], false, "{without}");
+    // Here only the probe of the unsatisfiable class itself is refused.
+    let ors = ["A", "B", "C", "D"].map(|x| {
+        let some = |i| format!("ObjectSomeValuesFrom(:r{x}{i} :F)");
+        format!("ObjectUnionOf({} {} {})", some(1), some(2), some(3))
+    });
+    let all = format!("ObjectIntersectionOf({})", ors.join(" "));
+    let body = format!(
+        "SubClassOf(:X ObjectUnionOf(:Y :Z)) SubClassOf(:A {all}) SubClassOf({all} owl:Nothing)"
+    );
+    for (ms, found) in [("60000", true), ("0", false)] {
+        let env = [GAPS[0], GAPS[1], ("RUSTDL_WEDGE_DISTRUST_GAPS_MS", ms)];
+        let v = run("classify", "gap_cut_class", &body, &limited, &env);
+        assert_eq!(unsat(&v).len(), usize::from(found), "{v}");
+        assert_eq!(v["incomplete"], !found, "{v}");
+    }
+}
+
+/// A model that passes the check is still no model of what the clauses leave out: here a
+/// definition with too many cases (deferred), and two values of a functional data property.
+#[test]
+fn a_model_that_touches_a_gap_is_not_trusted() {
+    let ors = "ObjectUnionOf(:Aa :Ab :Ac) ObjectUnionOf(:Ba :Bb :Bc)
+        ObjectUnionOf(:Ca :Cb :Cc) ObjectUnionOf(:Da :Db :Dc)";
+    let wide = format!(
+        "SubClassOf(:A ObjectIntersectionOf({ors})) SubClassOf(ObjectIntersectionOf({ors}) :D)
+         SubClassOf(:X ObjectUnionOf(:Y :Z))"
+    );
+    let data = "FunctionalDataProperty(:d) SubClassOf(:X ObjectUnionOf(:Y :Z))
+        SubClassOf(:A ObjectSomeValuesFrom(:r :B)) SubClassOf(ObjectSomeValuesFrom(:r :E) :D)
+        SubClassOf(:B ObjectUnionOf(:E DataMinCardinality(2 :d
+            DatatypeRestriction(xsd:integer xsd:minInclusive \"0\"^^xsd:integer))))";
+    let uncovered = |v: &serde_json::Value| v["wedge_block_validation"]["uncovered"].as_u64();
+    for (name, body) in [("gap_wide", wide.as_str()), ("gap_data", data)] {
+        assert!(!has(&classify(name, body, ON), "A", "D"), "{name}");
+        let v = classify(name, body, GAPS);
+        assert!(has(&v, "A", "D"), "{name}: {v}");
+        assert_eq!(v["incomplete"], false, "{name}: {v}");
+        assert!(uncovered(&v) > Some(0), "{name}: {v}");
+        let any = [GAPS[0], ("RUSTDL_WEDGE_DISTRUST_GAPS", "any")];
+        let all = classify(name, body, &any);
+        assert!(has(&all, "A", "D"), "{name}: {all}");
+        assert!(uncovered(&all) > uncovered(&v), "{name}: {all}");
+        // Alone it does nothing.
+        let v = classify(name, body, &GAPS[1..]);
+        assert!(!has(&v, "A", "D"), "{name}: {v}");
+    }
 }

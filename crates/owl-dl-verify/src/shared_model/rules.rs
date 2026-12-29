@@ -698,7 +698,9 @@ impl Rules {
     /// `(q, ⊤)` holds at every element if `q` accepts: leave it out of the labels. What it
     /// would send over an edge goes to `implied`.
     fn everywhere(&mut self) {
-        let everywhere = std::mem::take(&mut self.starts[self.top as usize]);
+        let mut everywhere = std::mem::take(&mut self.starts[self.top as usize]);
+        // They come from a hash map.
+        everywhere.sort_unstable();
         self.implied = vec![Vec::new(); self.automata.letters()];
         for &m in &everywhere {
             for (letter, to) in std::mem::take(&mut self.back[m as usize]) {

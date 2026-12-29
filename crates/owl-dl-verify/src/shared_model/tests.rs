@@ -20,7 +20,7 @@ use super::automata::{BuildError, Inclusion, RoleAutomata, Work};
 use super::checker::{Candidate, CheckFailure, Checker, Edge, Refusal, verify_automata};
 use super::construct::{Constructor, Way};
 use super::rules::Rules;
-use super::{Attempt, Cost, GaveUp, Limits, Nothing, Report, run};
+use super::{Attempt, Cost, GaveUp, Limits, Nothing, Report, run, run_with};
 use direct::Direct;
 
 fn parse(body: &str) -> SetOntology<RcStr> {
@@ -573,6 +573,14 @@ fn irregular_hierarchies_are_refused() {
 
 /// The candidates of both orders of choice.
 fn candidates(onto: &SetOntology<RcStr>, limits: &Limits) -> Vec<Candidate> {
+    let reversed = Way {
+        reverse: true,
+        ..Way::default()
+    };
+    candidates_of(onto, limits, &[Way::default(), reversed])
+}
+
+fn candidates_of(onto: &SetOntology<RcStr>, limits: &Limits, ways: &[Way]) -> Vec<Candidate> {
     let internal = convert_ontology(onto).unwrap();
     let closure = saturate(&internal);
     let mut cost = Cost::default();
@@ -595,11 +603,7 @@ fn candidates(onto: &SetOntology<RcStr>, limits: &Limits) -> Vec<Candidate> {
         return Vec::new();
     };
     let mut out = Vec::new();
-    for reverse in [false, true] {
-        let way = Way {
-            reverse,
-            ..Way::default()
-        };
+    for &way in ways {
         let _ = constructor.build(way, true, &mut cost, |c| {
             out.push(c);
             Some(Vec::new())
@@ -1027,6 +1031,17 @@ fn equal_input_gives_equal_output() {
             "{body}"
         );
     }
+    // The roles that hold from every element to itself: here three states of automata.
+    let reflexive = "ReflexiveObjectProperty(:r) InverseFunctionalObjectProperty(:r)
+         SubClassOf(:C ObjectSomeValuesFrom(ObjectInverseOf(:p) ObjectMaxCardinality(1 :r :D)))
+         SubClassOf(:A ObjectMinCardinality(2 :q :A)) SubClassOf(:B ObjectOneOf(:i))
+         DisjointClasses(ObjectSomeValuesFrom(ObjectInverseOf(:p) ObjectAllValuesFrom(:s :E))
+           ObjectUnionOf(ObjectSomeValuesFrom(:q :F) ObjectSomeValuesFrom(:r :B)) ObjectOneOf(:i :j))
+         ObjectPropertyDomain(:r ObjectSomeValuesFrom(:p ObjectHasSelf(:q))) SubClassOf(:C :B)";
+    let first = run(&parse(reflexive), &Limits::default());
+    for _ in 0..30 {
+        assert_eq!(first, run(&parse(reflexive), &Limits::default()));
+    }
     let twice = [(); 2].map(|()| run(&parse(&wide(80)), &Limits::default()));
     assert_eq!(twice[0], twice[1]);
 }
@@ -1055,36 +1070,116 @@ fn the_checker_is_independent_and_exhaustive() {
 
 /// Definitions by `=2` (from `ore_ont_1066`). Every `:J` is a `:T1`, or has at most one, or at
 /// least three, `:c`-successors in `:P1`. With three for `:P1` and three for `:P2` it is a
-/// `:D`, and so an `:S`, whatever the union says.
+/// `:D`, and so an `:S`, whatever the union says. Neither order may depend on how `=2` is
+/// written.
 #[test]
 fn an_at_most_bound_is_tried_before_more_successors() {
-    let r = report(
-        "EquivalentClasses(:J ObjectUnionOf(:N :S))
-         EquivalentClasses(:T1 ObjectIntersectionOf(:J ObjectExactCardinality(2 :c :P1)))
-         EquivalentClasses(:T2 ObjectIntersectionOf(:J ObjectExactCardinality(2 :c :P2)))
-         EquivalentClasses(:D ObjectIntersectionOf(:J ObjectSomeValuesFrom(:c :P1)
-           ObjectSomeValuesFrom(:c :P2)))
-         SubClassOf(:D :S) SubClassOf(:X :J)",
-    );
-    assert_eq!(r.supers("X"), Some(BTreeSet::from(["J", "X"])));
-    assert_eq!(r.attempts, [Attempt::Checked, Attempt::Checked]);
+    let two = |p: &str, written: usize| {
+        let (min, max) = (
+            format!("ObjectMinCardinality(2 :c :{p})"),
+            format!("ObjectMaxCardinality(2 :c :{p})"),
+        );
+        match written {
+            0 => format!("ObjectExactCardinality(2 :c :{p})"),
+            1 => format!("ObjectIntersectionOf({min} {max})"),
+            _ => format!("ObjectIntersectionOf({max} {min})"),
+        }
+    };
+    for written in 0..3 {
+        let r = report(&format!(
+            "EquivalentClasses(:J ObjectUnionOf(:N :S))
+             EquivalentClasses(:T1 ObjectIntersectionOf(:J {}))
+             EquivalentClasses(:T2 ObjectIntersectionOf(:J {}))
+             EquivalentClasses(:D ObjectIntersectionOf(:J ObjectSomeValuesFrom(:c :P1)
+               ObjectSomeValuesFrom(:c :P2)))
+             SubClassOf(:D :S) SubClassOf(:X :J)",
+            two("P1", written),
+            two("P2", written)
+        ));
+        assert_eq!(r.supers("X"), Some(BTreeSet::from(["J", "X"])));
+        assert_eq!(r.attempts, [Attempt::Checked; 2], "written {written}");
+    }
 }
 
-/// Two of three alternatives make an `:A` a `:W`. Whichever does not, one of the passes
-/// begins with it; for one of them that is neither order.
+/// Parts of `ore_ont_1066` in which one pair stayed open.
+#[test]
+fn small_parts_of_1066_leave_nothing_open() {
+    for (text, class, superclass) in [
+        (
+            include_str!("../../tests/fixtures/shared_model/exactly-two-definitions.ofn"),
+            "UBERON_2001850",
+            "UBERON_0002217",
+        ),
+        (
+            include_str!("../../tests/fixtures/shared_model/middle-of-a-union.ofn"),
+            "UBERON_0003650",
+            "UBERON_0003104",
+        ),
+    ] {
+        let onto = parse_document(text);
+        let r = run(&onto, &Limits::default()).unwrap();
+        let index = |name: &str| {
+            (0u32..)
+                .zip(&r.classes)
+                .find(|z| z.1.ends_with(name))
+                .unwrap()
+                .0
+        };
+        let supers = r.certificate.supers(index(class));
+        assert!(!supers.unwrap().contains(&index(superclass)));
+        assert!(r.open.values().all(Vec::is_empty), "{:?}", r.open);
+    }
+}
+
+/// The alternatives are tried in the order of `:U1` to `:U3`. All but one of them make an `:A`
+/// a `:W`. The one that does not is the first, the last, or neither.
 #[test]
 fn an_alternative_in_the_middle_of_a_union_is_tried() {
-    let mut passes = Vec::new();
-    for [b, d] in [["B", "D"], ["B", "C"], ["C", "D"]] {
+    let passes = [("U2", "U3"), ("U1", "U2"), ("U1", "U3")].map(|(u, v)| {
         let r = report(&format!(
             "EquivalentClasses(:A ObjectUnionOf(:B :C :D)) SubClassOf(:X :A)
-             SubClassOf(:{b} :W) SubClassOf(:{d} :W)"
+             SubClassOf(:B :U1) SubClassOf(:C :U2) SubClassOf(:D :U3)
+             SubClassOf(:{u} :W) SubClassOf(:{v} :W)"
         ));
         assert_eq!(r.supers("X"), Some(BTreeSet::from(["A", "X"])));
-        passes.push(r.attempts.len());
+        r.attempts.len()
+    });
+    assert_eq!(passes, [2, 2, 3], "and not one pass more than that takes");
+}
+
+/// `:X` is a `:W` by every alternative, so no pass can refute it. The first one that brings
+/// nothing new is the last.
+#[test]
+fn passes_for_the_middle_alternatives_end_when_one_brings_nothing() {
+    let below = |i: usize| format!("SubClassOf(ObjectSomeValuesFrom(:r :B{i}) :W)\n");
+    let r = report(&format!(
+        "SubClassOf(:X ObjectSomeValuesFrom(:r ObjectUnionOf(:B1 :B2 :B3 :B4 :B5 :B6)))\n{}",
+        (1..=6).map(below).collect::<String>()
+    ));
+    assert_eq!(r.supers("X"), Some(BTreeSet::from(["W", "X"])));
+    assert!(r.open.values().any(|open| !open.is_empty()), "not known");
+    assert_eq!(r.attempts, [Attempt::Checked; 3]);
+}
+
+/// An alternative that breaks an at-most bound, or is one that is broken already, is passed
+/// over at once, not after a failed round.
+#[test]
+fn an_alternative_that_breaks_a_bound_is_passed_over() {
+    for body in [
+        "SubClassOf(:X ObjectMinCardinality(2 :c :P))
+         SubClassOf(:X ObjectUnionOf(:Y ObjectMaxCardinality(1 :c :P)))",
+        "SubClassOf(:X ObjectMaxCardinality(2 :c :P))
+         SubClassOf(:X ObjectUnionOf(:Y ObjectMinCardinality(3 :c :P)))",
+    ] {
+        let onto = parse(body);
+        let r = run(&onto, &Limits::default()).unwrap();
+        assert_eq!(r.supers("X"), Some(BTreeSet::from(["X", "Y"])));
+        for c in candidates(&onto, &Limits::default()) {
+            let x = c.classes.iter().position(|c| c == "urn:t#X").unwrap();
+            let y = c.classes.iter().position(|c| c == "urn:t#Y").unwrap();
+            assert!(c.labels[x].contains(&(y as u32)), "{body}");
+        }
     }
-    passes.sort_unstable();
-    assert_eq!(passes, [2, 2, 3], "not one more than that takes");
 }
 
 /// Four successors are asked for, two are allowed: they are shared.
@@ -1107,4 +1202,70 @@ fn a_request_does_not_share_with_a_more_specific_one() {
          SubClassOf(:X ObjectSomeValuesFrom(:c :Q1)) SubClassOf(:X ObjectSomeValuesFrom(:c :R))",
     );
     assert!(r.certifies("X"));
+}
+
+/// A builder that ignores the bound gives `:X` four successors where two are allowed. The
+/// checker must not certify `:X` by that candidate, whatever the builder meant.
+#[test]
+fn a_wrong_choice_of_successors_is_rejected_by_the_checker() {
+    let onto = parse(
+        "SubClassOf(:X ObjectExactCardinality(2 :c :P)) SubClassOf(:Q :P) SubClassOf(:R :P)
+         SubClassOf(:X ObjectMinCardinality(2 :c :Q)) SubClassOf(:X ObjectMinCardinality(2 :c :R))",
+    );
+    let checker = Checker::new(&onto).unwrap();
+    let certifies_x = |bounds| {
+        let way = Way {
+            bounds,
+            ..Way::default()
+        };
+        let made = candidates_of(&onto, &Limits::default(), &[way]);
+        assert!(!made.is_empty());
+        let x = checker.class("urn:t#X").unwrap();
+        made.iter().any(|c| {
+            let certificate = checker.certify(c, u64::MAX, 9).unwrap();
+            assert!(certificate.certified() > 0, "the rest is a model");
+            certificate.supers(x).is_some()
+        })
+    };
+    assert!(!certifies_x(false));
+    assert!(certifies_x(true));
+}
+
+/// Looking at bounds can make a choice worse. What a run certifies with neither that nor the
+/// passes for the middle alternatives, it certifies with them too.
+#[test]
+fn a_run_is_not_worse_than_without_a_look_at_bounds() {
+    let mut rng = Rng(0x5eed_0008);
+    let (mut certified, mut better) = (0, 0);
+    for _ in 0..3_000 {
+        let body = random_ontology(&mut rng);
+        let onto = parse(&body);
+        let internal = convert_ontology(&onto).unwrap();
+        let closure = saturate(&internal);
+        let go = |change: fn(&mut Rules)| {
+            let checker = Checker::new(&onto).ok()?;
+            let made = run_with(checker, &internal, &closure, &Limits::default(), change);
+            made.ok().map(|r| r.certificate)
+        };
+        let with = go(|_| {});
+        let without = go(|rules| {
+            rules.bounds.clear();
+            rules.widest = 0;
+        });
+        let Some(without) = without else {
+            better += usize::from(with.is_some());
+            continue;
+        };
+        let with = with.unwrap_or_else(|| panic!("no certificate\n{body}"));
+        certified += 1;
+        better += usize::from(with != without);
+        for i in 0..6 {
+            match (without.supers(i), with.supers(i)) {
+                (Some(a), Some(b)) => assert!(b.iter().all(|d| a.contains(d)), "{i}\n{body}"),
+                (a, _) => assert!(a.is_none(), "{i}\n{body}"),
+            }
+        }
+    }
+    println!("{certified} certified, {better} better");
+    assert!(certified > 1_000 && better > 0);
 }

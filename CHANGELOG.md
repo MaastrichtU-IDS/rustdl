@@ -48,6 +48,10 @@ All notable changes to rustdl are documented here. Format is based on
   An ontology that is too large to build for at once is done in batches of classes. A class
   for which the construction runs into a clash is reported empty once the wedge or the
   tableau proves that from the few axioms behind the clash.
+  Its choices take at-most bounds into account and reach every member of a union, not only the
+  first and the last, which decides ontologies with definitions by exact cardinalities. The
+  flag works well together with `RUSTDL_SAT_INVERSE=1`, which proves many of the subsumptions
+  the model leaves open; neither flag turns the other on.
 - Experimental, off by default: `RUSTDL_SKIP_PROVEN_SEARCHES=1` makes `classify` skip the
   per-class search for classes whose saturation result is proved complete, because every
   axiom that can say something about them is in the fragment saturation decides. It helps

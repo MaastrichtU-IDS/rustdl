@@ -264,7 +264,7 @@ const MAX_HOPELESS: usize = 3;
 
 /// At most this many passes that begin with an alternative between the first and the last.
 const MAX_SHIFTS: usize = 4;
-/// Further passes are for at most this many classes that are not decided yet.
+/// These passes are for at most this many classes that are not decided yet.
 const MAX_LEFT: usize = 1000;
 
 const FORWARD: Way = Way {
@@ -356,26 +356,27 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Further passes for the `roots` that both orders leave undecided, few and only for few
-    /// classes: a structure for these alone is small.
+    /// Further passes for the `roots` that both orders leave undecided. Their number is fixed,
+    /// and those with a shift end when one certifies nothing new.
     fn further(&mut self, roots: &[(u32, u32)]) {
         // The first and the last alternative had their turn.
         let between = self.rules.widest.saturating_sub(2).min(MAX_SHIFTS);
         for shift in 1..=between {
-            if !self.pass(roots, &[Way { shift, ..FORWARD }]) {
+            if !self.pass(roots, &[Way { shift, ..FORWARD }], MAX_LEFT) {
                 break;
             }
         }
         if !self.rules.bounds.is_empty() {
-            self.pass(roots, &UNBOUNDED);
+            self.pass(roots, &UNBOUNDED, usize::MAX);
         }
     }
 
-    /// Try these ways for the undecided ones of `roots`. Whether that certified anything new.
-    fn pass(&mut self, roots: &[(u32, u32)], ways: &[Way]) -> bool {
+    /// Try these ways for the undecided ones of `roots`, unless there are more than `most`.
+    /// Whether that certified anything new.
+    fn pass(&mut self, roots: &[(u32, u32)], ways: &[Way], most: usize) -> bool {
         let left = |r: &(u32, u32)| !self.clashing.contains_key(&r.1) && !self.decided(*r);
         let left: Vec<(u32, u32)> = roots.iter().copied().filter(left).collect();
-        if self.over || left.is_empty() || left.len() > MAX_LEFT {
+        if self.over || left.is_empty() || left.len() > most {
             return false;
         }
         let known = |run: &Self| {
@@ -446,10 +447,21 @@ impl Run<'_> {
 ///
 /// When nothing is certified, and why.
 pub fn run_on(
+    checker: Checker,
+    internal: &InternalOntology,
+    closure: &Subsumers,
+    limits: &Limits,
+) -> Result<Report, Nothing> {
+    run_with(checker, internal, closure, limits, |_| {})
+}
+
+/// `change` is for tests: what a run is without some of what the rules know.
+fn run_with(
     mut checker: Checker,
     internal: &InternalOntology,
     closure: &Subsumers,
     limits: &Limits,
+    change: impl Fn(&mut Rules),
 ) -> Result<Report, Nothing> {
     checker.set_deadline(limits.deadline);
     let left = unaccounted(&checker, internal);
@@ -462,7 +474,9 @@ pub fn run_on(
     let gave_up = |reason| Nothing::NoModel(vec![Attempt::GaveUp(reason)]);
     let roles = internal.vocabulary.roles().map(|(_, iri)| iri);
     let automata = checker.automata(roles);
-    let rules = Rules::new(internal, closure, automata, checker.rules() > 0).map_err(gave_up)?;
+    let mut rules =
+        Rules::new(internal, closure, automata, checker.rules() > 0).map_err(gave_up)?;
+    change(&mut rules);
     // The classes to build for, with their positions: those of the source that the closure
     // leaves satisfiable.
     let mut ids: Vec<Option<ClassId>> = Vec::new();

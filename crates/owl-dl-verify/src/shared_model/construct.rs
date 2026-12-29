@@ -1065,8 +1065,8 @@ impl<'a> Build<'a> {
                 .iter()
                 .filter(allowed)
                 .find(|&&p| {
-                    !rules.would_clash(p, |b| self.has(e, b))
-                        && !(self.way.bounds && self.breaks_bound(e, p))
+                    let breaks = self.way.bounds && self.breaks_bound(e, p);
+                    !breaks && !rules.would_clash(p, |b| self.has(e, b))
                 })
                 .or_else(|| wanted.iter().find(allowed))
                 .unwrap_or(&wanted[0]);

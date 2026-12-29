@@ -38,6 +38,10 @@
 //!
 //! `completeness_guaranteed` is not raised, also when no pair is open.
 //!
+//! With `RUSTDL_SAT_INVERSE=1` the saturation proves more of the subsumptions that no model can
+//! refute, so fewer pairs stay open (on `ore_ont_1066` none instead of 66). The two flags are
+//! independent: neither turns the other on.
+//!
 //! # Safeguards against a defect
 //!
 //! A certified fact that contradicts the saturation closure refuses the whole certificate

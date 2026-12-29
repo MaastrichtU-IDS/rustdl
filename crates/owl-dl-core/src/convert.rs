@@ -6179,7 +6179,8 @@ fn capacity_admits(filter: Option<&SplitKey<'_>>, fspace: u16, v: &CapValue) -> 
 /// that reports `dropped` voids its completeness claim on it. Since #589 D a key counts
 /// only on a property group where a split can matter (see `SplitRelevance`): a value not
 /// fixed to a literal with a negative read, a broadcast, a merge or counting, or a literal
-/// whose membership no told edge decides.
+/// whose membership no told edge decides. Also set where counting the values of a data
+/// range can matter and no engine may do it (`counted_condition_risk`).
 #[must_use]
 pub fn data_case_split_risk(out: &InternalOntology) -> bool {
     out.dkey_split_risk_keys > 0
@@ -6214,6 +6215,7 @@ impl Use {
 /// #896: what [`counted_condition_risk`] collects about one property and all that the
 /// property hierarchy connects it to.
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools)]
 struct CountFacts {
     /// Some restriction has a data range as its filler.
     data: bool,
@@ -6457,7 +6459,7 @@ fn counted_condition_risk(out: &InternalOntology) -> bool {
                     p.filtered
                         || p.limited && !unqualified
                         || (p.demanded.iter())
-                            .any(|&(q, g)| (q, g) != (r, f) && !(unqualified && !keyed(g)))
+                            .any(|&(q, g)| (q, g) != (r, f) && (!unqualified || keyed(g)))
                 })
     })
 }

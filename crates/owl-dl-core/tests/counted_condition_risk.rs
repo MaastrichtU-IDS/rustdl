@@ -1,7 +1,7 @@
 //! #896: `data_case_split_risk` where a condition counts data values: `≤n d.K` may follow
 //! from what limits `d`'s values, `≥n d.K` from the values demanded; and where `≤n d.K` is
-//! demanded of something that has no name. `HermiT` derives
-//! `U ⊑ T` for the plain cases below; rustdl's `classify` does not, and said nothing.
+//! demanded of something that has no name. `HermiT` derives `U ⊑ T` for the plain cases
+//! below; rustdl's `classify` does not, and said nothing.
 #![allow(clippy::unwrap_used)]
 
 use std::io::Cursor;
@@ -145,7 +145,7 @@ fn other_uses_of_at_most_are_not_reported() {
         "EquivalentClasses(:T DataMaxCardinality(0 :d $K))",
         "SubClassOf(:U DataMaxCardinality(1 :d $K)) SubClassOf(DataMaxCardinality(1 :d $K) :T)",
         "SubClassOf(:U DataAllValuesFrom(:e $J)) SubClassOf(DataMaxCardinality(0 :d $K) :T)",
-        "SubClassOf(:U DataMinCardinality(3 :d $K)) SubClassOf(DataMinCardinality(2 :d $K) :T)",
+        "SubClassOf(:U DataMinCardinality(3 :d $J)) SubClassOf(DataMinCardinality(2 :d $J) :T)",
         "SubClassOf(:U DataSomeValuesFrom(:e $K)) SubClassOf(DataMinCardinality(1 :d $K) :T)",
         // No data range.
         "SubClassOf(:U ObjectSomeValuesFrom(:r :X)) SubClassOf(ObjectMinCardinality(1 :r :X) :T)",

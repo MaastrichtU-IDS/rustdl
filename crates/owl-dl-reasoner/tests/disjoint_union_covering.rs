@@ -152,3 +152,29 @@ DisjointUnion(:C :D1 ObjectSomeValuesFrom(:r :F))\n)\n"
     // that classify still produces a usable result.
     assert!(!c.classes().is_empty());
 }
+
+/// An `owl:Nothing` member adds nothing, so it must not use up the slots for members without
+/// a body encoding (`TRIGGERLESS_FALLBACK_CAP`): `¬C ⊑ A` was then left out, and with `C ⊑ A`
+/// every class is below `A`.
+#[test]
+fn an_empty_member_does_not_displace_a_negated_one() {
+    for axioms in [
+        "DisjointUnion(:A owl:Nothing ObjectComplementOf(:C))",
+        "DisjointUnion(:A :B owl:Nothing ObjectComplementOf(:C))",
+        "DisjointClasses(owl:Nothing ObjectAllValuesFrom(:r :B) ObjectAllValuesFrom(:r :C))
+         DisjointUnion(:A :C ObjectComplementOf(:C))",
+    ] {
+        let src = format!(
+            "{HEADER}Ontology(\n\
+Declaration(Class(:A))\nDeclaration(Class(:B))\nDeclaration(Class(:C))\n\
+Declaration(Class(:Z))\nDeclaration(ObjectProperty(:r))\n\
+{axioms}\nSubClassOf(:C :A)\n)\n"
+        );
+        let c = classify(&load(&src)).expect("classify");
+        assert!(c.is_subclass("http://ex/#Z", "http://ex/#A"), "{src}");
+        assert!(!c.is_subclass("http://ex/#A", "http://ex/#C"), "{src}");
+        for satisfiable in ["http://ex/#A", "http://ex/#Z"] {
+            assert!(!c.unsatisfiable_classes().contains(&satisfiable), "{src}");
+        }
+    }
+}

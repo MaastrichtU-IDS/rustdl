@@ -812,6 +812,9 @@ impl Clausifier {
             match self.pool.get(c) {
                 // `⊤`: a single empty-conjunction alternative.
                 ConceptExpr::Top => Some(vec![Vec::new()]),
+                // `⊥`: no alternative, so no clause. As a hard antecedent it would use up
+                // a slot of `TRIGGERLESS_FALLBACK_CAP` for a vacuous axiom.
+                ConceptExpr::Bot => Some(Vec::new()),
                 // `Atomic`/`Nominal` handled by the early return above.
                 ConceptExpr::And(parts) => {
                     // Cross-product: each conjunct contributes alternatives;
@@ -870,7 +873,6 @@ impl Clausifier {
                 // are handled by the early return above.
                 ConceptExpr::All(_, _)
                 | ConceptExpr::Not(_)
-                | ConceptExpr::Bot
                 | ConceptExpr::Min(_, _, _)
                 | ConceptExpr::Max(_, _, _)
                 | ConceptExpr::Atomic(_)

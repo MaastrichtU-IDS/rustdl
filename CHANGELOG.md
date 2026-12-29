@@ -93,6 +93,20 @@ All notable changes to rustdl are documented here. Format is based on
   `classify` now also says how many models the check could not judge.
 
 ### Fixed
+- `classify --saturation-only` could leave out a subsumption that follows from a union, and which one
+  changed from run to run. If several unions rule out the same pair of classes (`A ⊑ B ⊔ C`,
+  `B ⊑ A ⊔ D`, with `A ⊓ B` empty), the saturation engine took that into account for only one of
+  them. `classify` without that option normally found the subsumption with its other engines.
+- The saturation engine reads `DisjointUnion(A B C)`: `B ⊑ A`, `C ⊑ A`, that `B` and `C` are disjoint, and
+  that all of `A` is in one of them. Before, only the other engines did, so
+  `--saturation-only` left these out. Members that are not named classes are still left to the others.
+- `classify` no longer leaves out what a complement in a `DisjointUnion` says because another member is
+  `owl:Nothing`: with `DisjointUnion(A owl:Nothing ObjectComplementOf(C))` and `C ⊑ A`, every class is
+  below `A`. The members that are neither named classes nor `∃` have two places per ontology in the
+  hypertableau, and `owl:Nothing` took them. The same holds for `DisjointClasses`.
+- `classify` finds the superclasses of `C ≡ D₁ ⊔ D₂` also if one of the `Dᵢ` is empty: its quick check
+  for these asked for a superclass of both. If both are empty, it reports `C` as empty.
+- With `RUSTDL_SAT_INVERSE=1`, `E ⊓ F ⊑ ∀R.D` is used as `E ⊑ ∀R.D` is.
 - `classify` no longer misses superclasses of a class that needs several values of a data
   property, where they follow from counting the values of a data range. It asked the main
   tableau for the class but went on to discard candidate superclasses by the hypertableau's
@@ -148,6 +162,9 @@ All notable changes to rustdl are documented here. Format is based on
 - Saturation is faster on ontologies with many role-chain, transitive-role or
   conjunction consequences or tens of thousands of classes, and uses less memory
   for its facts and class rows. The set of derived facts is unchanged.
+- The saturation engine is faster on a union of many disjoint classes (2,000 of them took
+  54 CPU-seconds and take 3) and on unions nested in unions (200 levels took 11 and take 1). A union no longer turns off its faster order for role chains,
+  unless the ontology also has `∀` restrictions that the engine compares.
 - After a parent-driven scan stall, give each remaining disjunct up to 1,024 steps
   to find an independent contradiction before the wedge retries (#868).
 - `classify` is much faster on ontologies with many thousands of classes outside the EL

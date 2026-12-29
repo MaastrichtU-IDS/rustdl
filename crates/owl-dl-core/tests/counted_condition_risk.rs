@@ -135,18 +135,37 @@ fn a_demand_that_is_not_told_of_a_class_is_reported_where_having_a_value_matters
         SubClassOf(:B DataMinCardinality(2 :d $J))";
     let filler = "SubClassOf(:U ObjectSomeValuesFrom(:r :V))
         SubClassOf(:V DataMinCardinality(1 :d $K))";
-    for demand in [cases, filler] {
+    let individual = "SubClassOf(:U ObjectHasValue(:r :a))
+        ClassAssertion(DataMinCardinality(1 :d $K) :a)";
+    let of_its_class = "SubClassOf(:U ObjectHasValue(:r :a)) ClassAssertion(:V :a)
+        SubClassOf(:V DataMinCardinality(1 :d $K))";
+    for demand in [cases, filler, individual, of_its_class] {
         for rule in [
             "SubClassOf(DataMinCardinality(1 :d) :T)",
             "SubClassOf(DataSomeValuesFrom(:d rdfs:Literal) :T)",
             "SubClassOf(owl:Thing ObjectUnionOf(:T DataMaxCardinality(0 :d)))",
             "SubDataPropertyOf(:d :e) SubClassOf(DataMinCardinality(1 :e) :T)",
+            // A domain that is not named, also of a super-property.
+            "DataPropertyDomain(:d ObjectIntersectionOf(:T :S))",
+            "DataPropertyDomain(:d ObjectComplementOf(:U))",
+            "DataPropertyDomain(:d ObjectSomeValuesFrom(:r :P))",
+            "DataPropertyDomain(:d ObjectUnionOf(:S ObjectComplementOf(:W)))",
+            "SubDataPropertyOf(:d :e) DataPropertyDomain(:e ObjectIntersectionOf(:T :S))",
+            // Another range is allowed.
+            "SubClassOf(:U DataAllValuesFrom(:d xsd:string))",
+            "DataPropertyRange(:d xsd:string)",
+            "SubClassOf(ObjectComplementOf(:T) DataAllValuesFrom(:d xsd:string))",
+            "SubClassOf(owl:Thing ObjectUnionOf(:T DataAllValuesFrom(:d xsd:string)))",
+            "SubClassOf(:V2 DataAllValuesFrom(:d xsd:string)) DisjointUnion(:Z :T :V2)",
         ] {
             assert!(risk(&format!("{demand} {rule}")), "{demand} {rule}");
         }
-        // Found: a domain, and what is asked of another property.
+        // Found: a named domain or a union of such, and what is said of another property.
         for rule in [
             "DataPropertyDomain(:d :T)",
+            "DataPropertyDomain(:d ObjectUnionOf(:T :S))",
+            "DataPropertyDomain(:e ObjectIntersectionOf(:T :S))",
+            "SubClassOf(:U DataAllValuesFrom(:e xsd:string))",
             "SubClassOf(DataMinCardinality(1 :e) :T)",
         ] {
             assert!(!risk(&format!("{demand} {rule}")), "{demand} {rule}");
@@ -156,6 +175,10 @@ fn a_demand_that_is_not_told_of_a_class_is_reported_where_having_a_value_matters
     let bare = "SubClassOf(:U ObjectUnionOf(:A :B)) SubClassOf(:A DataMinCardinality(1 :d))
         SubClassOf(:B DataMinCardinality(2 :d)) SubClassOf(DataMinCardinality(1 :d) :T)";
     assert!(!risk(bare));
+    // The `∀` allows just what is demanded.
+    let same = "SubClassOf(:U ObjectUnionOf(:A :B)) SubClassOf(:A DataMinCardinality(1 :d $K))
+        SubClassOf(:B DataMinCardinality(2 :d $K)) DataPropertyRange(:d $K)";
+    assert!(!risk(same));
     // Told of the class itself.
     let told = "SubClassOf(:U DataMinCardinality(1 :d $K)) SubClassOf(DataMinCardinality(1 :d) :T)";
     assert!(!risk(told));

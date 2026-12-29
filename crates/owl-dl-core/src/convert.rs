@@ -6227,16 +6227,18 @@ struct CountFacts {
     loose: std::collections::HashSet<(crate::ir::RoleId, ConceptId)>,
     /// The values are limited by their kind: a range, or a demanded `∀`.
     filtered: bool,
+    /// The fillers of those.
+    filters: std::collections::HashSet<ConceptId>,
     /// They are limited in another way: a functional property, a domain, a condition
     /// `∃` or `≥n` (whoever must not meet it has no such value), or an axiom not read here.
     limited: bool,
     /// The `≥n r.F` in a condition, and those demanded.
     asked_least: std::collections::HashSet<(crate::ir::RoleId, ConceptId)>,
     demanded_least: std::collections::HashSet<(crate::ir::RoleId, ConceptId)>,
-    /// A `≥n r.F` over a data range is demanded in [`Use::Loose`].
-    loose_least: bool,
-    /// Something follows from having a value: a condition `∃` or `≥n`, or an unqualified
-    /// `≤n` in [`Use::Loose`].
+    /// The data ranges `F` of the `≥n r.F` demanded in [`Use::Loose`].
+    loose_least: std::collections::HashSet<ConceptId>,
+    /// Something follows from having a value: a condition `∃` or `≥n`, an unqualified `≤n`
+    /// in [`Use::Loose`], or a domain that is not just named classes or a union of them.
     asked_value: bool,
     /// Something else demands a value: an `∃`, an assertion, or a condition `∀` or `≤n`.
     given: bool,
@@ -6252,10 +6254,12 @@ struct CountFacts {
 /// demanded of a filler or a complex class: `U ⊑ ∃d.K` with `⊤ ⊑ T ⊔ ≤0 d.K` gives `U ⊑ T`.
 /// And the wedge has no `≥n d.K` at all, so it misses what follows from having a value where
 /// the demand is one case of several or on a filler: `U ⊑ A ⊔ B`, `A` and `B` each below
-/// some `≥n d.K`, `∃d.⊤ ⊑ T`.
-/// Not reported, since they are found: a `DataPropertyDomain` in that place, the same count
-/// demanded over the same property and range, and an unqualified count that no data range
-/// bears on.
+/// some `≥n d.K`, `∃d.⊤ ⊑ T`. So it does what follows from a value in `K` where a `∀d.J` or
+/// a range `J` allows others only. A demand on an individual counts as one on a filler: `a`
+/// has a `≥n d.K`, `U ⊑ ∃r.{a}`.
+/// Not reported, since they are found: a `DataPropertyDomain` in that place that is a named
+/// class or a union of them, a `∀d.K` for the same `K`, the same count demanded over the
+/// same property and range, and an unqualified count that no data range bears on.
 fn counted_condition_risk(out: &InternalOntology) -> bool {
     use crate::ir::Visit;
     use std::collections::{HashMap, HashSet};
@@ -6314,14 +6318,23 @@ fn counted_condition_risk(out: &InternalOntology) -> bool {
                 todo.extend((members.iter()).flat_map(|&c| [(c, Use::Asked), (c, Use::Loose)]));
             }
             Axiom::DisjointClasses(cs) => todo.extend(cs.iter().map(|&c| (c, Use::Asked))),
-            Axiom::ClassAssertion { class, .. } => todo.push((*class, Use::Told)),
+            // Not told of a class: it is reached by way of the individual.
+            Axiom::ClassAssertion { class, .. } => todo.push((*class, Use::Loose)),
             Axiom::ObjectPropertyDomain { role, domain } => {
-                facts.entry(ri(*role)).or_default().limited = true;
+                let plain = match pool.get(*domain) {
+                    ConceptExpr::Atomic(_) | ConceptExpr::Top => true,
+                    ConceptExpr::Or(cs) => cs.iter().all(|&c| named(c).is_some()),
+                    _ => false,
+                };
+                let f = facts.entry(ri(*role)).or_default();
+                f.limited = true;
+                f.asked_value |= !plain;
                 todo.push((*domain, Use::Loose));
             }
             Axiom::ObjectPropertyRange { role, range } => {
                 let f = facts.entry(ri(*role)).or_default();
                 f.filtered = true;
+                f.filters.insert(*range);
                 f.data |= keyed(*range);
                 todo.push((*range, Use::Loose));
             }
@@ -6397,10 +6410,15 @@ fn counted_condition_risk(out: &InternalOntology) -> bool {
                 }
                 ConceptExpr::Min(..) => {
                     facts.demanded_least.insert((r.role_id(), *f));
-                    facts.loose_least |= how == Use::Loose && keyed(*f);
+                    if how == Use::Loose && keyed(*f) {
+                        facts.loose_least.insert(*f);
+                    }
                 }
                 ConceptExpr::All(..) => {
                     facts.filtered |= !asked;
+                    if !asked {
+                        facts.filters.insert(*f);
+                    }
                     facts.given |= asked;
                 }
                 _ => {
@@ -6452,7 +6470,8 @@ fn counted_condition_risk(out: &InternalOntology) -> bool {
         all.asked_least.extend(f.asked_least);
         all.demanded_least.extend(f.demanded_least);
         all.given |= f.given;
-        all.loose_least |= f.loose_least;
+        all.loose_least.extend(f.loose_least);
+        all.filters.extend(f.filters);
         all.asked_value |= f.asked_value;
     }
     let least = |p: &CountFacts| {
@@ -6468,7 +6487,8 @@ fn counted_condition_risk(out: &InternalOntology) -> bool {
     joined.values().any(|p| {
         least(p)
             || loose(p)
-            || p.loose_least && p.asked_value
+            || !p.loose_least.is_empty() && p.asked_value
+            || (p.loose_least.iter()).any(|least| p.filters.iter().any(|f| f != least))
             || p.data
                 && p.asked.iter().any(|&(r, f)| {
                     let unqualified = !keyed(f);

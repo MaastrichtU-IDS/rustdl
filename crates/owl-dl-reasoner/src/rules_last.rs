@@ -408,7 +408,7 @@ fn applies(internal: &InternalOntology) -> bool {
     // These need a second look at a wedge model, which only the usual route gives.
     } else if crate::complex_disjoint::tiers(plain).is_some() {
         "complex disjointness"
-    } else if crate::wedge_model_skips_data_counting(plain) {
+    } else if crate::wedge_sat_needs_data_check(plain) {
         "data counting"
     } else {
         return true;

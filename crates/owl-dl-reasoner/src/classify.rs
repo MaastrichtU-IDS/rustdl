@@ -3119,7 +3119,11 @@ fn probe_says_inconsistent(
     // #344: an ontology that counts data values gets the probe whatever the unsat
     // set says, since the wedge's `Sat` (the cheap layer 2) does not count them.
     // A layer-3 give-up keeps the old answer, as everywhere else in this probe.
-    let counting = prepared.wedge_sat_skips_data_counting;
+    // #918: a check for reasoning by cases is needed only while consistency rests on the
+    // wedge's `Sat`.
+    let split = prepared.wedge_sat_only_case_split && crate::consistency_trusted_wedge_marked();
+    let counting =
+        split || (prepared.wedge_sat_skips_data_counting && !prepared.wedge_sat_only_case_split);
     if unsatisfiable_idxs.is_empty() && !incomplete_evidence && !extra_admission && !counting {
         return false;
     }
@@ -3215,7 +3219,13 @@ fn probe_says_inconsistent(
     // Past every admission test: layers 2-3 are about to run.
     stats.consistency_probe_admitted = true;
     // (2) Wedge consistency route — the cheap one `is_consistent` tries first.
-    let mut verdict = prepared.consistency_wedge(Some(std::time::Instant::now() + budget));
+    // #918: not again where the pre-check's `Sat` is all there is to check.
+    let mut verdict =
+        if split && unsatisfiable_idxs.is_empty() && !incomplete_evidence && !extra_admission {
+            Some(owl_dl_tableau::hyper::HyperResult::Sat)
+        } else {
+            prepared.consistency_wedge(Some(std::time::Instant::now() + budget))
+        };
     // A short probe may stall before reproducing the precheck's candidate.
     // Keep the fresh search (a clash wins), then spend the usual layer-3
     // budget on #661. Trusting an earlier candidate cannot settle this probe.
@@ -3284,7 +3294,17 @@ fn probe_says_inconsistent(
     //
     // Sound: `Some(false)` is a real `⊤`-unsatisfiability. A timeout yields `None` ⇒
     // no verdict ⇒ today's behaviour, which is the trusted direction.
-    let dl = std::time::Instant::now() + budget;
+    //
+    // #918: the check for reasoning by cases has the budget `consistent` gives it, so that
+    // the two agree.
+    let dl = if split {
+        let ms = crate::consistency_data_counting_verify_ms();
+        let own = std::time::Instant::now() + budget.max(std::time::Duration::from_millis(ms));
+        let hard = prepared.consistency.as_ref().and_then(|c| c.hard_deadline);
+        hard.map_or(own, |h| h.min(own))
+    } else {
+        std::time::Instant::now() + budget
+    };
     match prepared.decide_consistency(Some(dl)) {
         Ok(Some(false)) => {
             stats.consistency_probe_gave_up = false;
@@ -3294,8 +3314,16 @@ fn probe_says_inconsistent(
         // a wedge `Sat` the pre-check may have trusted. (It does not clear a
         // pre-check route's give-up, which the drivers keep separately: a
         // deliberate asymmetry with the trusted-wedge flag, recorded on #446.)
+        // Unless its `Sat` is no proven model: then a wedge `Sat` stays trusted.
         Ok(Some(true)) => {
-            crate::clear_consistency_trusted_wedge();
+            if verdict != Some(owl_dl_tableau::hyper::HyperResult::Sat)
+                || prepared.main_tableau_sat_is_model()
+            {
+                crate::clear_consistency_trusted_wedge();
+            } else {
+                crate::mark_consistency_trusted_wedge();
+                crate::note_consistency_trusted_gaps(prepared.consistency_wedge_gaps());
+            }
             stats.consistency_probe_gave_up = false;
             false
         }

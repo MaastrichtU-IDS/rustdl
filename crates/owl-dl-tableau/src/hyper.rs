@@ -1342,6 +1342,27 @@ pub struct HyperEngine<'c> {
     /// answer, walk the unravelling ([`unravel`]). Set by the caller, which acts on the
     /// verdict ([`Self::enable_unravelling_check`]).
     check_unravelling: bool,
+    /// #896: search again when a `Sat`'s graph is not a model. Set by the caller, which
+    /// acts on the verdict ([`Self::enable_invalid_repair`]).
+    repair_invalid: bool,
+    /// #896: use a `Sat` of that search, too.
+    repaired_sat: bool,
+    /// #896: the clause matches ([`SearchStats::match_attempts`]) after which this search
+    /// gives up.
+    most_matches: u64,
+    /// #896: this is that second search ([`Self::repair_blocks`]): the nodes that only a
+    /// pair the block check cannot object to may block ([`Self::blocks_equally`]). An entry
+    /// that outlives its node (a branch restored) only refuses a block.
+    equal_only: Option<Vec<bool>>,
+    /// #896: where to look for a model of the probed class, and to leave those the repair
+    /// finds ([`Self::share_verified_nodes`]).
+    verified: Option<(std::sync::Arc<VerifiedNodes>, ClassId)>,
+    /// #896: the labels of a node found there, in place of this graph's root.
+    borrowed_labels: Option<std::sync::Arc<[ClassId]>>,
+    /// Rounds of [`Self::repair_blocks`] so far plus nodes put in `equal_only`, and the
+    /// graph at the last round.
+    repair_work: usize,
+    repaired_at: Option<(usize, usize, usize, usize, usize, usize)>,
     /// The clause-set facts `block_validate` reads, built at the first check and again
     /// when clauses were appended.
     block_validate_index: Option<std::sync::Arc<block_validate::ValidateIndex>>,
@@ -3131,6 +3152,58 @@ impl BlockGuards {
     }
 }
 
+/// #896: for each class, the labels of a node that has it in some graph checked to be a
+/// model. Shared by the probes of one clause set.
+#[derive(Debug)]
+pub struct VerifiedNodes {
+    /// The probes' own class, which means nothing to another probe.
+    query: ClassId,
+    labels: std::sync::Mutex<hashbrown::HashMap<ClassId, std::sync::Arc<[ClassId]>>>,
+}
+
+impl VerifiedNodes {
+    /// For probes that ask with `query` at the root.
+    #[must_use]
+    pub fn new(query: ClassId) -> Self {
+        Self {
+            query,
+            labels: std::sync::Mutex::default(),
+        }
+    }
+
+    fn get(&self, class: ClassId) -> Option<std::sync::Arc<[ClassId]>> {
+        let known = self.labels.lock();
+        let known = known.unwrap_or_else(std::sync::PoisonError::into_inner);
+        known.get(&class).cloned()
+    }
+
+    /// The node with the fewest labels is kept: every other label has to be tested.
+    fn add(&self, labels: &[ClassId]) {
+        let own = labels.iter().copied().filter(|&c| c != self.query);
+        let labels: std::sync::Arc<[ClassId]> = own.collect();
+        let known = self.labels.lock();
+        let mut known = known.unwrap_or_else(std::sync::PoisonError::into_inner);
+        for &c in &*labels {
+            let kept = known.entry(c).or_insert_with(|| labels.clone());
+            if labels.len() < kept.len() {
+                *kept = labels.clone();
+            }
+        }
+    }
+}
+
+/// #896: how many rounds plus nodes [`HyperEngine::repair_blocks`] may take. Where a repair
+/// works, a dozen do. Where it needs more, the blocks it takes away come back one step
+/// further down, hundreds of them, at ten times the cost of the first search
+/// (`ore_ont_1603`).
+const MOST_REPAIR_WORK: usize = 16;
+
+/// #896: the second search may match clauses this many times as often as the first, or as
+/// [`LEAST_REPAIR_MATCHES`] if that was less. A count, so the answer does not depend on the
+/// clock; past it the first answer stands and the caller asks the main tableau.
+const MOST_REPAIR_MATCHES: u64 = 64;
+const LEAST_REPAIR_MATCHES: u64 = 1_000;
+
 /// Refusals of the droppable guards in one attempt.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct GuardRefusals {
@@ -3226,7 +3299,85 @@ impl<'c> HyperEngine<'c> {
         })
     }
 
+    /// [`Self::probe_guarded`], and where its `Sat` rests on a graph that is not a model
+    /// (#896, [`Self::enable_invalid_repair`]), the same search again, which now undoes the
+    /// blocks at fault before it accepts a branch ([`Self::repair_blocks`]). The second
+    /// answer replaces the first only if it is `Unsat`, which refusing a block cannot cause,
+    /// or, where the clauses state the whole ontology, a `Sat` whose graph passes the whole
+    /// check. Otherwise, also after [`MOST_REPAIR_MATCHES`], the first stands, invalid as it
+    /// is.
     fn probe_attempts(
+        build: impl Fn() -> Self,
+        deadline: Option<Instant>,
+        hard: Option<Instant>,
+        has_deeper_level: bool,
+        mut decide: impl FnMut(&mut Self, Option<Instant>) -> HyperResult,
+    ) -> (HyperResult, Self) {
+        let start = Instant::now();
+        let budget = deadline.map(|end| end.saturating_duration_since(start));
+        let (result, mut engine) =
+            Self::probe_guarded(&build, deadline, hard, has_deeper_level, &mut decide);
+        if result != HyperResult::Sat
+            || !engine.repair_invalid
+            || engine.last_block_verdict != Some(BlockExitVerdict::Invalid)
+            || past(hard)
+        {
+            return (result, engine);
+        }
+        if engine.repaired_sat
+            && let Some((nodes, class)) = &engine.verified
+            && let Some(labels) = nodes.get(*class)
+        {
+            engine.borrowed_labels = Some(labels);
+            engine.last_block_verdict = Some(BlockExitVerdict::Validated);
+            crate::note_wedge_model_repaired();
+            return (result, engine);
+        }
+        let ix = engine.validate_index();
+        let faults = engine.block_faults(&ix);
+        if faults.blocked.len() + faults.open.len() > MOST_REPAIR_WORK {
+            return (result, engine);
+        }
+        let dropped_time = start.elapsed();
+        let mut again = build();
+        again.set_block_guards(engine.block_guards);
+        again.equal_only = Some(Vec::new());
+        let first = engine.stats.match_attempts.max(LEAST_REPAIR_MATCHES);
+        again.most_matches = first.saturating_mul(MOST_REPAIR_MATCHES);
+        let slice_end = budget.map(|slice| Instant::now() + slice);
+        let answer = decide(&mut again, earlier(slice_end, hard));
+        let model = engine.repaired_sat
+            && answer == HyperResult::Sat
+            && again.last_block_verdict == Some(BlockExitVerdict::Validated);
+        if answer != HyperResult::Unsat && !model {
+            engine.dropped_time += start.elapsed().saturating_sub(dropped_time);
+            return (result, engine);
+        }
+        again.dropped_time = dropped_time;
+        crate::note_wedge_model_repaired();
+        // A cut on the way to the first answer stays reported.
+        again.refire_cut |= model && engine.refire_cut;
+        if model && !again.refire_cut {
+            again.leave_verified_nodes();
+        }
+        (answer, again)
+    }
+
+    /// Add the nodes of this graph to [`Self::share_verified_nodes`]'s, if the block check
+    /// passes it: every clause holds at each of them.
+    fn leave_verified_nodes(&mut self) {
+        let Some((known, _)) = self.verified.clone() else {
+            return;
+        };
+        let ix = self.validate_index();
+        if let Some(nodes) = self.nodes_of_the_model(&ix) {
+            for n in nodes {
+                known.add(&self.nodes[n.index()].labels);
+            }
+        }
+    }
+
+    fn probe_guarded(
         build: impl Fn() -> Self,
         deadline: Option<Instant>,
         hard: Option<Instant>,
@@ -3383,6 +3534,14 @@ impl<'c> HyperEngine<'c> {
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             check_unravelling: false,
+            repair_invalid: false,
+            repaired_sat: false,
+            most_matches: u64::MAX,
+            equal_only: None,
+            verified: None,
+            borrowed_labels: None,
+            repair_work: 0,
+            repaired_at: None,
             block_validate_index: None,
             last_block_verdict: None,
             nn_guard: crate::wedge_nn_guard_enabled(),
@@ -3537,6 +3696,14 @@ impl<'c> HyperEngine<'c> {
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             check_unravelling: false,
+            repair_invalid: false,
+            repaired_sat: false,
+            most_matches: u64::MAX,
+            equal_only: None,
+            verified: None,
+            borrowed_labels: None,
+            repair_work: 0,
+            repaired_at: None,
             block_validate_index: None,
             last_block_verdict: None,
             nn_guard: crate::wedge_nn_guard_enabled(),
@@ -5495,10 +5662,10 @@ impl<'c> HyperEngine<'c> {
         let pair_eligible = self.double_blocking && self.nodes.hdr(n.index()).parent.is_some();
         if self.block_memo_on
             && self.block_memo == Some((n, self.merges_done))
-            && self
-                .nodes
-                .low_water
-                .is_none_or(|w| w > n.index() || (!self.equal_parent_labels && w == n.index()))
+            && self.nodes.low_water.is_none_or(|w| {
+                let growth_cannot_block = !self.equal_parent_labels && self.equal_only.is_none();
+                w > n.index() || (growth_cannot_block && w == n.index())
+            })
         {
             self.stats.block_memo_hits += 1;
             if pair_eligible {
@@ -5628,6 +5795,7 @@ impl<'c> HyperEngine<'c> {
         ln.parent_role.is_some()
             && lm.parent_role == ln.parent_role
             && !self.folded_sibling(n, m, np, mp)
+            && self.may_block_unequally(n, m)
             && subset_sorted(&ln.labels, &lm.labels)
             && self.parent_labels_match(
                 n,
@@ -5894,7 +6062,9 @@ impl<'c> HyperEngine<'c> {
                                 continue;
                             }
                         }
-                        if self.folded_sibling(n, m_hnode, np, mp) {
+                        if self.folded_sibling(n, m_hnode, np, mp)
+                            || !self.may_block_unequally(n, m_hnode)
+                        {
                             continue;
                         }
                         // Keep the independent consistency scan on its broader predicate.
@@ -6130,6 +6300,9 @@ impl<'c> HyperEngine<'c> {
                 if self.steps_used > b || past(self.step_hard_deadline) {
                     return HyperResult::Stalled;
                 }
+            }
+            if self.stats.match_attempts > self.most_matches {
+                return HyperResult::Stalled;
             }
             if steps.is_multiple_of(MERGE_CHURN_STRIDE) && self.merge_churn(churn_base) {
                 self.stats.merge_churn_stops += 1;
@@ -6399,6 +6572,60 @@ impl<'c> HyperEngine<'c> {
             }
         }
         Ok(woke)
+    }
+
+    /// #896: where this finished branch is not a model, take away the blocks at fault and
+    /// queue the work they held back. `false`: it is one, or there is nothing (more) to do.
+    /// What follows is the ordinary search, so a clash it finds closes the branch as usual.
+    fn repair_blocks(&mut self) -> bool {
+        if self.deadline.is_some_and(|end| Instant::now() >= end) {
+            return false;
+        }
+        let ix = self.validate_index();
+        let faults = self.block_faults(&ix);
+        // An open node can still count as blocked for the search, which reads the labels of
+        // a parent merged away where the check reads the survivor's.
+        let mut fresh = faults.blocked;
+        fresh.extend_from_slice(&faults.open);
+        fresh.sort_unstable();
+        fresh.dedup();
+        fresh.retain(|&n| !self.is_equal_only(n));
+        self.repair_work += 1 + fresh.len();
+        if self.repair_work > MOST_REPAIR_WORK {
+            return false;
+        }
+        let only = self.equal_only.get_or_insert_default();
+        only.resize(only.len().max(self.nodes.len()), false);
+        for n in &fresh {
+            only[n.index()] = true;
+        }
+        let mut woke = false;
+        for n in fresh {
+            if !self.is_blocked(n) {
+                self.push_node_events(n);
+                woke = true;
+            }
+        }
+        // Their generation was skipped while they were blocked. If the last round changed
+        // nothing, waking them again will not either.
+        let now = Some(self.graph_fingerprint());
+        if !faults.open.is_empty() && std::mem::replace(&mut self.repaired_at, now) != now {
+            for n in faults.open {
+                self.push_node_events(n);
+            }
+            woke = true;
+        }
+        woke
+    }
+
+    fn is_equal_only(&self, n: HNode) -> bool {
+        let only = self.equal_only.as_ref().and_then(|o| o.get(n.index()));
+        only.is_some_and(|&o| o)
+    }
+
+    /// #896: whether the repair lets `m` block `n`.
+    fn may_block_unequally(&self, n: HNode, m: HNode) -> bool {
+        !self.is_equal_only(n) || self.blocks_equally(n, m)
     }
 
     fn may_deliver_to_parent(&self, n: HNode) -> bool {
@@ -7275,6 +7502,9 @@ impl<'c> HyperEngine<'c> {
     /// `docs/superpowers/specs/2026-06-02-per-class-label-heuristic-design.md`.
     #[must_use]
     pub fn satisfiability_labels(&self, seed: ClassId) -> Option<Vec<ClassId>> {
+        if let Some(labels) = &self.borrowed_labels {
+            return Some(labels.to_vec());
+        }
         // The seed is asserted at node 0 by `new`. Merges redirect the
         // union-find but leave stale labels on the merged-away node;
         // resolve through the union-find to read the canonical
@@ -7647,6 +7877,14 @@ impl<'c> HyperEngine<'c> {
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             check_unravelling: false,
+            repair_invalid: false,
+            repaired_sat: false,
+            most_matches: u64::MAX,
+            equal_only: None,
+            verified: None,
+            borrowed_labels: None,
+            repair_work: 0,
+            repaired_at: None,
             block_validate_index: None,
             last_block_verdict: None,
             nn_guard: crate::wedge_nn_guard_enabled(),
@@ -7914,19 +8152,23 @@ impl<'c> HyperEngine<'c> {
         r
     }
 
-    /// #661 `RUSTDL_WEDGE_BLOCK_VALIDATE`: check this top-level `Sat`'s pair blocks and the
-    /// completeness of its unravelled nodes (#753), and count the verdict. The check itself ([`Self::validate_blocks`]) takes `&self`; only
-    /// the clause-set index is (re)built here.
-    fn record_block_validation(&mut self) {
+    fn validate_index(&mut self) -> std::sync::Arc<block_validate::ValidateIndex> {
         let n = self.num_clauses();
-        let ix = match &self.block_validate_index {
+        match &self.block_validate_index {
             Some(ix) if ix.nclauses == n => std::sync::Arc::clone(ix),
             _ => {
                 let ix = block_validate::ValidateIndex::for_engine(self);
                 self.block_validate_index = Some(std::sync::Arc::clone(&ix));
                 ix
             }
-        };
+        }
+    }
+
+    /// #661 `RUSTDL_WEDGE_BLOCK_VALIDATE`: check this top-level `Sat`'s pair blocks and the
+    /// completeness of its unravelled nodes (#753), and count the verdict. The check itself ([`Self::validate_blocks`]) takes `&self`; only
+    /// the clause-set index is (re)built here.
+    fn record_block_validation(&mut self) {
+        let ix = self.validate_index();
         let mut verdict = self.validate_blocks(&ix);
         if self.check_unravelling
             && verdict == (BlockExitVerdict::Unvalidatable { truncated: false })
@@ -7954,6 +8196,24 @@ impl<'c> HyperEngine<'c> {
     pub fn enable_unravelling_check(&mut self) {
         self.block_validate = true;
         self.check_unravelling = true;
+    }
+
+    /// #896: for a caller that will not use an invalid `Sat`: have the
+    /// `probe_with_fallback` family look for a model before giving up
+    /// ([`Self::probe_attempts`]). Needs one of the two checks above. `sat`: the clauses
+    /// state the whole ontology, so a graph that satisfies them is a model; without it
+    /// only an `Unsat` of the second search is used.
+    pub fn enable_invalid_repair(&mut self, sat: bool) {
+        self.repair_invalid = true;
+        self.repaired_sat = sat;
+    }
+
+    /// #896: for a probe of `class` alone. Many classes can share the part of the graph
+    /// that breaks, so where this one's model is invalid, take a node with `class` from a
+    /// model an earlier repair found, before repairing again: it shows as well as a root
+    /// that `class` is satisfiable, and which classes it does not imply.
+    pub fn share_verified_nodes(&mut self, nodes: std::sync::Arc<VerifiedNodes>, class: ClassId) {
+        self.verified = Some((nodes, class));
     }
 
     /// #661: the verdict of `RUSTDL_WEDGE_BLOCK_VALIDATE` at the last top-level `Sat` of
@@ -8441,6 +8701,9 @@ impl<'c> HyperEngine<'c> {
                 return HyperResult::Stalled;
             };
             *woke = retry;
+        }
+        if !*woke && self.equal_only.is_some() {
+            *woke = self.repair_blocks();
         }
         HyperResult::Sat
     }

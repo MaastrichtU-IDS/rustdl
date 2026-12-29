@@ -21,7 +21,7 @@ fn run(
         .join(format!("distrust_{}_{name}.ofn", std::process::id()));
     std::fs::write(
         &path,
-        format!("Prefix(:=<http://t/>)\nPrefix(owl:=<http://www.w3.org/2002/07/owl#>)\nOntology(<http://t/x>\n{body}\n)\n"),
+        format!("Prefix(:=<http://t/>)\nPrefix(owl:=<http://www.w3.org/2002/07/owl#>)\nPrefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)\nOntology(<http://t/x>\n{body}\n)\n"),
     )
     .unwrap();
     let mut c = Command::new(env!("CARGO_BIN_EXE_rustdl"));
@@ -45,6 +45,8 @@ fn run(
 /// No limit: a debug build on a busy machine can need over a second for depth 4.
 const UNLIMITED: &[&str] = &["--pair-timeout-ms", "0", "--global-timeout-ms", "0"];
 const ON: &[(&str, &str)] = &[("RUSTDL_WEDGE_DISTRUST_INVALID", "1")];
+/// Without the wedge's second search: every invalid model goes to the main tableau.
+const NO_REPAIR: (&str, &str) = ("RUSTDL_WEDGE_INVALID_REPAIR", "0");
 /// With the check on the unravelled model.
 const ON2: &[(&str, &str)] = &[("RUSTDL_WEDGE_DISTRUST_INVALID", "2")];
 
@@ -319,9 +321,133 @@ fn proven_rows_are_left_alone() {
 /// Both the class's label model and the pair's countermodel are invalid here.
 #[test]
 fn a_pair_refuted_by_an_invalid_model_is_decided_again() {
-    let v = classify("pair", &frame(Form::Subrole, 2), ON);
+    let v = classify("pair", &frame(Form::Subrole, 2), &[ON[0], NO_REPAIR]);
     assert_eq!(distrusted(&v, "classes"), 1, "{v}");
     assert_eq!(distrusted(&v, "pairs"), 1, "{v}");
+    assert_eq!(repaired(&v), 0, "{v}");
+}
+
+fn repaired(v: &serde_json::Value) -> u64 {
+    v["wedge_block_validation"]["repaired"].as_u64().unwrap()
+}
+
+/// The wedge's second search settles some of these by itself, and says so. The answers are
+/// those of the main tableau, for the entailed pair and for the control without it.
+#[test]
+fn the_second_search_changes_no_answer() {
+    let mut settled = 0;
+    for form in FORMS {
+        for depth in 1..=4 {
+            let full = frame(form, depth);
+            let loose = full
+                .replace("MaxCardinality(1", "MaxCardinality(2")
+                .replace("FunctionalObjectProperty(:r0)", "");
+            for (kind, body) in [("full", &full), ("loose", &loose)] {
+                for (end, extra) in [("", ""), ("_empty", " DisjointClasses(:C10 :C0)")] {
+                    let name = format!("second_{kind}_{form:?}{depth}{end}");
+                    let body = format!("{body}{extra}");
+                    let with = classify(&name, &body, ON);
+                    let without = classify(&name, &body, &[ON[0], NO_REPAIR]);
+                    for key in [
+                        "direct_subsumptions",
+                        "unsatisfiable",
+                        "equivalent_groups",
+                        "incomplete",
+                    ] {
+                        assert_eq!(with[key], without[key], "{name} {key}: {with}");
+                    }
+                    settled += repaired(&with);
+                }
+            }
+        }
+    }
+    assert!(settled > 0, "the second search was never used");
+}
+
+/// A frame whose first model of `C6` is invalid, and whose class `C0` occurs in it.
+const LOOP: &str = "SubObjectPropertyOf(:s ObjectInverseOf(:t)) SubObjectPropertyOf(:s :t)
+    SubClassOf(:C6 ObjectSomeValuesFrom(ObjectInverseOf(:s) :C6))
+    SubClassOf(:C6 ObjectAllValuesFrom(:s :C5)) SubClassOf(:C5 :C4)
+    SubClassOf(:C4 ObjectSomeValuesFrom(:t ObjectSomeValuesFrom(:t ObjectIntersectionOf(:C4 :C0))))
+    SubClassOf(:C5 ObjectMaxCardinality(1 :t)) SubClassOf(:C0 ObjectSomeValuesFrom(:r :C4))";
+
+/// [`LOOP`]'s `C0` implies `DEF` by something the wedge's clauses
+/// do not state: a repaired model of the clauses is then no answer, and neither are its
+/// labels for another class.
+#[test]
+fn a_repaired_model_does_not_stand_for_what_the_clauses_leave_out() {
+    const RANGE: &str = "DatatypeRestriction(xsd:integer xsd:minInclusive \"0\"^^xsd:integer xsd:maxInclusive \"1\"^^xsd:integer)";
+    let wide = |last: &str| {
+        let ors =
+            "ObjectUnionOf(:Aa :Ab :Ac) ObjectUnionOf(:Ba :Bb :Bc) ObjectUnionOf(:Ca :Cb :Cc)";
+        format!(
+            "SubClassOf(:C0 ObjectIntersectionOf({ors} {last}))
+             SubClassOf(ObjectIntersectionOf({ors} {last}) :DEF)"
+        )
+    };
+    for (name, stated, extra) in [
+        (
+            "covered",
+            true,
+            "SubClassOf(:C0 ObjectUnionOf(:Q :DEF)) DisjointClasses(:C0 :Q)".to_owned(),
+        ),
+        ("wide", false, wide("ObjectUnionOf(:Da :Db :Dc)")),
+        (
+            "count",
+            false,
+            format!(
+                "SubClassOf(:C0 DataMinCardinality(3 :d))
+                 SubClassOf(:C0 ObjectUnionOf(DataAllValuesFrom(:d {RANGE}) :DEF))"
+            ),
+        ),
+        (
+            "disjoint",
+            false,
+            "DisjointDataProperties(:d :e) SubClassOf(:C0 DataHasValue(:d \"1\"^^xsd:integer))
+             SubClassOf(:C0 ObjectUnionOf(DataHasValue(:e \"1\"^^xsd:integer) :DEF))"
+                .to_owned(),
+        ),
+    ] {
+        let v = classify(name, &format!("{LOOP}\n{extra}"), ON);
+        assert!(found_invalid(&v), "{name}: {v}");
+        // (An `Unsat` of the second search counts as well.)
+        assert!(repaired(&v) > 0 || !stated, "{name}: {v}");
+        // (`C6 ⊑ C0`. The deferred clause hides `C0 ⊑ DEF`, and says so.)
+        let found = has(&v, "C0", "DEF") || has(&v, "C6", "DEF");
+        assert!(found, "{name}: {v}");
+    }
+}
+
+fn found_invalid(v: &serde_json::Value) -> bool {
+    v["wedge_block_validation"]["invalid"].as_u64().unwrap() > 0
+}
+
+/// With a nominal the check cannot judge a blocked model, and says so. So none is repaired or
+/// lent, and what the result rests on is never swapped for a model whose missing `ABox` facts
+/// go unreported.
+#[test]
+fn a_model_with_a_nominal_is_not_repaired_and_stays_blind() {
+    let body = format!(
+        "{}\nSubClassOf(:C0 ObjectSomeValuesFrom(:r :C7))
+         SubClassOf(:C0 ObjectSomeValuesFrom(:p ObjectOneOf(:a)))
+         ObjectPropertyAssertion(:p :a :b) ClassAssertion(:K :b)",
+        frame(Form::Subrole, 2)
+    );
+    let v = classify("nominal", &body, ON);
+    assert!(!found_invalid(&v), "{v}");
+    assert_eq!(repaired(&v), 0, "{v}");
+    let unjudged = &v["wedge_block_validation"]["unvalidatable"];
+    assert!(unjudged.as_u64().unwrap() > 0, "{v}");
+    assert_eq!(v["wedge_abox_blind"], true, "{v}");
+}
+
+/// Alone it does nothing: the check it needs is off.
+#[test]
+fn the_second_search_needs_the_flag() {
+    let on = [("RUSTDL_WEDGE_INVALID_REPAIR", "1")];
+    let v = classify("repair_alone", &frame(Form::Subrole, 2), &on);
+    assert!(!has(&v, "C10", "C0"), "{v}");
+    assert!(v.get("wedge_block_validation").is_none(), "{v}");
 }
 
 /// The class probe is cut and the pair is one the tier walk never asks (`C0`, `C1` and `C2`
@@ -444,4 +570,77 @@ fn snapshot_replay_is_not_used() {
         let v = classify("snapshot", body, &[&snap[..], &[on]].concat());
         assert!(!has(&v, "A", "B") && has(&v, "D", "B"), "{v}");
     }
+}
+
+/// The wedge counts no data values, so its model of `C` has the empty disjunct, and pruning
+/// by it never asked for `C ⊑ DEF`. With any setting.
+#[test]
+fn a_class_that_counts_data_values_is_pruned_on_the_main_tableaus_labels() {
+    let body = |n: u32, goal: &str| {
+        format!(
+            "SubClassOf(:C DataMinCardinality({n} :d)) SubClassOf(:B :C)
+             EquivalentClasses(:DEF ObjectIntersectionOf(:G :H))
+             SubClassOf(:C ObjectUnionOf(DataAllValuesFrom(:d DatatypeRestriction(xsd:integer xsd:minInclusive \"0\"^^xsd:integer xsd:maxInclusive \"1\"^^xsd:integer)) {goal}))"
+        )
+    };
+    // `DEF` is a defined class: another part of `classify` asks for those.
+    for (goal, sup) in [(":G", "G"), ("ObjectIntersectionOf(:G :H)", "DEF")] {
+        for env in [&[][..], ON] {
+            let v = classify("datacount3", &body(3, goal), env);
+            assert!(has(&v, "C", sup), "{v}");
+            assert!(has(&v, "B", "C"), "{v}");
+            let v = classify("datacount2", &body(2, goal), env);
+            assert!(!has(&v, "C", sup), "{v}");
+        }
+    }
+}
+
+/// The main tableau's labels only add to the wedge's. Without its parent-equality blocking the
+/// main tableau's model of `C6` is wrong and lacks `C0`, which the wedge's model has.
+#[test]
+fn a_superclass_only_the_wedge_saw_is_still_asked_for() {
+    let count = "DataMinCardinality(2 :dd DatatypeRestriction(xsd:integer xsd:minInclusive \"0\"^^xsd:integer xsd:maxInclusive \"5\"^^xsd:integer))";
+    let body = format!(
+        "SubClassOf(:C0 ObjectSomeValuesFrom(ObjectInverseOf(:s) :C0))
+         SubClassOf(:C0 ObjectAllValuesFrom(:s :C5)) SubObjectPropertyOf(:t :r)
+         SubClassOf(:C6 ObjectSomeValuesFrom(ObjectInverseOf(:t) :C6))
+         SubClassOf(:C6 ObjectAllValuesFrom(:r :C3))
+         SubClassOf(:C3 ObjectSomeValuesFrom(:r ObjectIntersectionOf(:C5 ObjectSomeValuesFrom(:r :C0))))
+         SubClassOf(:C3 ObjectMaxCardinality(1 :r))
+         SubClassOf(:C0 {count}) SubClassOf(:C6 {count})"
+    );
+    for block in ["0", "1"] {
+        let env = [("RUSTDL_TABLEAU_PARENT_EQ_BLOCK", block)];
+        let v = classify("wedge_only", &body, &env);
+        assert!(has(&v, "C6", "C0"), "{block}: {v}");
+    }
+}
+
+/// A trusted model that the check cannot judge shows in the text output too: its body reads
+/// two steps.
+#[test]
+fn a_model_that_cannot_be_checked_is_mentioned() {
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("distrust_text_{}.ofn", std::process::id()));
+    let body = "SubClassOf(:A ObjectSomeValuesFrom(:r :A))
+        SubClassOf(ObjectSomeValuesFrom(:r ObjectSomeValuesFrom(:r :B)) :D)
+        SubClassOf(:A ObjectUnionOf(:B :C))";
+    std::fs::write(
+        &path,
+        format!("Prefix(:=<http://t/>)\nOntology(<http://t/x>\n{body}\n)\n"),
+    )
+    .unwrap();
+    let text = |flag: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_rustdl"))
+            .args(["classify"])
+            .arg(&path)
+            .env("RUSTDL_WEDGE_DISTRUST_INVALID", flag)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let (on, off) = (text("1"), text("0"));
+    std::fs::remove_file(&path).unwrap();
+    assert!(on.contains("the block check could not judge"), "{on}");
+    assert!(!off.contains("the block check could not judge"), "{off}");
 }

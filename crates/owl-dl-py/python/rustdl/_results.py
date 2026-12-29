@@ -84,7 +84,7 @@ class Diagnosis(_MappingDataclass):
 
 # #552: the expression queries' structured results. Field names match the Rust
 # accessors (`CeVerdict`, `CeInstances`); the CLI's `--json` names the answer
-# `satisfiable` / `entailed` / `instances` and has no `dropped`. `dropped` is a tuple
+# `satisfiable` / `entailed` / `instances`. `dropped` is a tuple
 # of `(kind, count)` pairs sorted by kind, so a result is immutable and hashable;
 # `dict(r.dropped)` gives the mapping.
 

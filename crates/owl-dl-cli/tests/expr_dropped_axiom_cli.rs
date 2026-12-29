@@ -273,3 +273,32 @@ fn instances_expr_with_a_query_side_drop_warns_and_is_not_guaranteed() {
     );
     assert_eq!(v["completeness_guaranteed"], true, "control: {v}");
 }
+
+/// The JSON itself names the drops, the query's included; the warning is on stderr only.
+#[test]
+fn the_json_of_every_expression_query_has_the_drops() {
+    let range = format!(":p some {DROPPED}");
+    for (cmd, ces, body, tag) in [
+        ("sat-expr", vec![":C"], UNSAT, "json-sat"),
+        ("subclass-expr", vec![":C", ":E"], SUBSUMPTION, "json-sub"),
+        ("instances-expr", vec![":E"], INSTANCE, "json-inst"),
+    ] {
+        let total = |file: &str, ces: &[&str]| -> u64 {
+            let mut args = vec![cmd, "--json", file];
+            args.extend_from_slice(ces);
+            let (v, _) = json(&args);
+            v["dropped"]
+                .as_object()
+                .unwrap_or_else(|| panic!("{cmd}: no `dropped`: {v}"))
+                .values()
+                .map(|n| n.as_u64().unwrap())
+                .sum()
+        };
+        let kept = Fixture::new(body, KEPT, &format!("{tag}-keep"));
+        assert_eq!(total(kept.path(), &ces), 0, "{cmd}: control");
+        let dropped = Fixture::new(body, DROPPED, &format!("{tag}-drop"));
+        assert_eq!(total(dropped.path(), &ces), 2, "{cmd}");
+        let query: Vec<&str> = ces.iter().map(|_| range.as_str()).collect();
+        assert!(total(kept.path(), &query) > 0, "{cmd}: query side");
+    }
+}

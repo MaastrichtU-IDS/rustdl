@@ -1050,6 +1050,11 @@ pub(crate) struct SatExprJson {
     pub(crate) unencoded_chain_block_sats: u64,
     pub(crate) no_verdict: bool,
     pub(crate) satisfiable: bool,
+    /// The axioms conversion dropped, by kind, the query expression's included
+    /// (`CeVerdict::dropped`), as in the other outputs. Non-empty means the answer was computed
+    /// without them, so `satisfiable: true` may be wrong; it voids `completeness_guaranteed`. Also a stderr
+    /// warning. Added without a `schema_version` bump.
+    pub(crate) dropped: BTreeMap<String, u64>,
     /// #543: the ontology uses a universal role (`owl:topObjectProperty`, a property
     /// above it, or `owl:topDataProperty` outside the super-property position) where its
     /// semantics could change this answer. rustdl treats it as an ordinary property:
@@ -1141,6 +1146,11 @@ pub(crate) struct SubclassExprJson {
     pub(crate) unencoded_chain_block_sats: u64,
     pub(crate) no_verdict: bool,
     pub(crate) entailed: bool,
+    /// The axioms conversion dropped, by kind, the query expression's included
+    /// (`CeVerdict::dropped`), as in the other outputs. Non-empty means the answer was computed
+    /// without them, so `entailed: false` may be wrong; it voids `completeness_guaranteed`. Also a stderr
+    /// warning. Added without a `schema_version` bump.
+    pub(crate) dropped: BTreeMap<String, u64>,
     /// #543: the ontology uses a universal role (`owl:topObjectProperty`, a property
     /// above it, or `owl:topDataProperty` outside the super-property position) where its
     /// semantics could change this answer. rustdl treats it as an ordinary property:
@@ -1215,6 +1225,11 @@ pub(crate) struct InstancesExprJson {
     /// without a `schema_version` bump.
     pub(crate) unencoded_chain_block_sats: u64,
     pub(crate) instances: Vec<String>,
+    /// The axioms conversion dropped, by kind, the query expression's included
+    /// (`CeInstances::dropped`), as in the other outputs. Non-empty means the answer was computed
+    /// without them, so an instance may be missing; it voids `completeness_guaranteed`. Also a stderr
+    /// warning. Added without a `schema_version` bump.
+    pub(crate) dropped: BTreeMap<String, u64>,
     /// #543: the ontology uses a universal role (`owl:topObjectProperty`, a property
     /// above it, or `owl:topDataProperty` outside the super-property position) where its
     /// semantics could change this answer. rustdl treats it as an ordinary property:
@@ -1257,6 +1272,7 @@ pub(crate) fn build_sat_expr_json(v: &owl_dl_reasoner::CeVerdict) -> SatExprJson
         unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
         no_verdict: v.no_verdict(),
         satisfiable: v.holds(),
+        dropped: v.dropped().by_kind().clone(),
     }
 }
 
@@ -1277,6 +1293,7 @@ pub(crate) fn build_subclass_expr_json(v: &owl_dl_reasoner::CeVerdict) -> Subcla
         unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
         no_verdict: v.no_verdict(),
         entailed: v.holds(),
+        dropped: v.dropped().by_kind().clone(),
     }
 }
 
@@ -1299,6 +1316,7 @@ pub(crate) fn build_instances_expr_json(r: &owl_dl_reasoner::CeInstances) -> Ins
         no_verdict: r.no_verdict(),
         unencoded_chain_block_sats: r.unencoded_chain_block_sats(),
         instances,
+        dropped: r.dropped().by_kind().clone(),
     }
 }
 

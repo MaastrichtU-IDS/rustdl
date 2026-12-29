@@ -886,6 +886,36 @@ mod tests {
         }
     }
 
+    /// The limit on the depth. If this fails, the documentation has to change.
+    #[test]
+    fn a_case_is_not_split_itself() {
+        // `B` is out in `A`, as `D` and `F` are, but that takes cases in the case of `B`.
+        // (The engine has cases of its own for a union right above a named class.)
+        let deep = "SubClassOf(ObjectIntersectionOf(:A :X) ObjectUnionOf(:B :C)) SubClassOf(:A :X)\n\
+             SubClassOf(ObjectIntersectionOf(:B :X) ObjectUnionOf(:D :F)) SubClassOf(:B :X)\n\
+             SubClassOf(:D ObjectSomeValuesFrom(:r :E)) SubClassOf(:F ObjectSomeValuesFrom(:q :E))\n\
+             SubClassOf(:A ObjectAllValuesFrom(:r :K)) SubClassOf(:A ObjectAllValuesFrom(:q :K))\n\
+             DisjointClasses(:E :K)";
+        for c in both(deep) {
+            assert!(!c.has("A", "C") && !c.empty("A"));
+        }
+        // The same context can be a case and what a parent pushes. Only the second is split,
+        // and which one comes up first does not matter.
+        for a in ["A", "V"] {
+            let push = format!(
+                "{} SubClassOf(:{a} ObjectSomeValuesFrom(:s :T)) SubClassOf(:T :G)\n\
+                 SubClassOf(ObjectIntersectionOf(:T :G) ObjectUnionOf(:B :C)) SubClassOf(:{a} ObjectAllValuesFrom(:s :B))\n\
+                 SubClassOf(:T ObjectAllValuesFrom(:r :K)) SubClassOf(:T ObjectAllValuesFrom(:q :K))",
+                deep.replace(
+                    "SubClassOf(ObjectIntersectionOf(:A :X) ObjectUnionOf(:B :C))",
+                    ""
+                )
+            );
+            let c = of(&push, true);
+            assert!(c.empty(a) && !c.empty("T") && !c.has("T", "C"), "{a}");
+        }
+    }
+
     /// Where a union can stand. In each, `X` is what `A` or the successor is in.
     #[test]
     fn unions_are_found_below_other_constructs() {
@@ -1089,7 +1119,7 @@ mod tests {
             assert!(c.has("A", "V") && !c.has("U", "V") && !c.has("T", "D"));
         }
         // `C` is out for the successor of `A` by a case. After that `T` looks at its unions again,
-        // as its successor `W` has a case of its own.
+        // as its successor `W` has a case of its own. `A` and `U` come up before and after `T`.
         let body = "SubClassOf(:A ObjectSomeValuesFrom(:r :T)) SubClassOf(:A ObjectAllValuesFrom(:r :K))\n\
              SubClassOf(:T ObjectUnionOf(:B :C :D)) SubClassOf(:B ObjectSomeValuesFrom(:q :E))\n\
              SubClassOf(:T ObjectAllValuesFrom(:q :H)) DisjointClasses(:E :H)\n\
@@ -1099,9 +1129,11 @@ mod tests {
              SubClassOf(:W ObjectUnionOf(:M :N)) SubClassOf(:M ObjectSomeValuesFrom(:p :E))\n\
              SubClassOf(:L ObjectAllValuesFrom(:p :H)) SubClassOf(ObjectSomeValuesFrom(:s :N) :G)\n\
              SubClassOf(:G ObjectUnionOf(:X :Y)) DisjointClasses(:G :X)";
-        let c = of(body, true);
-        assert!(c.has("A", "V") && c.has("T", "G") && c.has("T", "Y"));
-        assert!(!c.has("T", "D") && !c.empty("T"));
+        for a in ["A", "U"] {
+            let c = of(&body.replace(":A ", &format!(":{a} ")), true);
+            assert!(c.has(a, "V") && c.has("T", "G") && c.has("T", "Y"));
+            assert!(!c.has("T", "D") && !c.empty("T"));
+        }
     }
 
     const LARGE: &str = "InverseObjectProperties(:r :s)\n\

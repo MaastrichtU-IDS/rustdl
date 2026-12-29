@@ -175,6 +175,7 @@ fn a_bound_is_told_and_keeps_the_rest() {
     let f = Fixture::new("bound", SRC);
     let (whole, _) = f.run(&[ON], FAST);
     let (mut without, mut kept) = (false, false);
+    let mut some = false;
     for max in 1..60 {
         let max = ("RUSTDL_SAT_INVERSE_MAX", &*max.to_string());
         let (inverse, _) = f.run(&[INVERSE, max], FAST);
@@ -190,7 +191,7 @@ fn a_bound_is_told_and_keeps_the_rest() {
                 field(&cut, "direct_subsumptions"),
                 field(&whole, "direct_subsumptions")
             );
-            assert!(without && kept, "{max:?}");
+            assert!(without && kept && some, "{max:?}");
             return;
         }
         assert_eq!(cuts["bound"], 1);
@@ -199,6 +200,11 @@ fn a_bound_is_told_and_keeps_the_rest() {
         without |= !holds(&cut, "X", "G");
         // Cut among the cases.
         kept |= holds(&cut, "X", "G");
+        // What was decided by then stays.
+        some |= ["A", "V"]
+            .iter()
+            .zip(["C", "F"])
+            .any(|(a, b)| holds(&cut, a, b));
         let inverse_cuts = |json| field(json, "saturation_inverse_cuts");
         assert_eq!(inverse_cuts(&cut), inverse_cuts(&inverse), "{max:?}");
     }

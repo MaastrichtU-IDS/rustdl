@@ -5538,6 +5538,12 @@ fn collect_el_rules_with(
     if let Some(unions) = inverse {
         rules.inverse =
             inverse::compile(internal, &mut rules, &mut tseitin, unions).map(std::sync::Arc::new);
+        // The unions that only the names made atomic are for the contexts. The engine did without
+        // them, and its rules for unions look at all of them for each new subsumer.
+        if let Some(from) = unions.names_from {
+            let told = |c: &ClassId| (c.index() as usize) < from;
+            rules.disjunctions_by_class.retain(|c, _| told(c));
+        }
     }
 
     let total_classes = tseitin.next_id as usize;

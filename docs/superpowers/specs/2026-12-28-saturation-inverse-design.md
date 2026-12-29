@@ -210,8 +210,8 @@ gets empty, its context, and the heirs of that context if it is a class, look at
 *Where.* The contexts of classes are always split. Those of successors are too if there are
 at most 100,000 contexts before the first case (`RUSTDL_SAT_UNION_EVERYWHERE`); this is a count, so the
 result is the same every time. Of 139 ORE files the largest has 53,490 contexts in the end, and
-splitting everywhere costs nothing that can be measured there; on full Uberon (730,434) it doubles the CPU
-time and the memory and finds nothing more. If a union is left open for this reason, it is told (`classes_only`).
+splitting everywhere costs nothing that can be measured there. On full Uberon (730,703 before the first
+case) it runs into the memory bound at 1,440,395 contexts, after 738 CPU-s instead of 443, without having found more. If a union is left open for this reason, it is told (`classes_only`).
 
 *Depth.* A case, and what is reached from it, is not split again. So `(B, P)` as a case and `(B, P)` as what a parent
 pushes are not the same: the second is split. They are kept apart by a mark in the key (`inner`), so that
@@ -266,12 +266,20 @@ Named negative tests (one parent's push must not reach another's successor), one
 and side condition, 11,000 random ontologies against HermiT (no wrong positive; HermiT misses a
 consequence in two, H16 in `docs/assurance/oracle-defects.md`), and Uberon against KM:
 
-| `--saturation-only` | flag off | flag on |
-|---|---|---|
-| full Uberon: missing of KM's subsumptions | 169 | 121 |
-| full Uberon: missing of KM's 495 empty classes | 495 | 143 |
-| anything KM does not have | 0 | 0 |
-| random Horn ontologies with the full answer | 2,703 of 5,384 | 4,864 of 5,384 |
+| `--saturation-only` | flags off | `RUSTDL_SAT_INVERSE` | `RUSTDL_SAT_UNION` |
+|---|---|---|---|
+| full Uberon: missing of KM's subsumptions | 169 | 121 | 4 |
+| full Uberon: missing of KM's 495 empty classes | 495 | 143 | 9 |
+| anything KM does not have | 0 | 0 | 0 |
+| full Uberon: CPU-s, GB, contexts | 54, 0.4 | 399, 2.9, 730,703 | 443, 3.1, 860,589 |
+| human view of Uberon: CPU-s | 13 | 27 | 27 (99 subsumptions more) |
+| ORE files (of 139) with more than the column before | | | 15, with 247 subsumptions |
+| random Horn ontologies with the full answer | 2,703 of 5,384 | 4,864 of 5,384 | |
+| random ontologies with unions, with the full answer | | 3,325 of 5,231 | 3,867 of 5,231 |
+
+For unions, 5,600 random ontologies (with disjointness, inverse, functional and transitive roles, chains, cardinalities,
+nominals, rules, and 1,200 of them with data ranges) were compared with HermiT: no wrong positive. A
+case decided a union in 574 of them. 23 faults put into the rules, one at a time, each fail a named test.
 
 | cost of `--saturation-only` with the flag on | before | now |
 |---|---|---|

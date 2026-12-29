@@ -172,6 +172,12 @@ impl GapCheck {
         })
     }
 
+    /// Whether [`Self::matters`] says yes to any graph, so that none need be built.
+    #[must_use]
+    pub fn matters_to_every_graph(&self) -> bool {
+        self.always
+    }
+
     /// Whether some gap can keep `graph` from being a model of the ontology.
     #[must_use]
     pub fn matters(&self, graph: &Graph<'_>) -> bool {

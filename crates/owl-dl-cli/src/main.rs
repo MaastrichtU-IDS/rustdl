@@ -1169,10 +1169,11 @@ fn warn_if_abox_blind(blind: bool) {
 /// #896: under `RUSTDL_WEDGE_DISTRUST_INVALID` the checked models are safe, so say how many
 /// were trusted without a verdict (`unvalidatable` in the JSON output).
 fn warn_if_models_unchecked() {
-    let unchecked = owl_dl_reasoner::wedge_block_validation().unvalidatable;
-    // At this level they were not trusted, and one left undecided is reported as cut.
-    let asked = owl_dl_reasoner::wedge_distrust_unjudged_enabled();
-    if unchecked > 0 && owl_dl_reasoner::wedge_distrust_invalid_enabled() && !asked {
+    let v = owl_dl_reasoner::wedge_block_validation();
+    // What `RUSTDL_WEDGE_DISTRUST_GAPS=3` dropped and left undecided is reported as cut.
+    // The consistency check's models are not dropped by it.
+    let unchecked = v.unvalidatable.saturating_sub(v.unvalidatable_dropped);
+    if unchecked > 0 && owl_dl_reasoner::wedge_distrust_invalid_enabled() {
         eprintln!(
             "\n⚠  NOT GUARANTEED COMPLETE: the block check could not judge {unchecked} \
              wedge model(s), which were trusted, so a subsumption or an unsatisfiable \
@@ -1329,6 +1330,7 @@ fn warn_classify_incomplete(
             .saturating_sub(stats.no_verdict_pairs),
         stats.stall_tail_skips + stats.diverged_tail_skips,
         stats.depth_capped_pairs,
+        stats.wedge_invalid_refused,
         pair_timeout_ms,
         global_timeout_ms,
     );
@@ -1348,6 +1350,7 @@ fn warn_if_incomplete(
     timed_out_pairs: usize,
     tail_bound_skips: usize,
     depth_capped: usize,
+    refused: usize,
     pair_timeout_ms: u64,
     global_timeout_ms: u64,
 ) {
@@ -1368,7 +1371,8 @@ fn warn_if_incomplete(
     // reported on their own line; with none, the output is unchanged.
     let timed_out = timed_out_pairs
         .saturating_sub(tail_bound_skips)
-        .saturating_sub(depth_capped);
+        .saturating_sub(depth_capped)
+        .saturating_sub(refused);
     let bound = match (pair_timeout_ms, global_timeout_ms) {
         (0, 0) => "node cap or another internal limit".to_string(),
         (p, 0) => format!("{p} ms per-pair timeout"),
@@ -1391,6 +1395,14 @@ fn warn_if_incomplete(
              skipped by a tail bound after the wedge stalled; all were recorded as \
              'not subsumed'."
         ),
+    }
+    if refused > 0 {
+        eprintln!(
+            "\n⚠  INCOMPLETE: {refused} class(es) or class pair(s) were not decided again on \
+             the main tableau, although the wedge's model of them is not trusted (#896): \
+             such retries had used up their time or number. They were recorded as \
+             'satisfiable' or 'not subsumed'."
+        );
     }
     if depth_capped > 0 {
         let lead = if timed_out == 0 && tail_bound_skips == 0 {

@@ -9581,8 +9581,8 @@ pub fn wedge_distrust_gaps_enabled() -> bool {
 
 /// #661: process-wide counts of [`wedge_block_validate_enabled`]'s verdicts. The CLI runs
 /// one command per process and reports them.
-static WEDGE_BLOCK_COUNTS: [std::sync::atomic::AtomicU64; 9] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 9];
+static WEDGE_BLOCK_COUNTS: [std::sync::atomic::AtomicU64; 10] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 10];
 
 /// #661: the verdicts of `RUSTDL_WEDGE_BLOCK_VALIDATE` over this process, cumulative.
 /// All zero with the flag off.
@@ -9613,8 +9613,11 @@ pub struct WedgeBlockValidation {
     /// that a model found that way already has at some node. Counted in `invalid` too.
     pub repaired: u64,
     /// #896: exits not counted in `invalid` that were dropped because the graph touches
-    /// something the clauses leave out ([`wedge_distrust_gaps_enabled`]).
+    /// something the clauses leave out ([`wedge_distrust_gaps_enabled`]), or because the
+    /// check could not judge it ([`wedge_distrust_unjudged_enabled`]).
     pub uncovered: u64,
+    /// Of `unvalidatable`, those in `uncovered`. The others were trusted.
+    pub unvalidatable_dropped: u64,
 }
 
 /// #661: [`WedgeBlockValidation`] so far.
@@ -9632,6 +9635,7 @@ pub fn wedge_block_validation() -> WedgeBlockValidation {
         back_readable_exits: c(6),
         repaired: c(7),
         uncovered: c(8),
+        unvalidatable_dropped: c(9),
     }
 }
 
@@ -9639,9 +9643,10 @@ pub(crate) fn note_wedge_model_repaired() {
     WEDGE_BLOCK_COUNTS[7].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Count one [`WedgeBlockValidation::uncovered`].
-pub fn note_wedge_model_uncovered() {
+/// Count one [`WedgeBlockValidation::uncovered`]; `unjudged`: an `unvalidatable` one.
+pub fn note_wedge_model_uncovered(unjudged: bool) {
     WEDGE_BLOCK_COUNTS[8].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    WEDGE_BLOCK_COUNTS[9].fetch_add(u64::from(unjudged), std::sync::atomic::Ordering::Relaxed);
 }
 
 pub(crate) fn note_wedge_block_verdict(

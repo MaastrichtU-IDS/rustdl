@@ -1068,6 +1068,9 @@ pub struct ClassificationStats {
     /// #896: of both, those the main tableau left undecided within its budgets. The
     /// result is then `incomplete`.
     pub wedge_invalid_undecided: usize,
+    /// #896: of those, the ones the main tableau was not asked about, because such
+    /// questions had used up the time or number they get. Also in `timed_out_pairs`.
+    pub wedge_invalid_refused: usize,
     /// Flagged class answers tried again by the main tableau.
     pub wedge_rechecked: usize,
     /// Direct rechecks that established unsatisfiability, excluding classes inferred empty by propagation.
@@ -4818,6 +4821,7 @@ fn read_invalid_models(stats: &mut ClassificationStats, prepared: &PreparedOntol
     stats.wedge_invalid_classes = repair.classes.load(Relaxed);
     stats.wedge_invalid_pairs = repair.pairs.load(Relaxed);
     stats.wedge_invalid_undecided = repair.undecided.load(Relaxed);
+    stats.wedge_invalid_refused = repair.refused.load(Relaxed);
 }
 
 /// #533: read the classify wedge's `ABox`-blind model counts into `stats`.
@@ -4881,6 +4885,18 @@ fn record_cut_probe(
                 mark,
             });
     }
+}
+
+/// #896: class `i` was refused its probe, so no engine's depth cap had a part in it.
+fn record_refused_probe(cut: &std::sync::Mutex<Vec<CutProbe>>, i: usize) {
+    cut.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(CutProbe {
+            class: i,
+            depth_capped: false,
+            no_verdict: false,
+            mark: true,
+        });
 }
 
 /// One cut per-class unsat probe (see [`record_cut_probe`]).
@@ -6240,14 +6256,17 @@ fn classify_top_down_internal_impl(
             ) {
                 budget = b;
             } else {
-                record_cut_probe(&cut_probes, i, false, true);
-                prepared.invalid_models.note_undecided();
+                record_refused_probe(&cut_probes, i);
+                prepared.invalid_models.note_refused();
                 if let Some(labels) = uncovered.take() {
                     (labels.settled).store(true, std::sync::atomic::Ordering::Relaxed);
                     invalid = false;
                 }
-                if invalid || !needs_verify(class_id) {
+                if invalid {
                     return Ok((i, true, ProbeBy::Tableau));
+                }
+                if !needs_verify(class_id) {
+                    return Ok((i, true, ProbeBy::WedgeSat));
                 }
             }
         }
@@ -6327,6 +6346,21 @@ fn classify_top_down_internal_impl(
         unsat_probe_results.extend(results?);
     }
     flag_cut_probes(cut_probes, &mut stats);
+    // #896: a class refused its probe goes on with the wedge's labels, as without the flag.
+    // As a `Sat` it also has the cheap ways to skip all other classes at once.
+    for oracle in &mut label_cache {
+        if let crate::LabelOracle::Invalid(old) = &*oracle
+            && old.settled.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            *oracle = prepared.settle_label_oracle(crate::LabelOracle::Sat {
+                labels: old.labels.clone(),
+                derived_sups: old.derived_sups.clone(),
+                abox_blind: old.abox_blind,
+                block_flagged: old.block_flagged,
+                origin: crate::LabelOrigin::Wedge,
+            });
+        }
+    }
     let mut unsatisfiable_idxs: HashSet<usize> = HashSet::new();
     for (i, is_sat, by) in unsat_probe_results {
         match by {
@@ -6995,7 +7029,7 @@ fn classify_top_down_internal_impl(
                 let marker = u32::try_from(*cand).expect("class index fits in u32");
                 stats.timed_out_pairs += 1;
                 stats.timed_out_pair_ids.push((marker, marker));
-                prepared.invalid_models.note_undecided();
+                prepared.invalid_models.note_refused();
             }
             // #896: here the main tableau's `Sat` need not be a model either, so an absent
             // label means nothing: ask every super the walk could not see, up to the
@@ -7023,7 +7057,7 @@ fn classify_top_down_internal_impl(
                         crate::InvalidPair::RecordCut => {
                             stats.timed_out_pairs += 1;
                             push_undecided_pair(&mut stats, &reported, own_id, sup_id);
-                            prepared.invalid_models.note_undecided();
+                            prepared.invalid_models.note_refused();
                             break;
                         }
                         crate::InvalidPair::Skip => break,
@@ -7711,7 +7745,7 @@ fn invalid_class_pair(
     if !unlimited && prepared.invalid_models.settles(sub, labels) {
         stats.timed_out_pairs += 1;
         push_undecided_pair(stats, reported, sub, sup);
-        prepared.invalid_models.note_undecided();
+        prepared.invalid_models.note_refused();
     }
     match labels.next_pair(sup, unlimited) {
         crate::InvalidPair::Test => Ok(subsumes_via_tableau(
@@ -7729,7 +7763,7 @@ fn invalid_class_pair(
         crate::InvalidPair::RecordCut => {
             stats.timed_out_pairs += 1;
             push_undecided_pair(stats, reported, sub, sup);
-            prepared.invalid_models.note_undecided();
+            prepared.invalid_models.note_refused();
             Ok(false)
         }
         crate::InvalidPair::Skip => Ok(false),
@@ -8097,7 +8131,7 @@ fn subsumes_via_tableau(
         if limited && !prepared.invalid_models.may_retry(sub, true) {
             stats.timed_out_pairs += 1;
             push_undecided_pair(stats, reported, sub, sup);
-            prepared.invalid_models.note_undecided();
+            prepared.invalid_models.note_refused();
             verdict = crate::HyperVerdict::NotSubsumed;
             uncovered = false;
         }
@@ -8191,7 +8225,7 @@ fn subsumes_via_tableau(
             if !unlimited && !prepared.invalid_models.may_retry(sub, false) {
                 stats.timed_out_pairs += 1;
                 push_undecided_pair(stats, reported, sub, sup);
-                prepared.invalid_models.note_undecided();
+                prepared.invalid_models.note_refused();
                 return Ok(None);
             }
         }

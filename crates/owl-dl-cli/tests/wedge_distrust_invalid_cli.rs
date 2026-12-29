@@ -616,33 +616,103 @@ fn a_superclass_only_the_wedge_saw_is_still_asked_for() {
     }
 }
 
-/// A trusted model that the check cannot judge shows in the text output too: its body reads
-/// two steps.
-#[test]
-fn a_model_that_cannot_be_checked_is_mentioned() {
+/// `A` has a model the block check cannot judge: a body reads two steps.
+const UNJUDGED: &str = "SubClassOf(:A ObjectSomeValuesFrom(:r :A))
+    SubClassOf(ObjectSomeValuesFrom(:r ObjectSomeValuesFrom(:r :B)) :D)
+    SubClassOf(:A ObjectUnionOf(:B :C))";
+
+/// What `classify` prints on stderr without `--json`.
+fn notes(name: &str, body: &str, env: &[(&str, &str)]) -> String {
     let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("distrust_text_{}.ofn", std::process::id()));
-    let body = "SubClassOf(:A ObjectSomeValuesFrom(:r :A))
-        SubClassOf(ObjectSomeValuesFrom(:r ObjectSomeValuesFrom(:r :B)) :D)
-        SubClassOf(:A ObjectUnionOf(:B :C))";
+        .join(format!("distrust_text_{}_{name}.ofn", std::process::id()));
     std::fs::write(
         &path,
         format!("Prefix(:=<http://t/>)\nOntology(<http://t/x>\n{body}\n)\n"),
     )
     .unwrap();
-    let text = |flag: &str| {
-        let out = Command::new(env!("CARGO_BIN_EXE_rustdl"))
-            .args(["classify"])
-            .arg(&path)
-            .env("RUSTDL_WEDGE_DISTRUST_INVALID", flag)
-            .output()
-            .unwrap();
-        String::from_utf8(out.stderr).unwrap()
-    };
-    let (on, off) = (text("1"), text("0"));
+    let mut c = Command::new(env!("CARGO_BIN_EXE_rustdl"));
+    for (k, _) in std::env::vars() {
+        if k.starts_with("RUSTDL_") {
+            c.env_remove(k);
+        }
+    }
+    let out = c
+        .args(["classify", "--pair-timeout-ms", "60000"])
+        .arg(&path)
+        .envs(env.iter().copied())
+        .output()
+        .unwrap();
     std::fs::remove_file(&path).unwrap();
+    String::from_utf8(out.stderr).unwrap()
+}
+
+/// A trusted model that the check cannot judge shows in the text output too.
+#[test]
+fn a_model_that_cannot_be_checked_is_mentioned() {
+    let (on, off) = (notes("on", UNJUDGED, ON), notes("off", UNJUDGED, &[]));
     assert!(on.contains("the block check could not judge"), "{on}");
     assert!(!off.contains("the block check could not judge"), "{off}");
+}
+
+/// The third level drops such models of classes and pairs, but not that of the consistency
+/// check, which is still trusted.
+#[test]
+fn at_the_third_level_only_the_consistency_model_is_mentioned() {
+    let strict = [ON[0], ("RUSTDL_WEDGE_DISTRUST_GAPS", "3")];
+    let none = notes("strict", UNJUDGED, &strict);
+    assert!(!none.contains("could not judge"), "{none}");
+    let body = format!("{UNJUDGED} ClassAssertion(:A :a)");
+    let one = notes("strict_abox", &body, &strict);
+    assert!(one.contains("could not judge 1 wedge model(s)"), "{one}");
+}
+
+/// Past the time for gaps the text output names that limit, not the one per pair, which
+/// nothing hit.
+#[test]
+fn refused_retries_are_not_called_timeouts() {
+    let env = [
+        ON[0],
+        ("RUSTDL_WEDGE_DISTRUST_GAPS", "3"),
+        ("RUSTDL_WEDGE_DISTRUST_GAPS_MS", "0"),
+    ];
+    let text = notes("refused", UNJUDGED, &env);
+    assert!(text.contains("were not decided again"), "{text}");
+    assert!(!text.contains("per-pair timeout"), "{text}");
+}
+
+/// Past that limit a class is used like any class with a wedge model, with the marks its
+/// model has: what the check could not judge, and what the `ABox` it did not see may add.
+#[test]
+fn a_class_past_the_limit_keeps_the_marks_of_its_model() {
+    let limited = ["--pair-timeout-ms", "60000"];
+    let cut = [
+        ON[0],
+        ("RUSTDL_WEDGE_DISTRUST_GAPS", "3"),
+        ("RUSTDL_WEDGE_DISTRUST_GAPS_MS", "0"),
+    ];
+    let blind = "InverseObjectProperties(:p :q) SubClassOf(:X ObjectUnionOf(:Y :Z))
+        SubClassOf(:A ObjectSomeValuesFrom(:p ObjectOneOf(:a)))
+        ObjectPropertyAssertion(:p :a :b) ClassAssertion(:K :b)";
+    for (name, body) in [("mark_judge", UNJUDGED), ("mark_blind", blind)] {
+        let with = run("classify", name, body, &limited, &cut);
+        let without = run("classify", name, body, &limited, ON);
+        let flagged =
+            |v: &serde_json::Value| v["wedge_block_validation"]["flagged_sat_classes"].clone();
+        let marks = |v: &serde_json::Value| {
+            (
+                flagged(v),
+                v["wedge_abox_blind"].clone(),
+                v["trusted_sat_refutations"].clone(),
+            )
+        };
+        assert_eq!(with["incomplete"], true, "{with}");
+        assert_eq!(marks(&with), marks(&without), "{name}");
+        if name == "mark_blind" {
+            assert_eq!(with["wedge_abox_blind"], true, "{with}");
+        } else {
+            assert_eq!(flagged(&with), serde_json::json!(["http://t/A"]), "{with}");
+        }
+    }
 }
 
 const GAPS: &[(&str, &str)] = &[

@@ -5881,10 +5881,14 @@ pub(crate) struct InvalidLabels {
     charged: std::sync::Mutex<std::collections::HashSet<owl_dl_core::ir::ClassId>>,
     /// Whether the end of its allowance was recorded.
     over: std::sync::atomic::AtomicBool,
+    /// As [`LabelOracle::Sat`]'s, for when the labels are used after all.
+    pub(crate) abox_blind: bool,
+    pub(crate) block_flagged: bool,
     /// The graph was not found invalid but touches a gap of the clauses.
     pub(crate) uncovered: bool,
-    /// Such a graph's class was refused its probe and is recorded as cut: only the
-    /// classes in `labels` are asked for, as if the graph were trusted.
+    /// Such a graph's class was refused a retry and is recorded as cut: only the classes in
+    /// `labels` are asked for, as if the graph were trusted. After the unsat probes classify
+    /// makes a [`LabelOracle::Sat`] of it.
     pub(crate) settled: std::sync::atomic::AtomicBool,
 }
 
@@ -5903,8 +5907,12 @@ pub(crate) struct InvalidModelRepair {
     pub(crate) pairs: std::sync::atomic::AtomicUsize,
     /// Classes and pairs left undecided, a class's untested pairs counted once.
     pub(crate) undecided: std::sync::atomic::AtomicUsize,
+    /// Of those, the ones no retry was begun for.
+    pub(crate) refused: std::sync::atomic::AtomicUsize,
     /// Time in retries because of a gap in the clauses, with or without a verdict.
     gap_us: std::sync::atomic::AtomicU64,
+    /// [`Self::max_gap_time`], read once.
+    gap_limit: std::sync::OnceLock<std::time::Duration>,
 }
 
 /// Charges its lifetime to [`InvalidModelRepair::MAX_GAP_TIME`].
@@ -5932,7 +5940,8 @@ impl InvalidModelRepair {
     /// The time retries because of a gap in the clauses may take, those that decide too.
     /// Such a gap can touch the model of every class (a nominal in a large `ABox`), and
     /// nearly all of those models are right. Past it the models are used, and what was not
-    /// asked is recorded as cut.
+    /// asked is recorded as cut. A soft limit too: each thread may still have one retry
+    /// running, with that retry's own budget, when it is reached.
     const MAX_GAP_TIME: std::time::Duration = std::time::Duration::from_secs(2);
 
     /// Pair tests one class without a usable model may cause. The main tableau's own
@@ -5966,7 +5975,7 @@ impl InvalidModelRepair {
     /// Whether to put another retry into `class`; `uncovered`: because of a gap.
     pub(crate) fn may_retry(&self, class: owl_dl_core::ir::ClassId, uncovered: bool) -> bool {
         let gap_us = self.gap_us.load(std::sync::atomic::Ordering::Relaxed);
-        if uncovered && std::time::Duration::from_micros(gap_us) >= Self::max_gap_time() {
+        if uncovered && std::time::Duration::from_micros(gap_us) >= self.max_gap_time() {
             return false;
         }
         let cuts = self
@@ -5983,21 +5992,23 @@ impl InvalidModelRepair {
     }
 
     /// [`Self::MAX_GAP_TIME`], or `RUSTDL_WEDGE_DISTRUST_GAPS_MS`.
-    fn max_gap_time() -> std::time::Duration {
-        std::env::var("RUSTDL_WEDGE_DISTRUST_GAPS_MS")
-            .ok()
-            .and_then(|v| v.trim().parse().ok())
-            .map_or(Self::MAX_GAP_TIME, std::time::Duration::from_millis)
+    fn max_gap_time(&self) -> std::time::Duration {
+        *self.gap_limit.get_or_init(|| {
+            std::env::var("RUSTDL_WEDGE_DISTRUST_GAPS_MS")
+                .ok()
+                .and_then(|v| v.trim().parse().ok())
+                .map_or(Self::MAX_GAP_TIME, std::time::Duration::from_millis)
+        })
     }
 
     /// Whether `class`, with these `labels`, has just run out of the time for gaps: from now
     /// on its labels are used, and the caller records it as cut.
     pub(crate) fn settles(&self, class: owl_dl_core::ir::ClassId, labels: &InvalidLabels) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
         labels.uncovered
+            && !labels.settled.load(Relaxed)
             && !self.may_retry(class, true)
-            && !labels
-                .settled
-                .swap(true, std::sync::atomic::Ordering::Relaxed)
+            && !labels.settled.swap(true, Relaxed)
     }
 
     /// Charge what follows, until the value is dropped, to the retries for gaps.
@@ -6005,7 +6016,14 @@ impl InvalidModelRepair {
         GapRetry(self, std::time::Instant::now())
     }
 
-    pub(crate) fn note_undecided(&self) {
+    /// A class or pair left undecided without a retry.
+    pub(crate) fn note_refused(&self) {
+        self.refused
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.note_undecided();
+    }
+
+    fn note_undecided(&self) {
         self.undecided
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
@@ -7432,12 +7450,18 @@ impl HyperCache {
         engine: &owl_dl_tableau::hyper::HyperEngine<'_>,
         verdict: owl_dl_tableau::hyper::HyperResult,
     ) -> bool {
-        use owl_dl_tableau::hyper::BlockExitVerdict::Validated;
-        let uncovered = verdict == owl_dl_tableau::hyper::HyperResult::Sat
-            && (self.distrust_unjudged && engine.last_block_verdict() != Some(Validated)
-                || (self.gaps.as_ref()).is_some_and(|gaps| gaps.matters(&engine.touched())));
+        use owl_dl_tableau::hyper::BlockExitVerdict::{Unvalidatable, Validated};
+        if verdict != owl_dl_tableau::hyper::HyperResult::Sat {
+            return false;
+        }
+        let judged = engine.last_block_verdict();
+        let uncovered = self.distrust_unjudged && judged != Some(Validated)
+            || (self.gaps.as_ref()).is_some_and(|gaps| {
+                gaps.matters_to_every_graph() || gaps.matters(&engine.touched())
+            });
         if uncovered {
-            owl_dl_tableau::note_wedge_model_uncovered();
+            let unjudged = matches!(judged, Some(Unvalidatable { .. }));
+            owl_dl_tableau::note_wedge_model_uncovered(unjudged);
         }
         uncovered
     }
@@ -8640,10 +8664,14 @@ impl HyperCache {
                     LabelOracle::Sat {
                         labels,
                         derived_sups,
+                        abox_blind,
+                        block_flagged,
                         ..
                     } if invalid => LabelOracle::Invalid(std::sync::Arc::new(InvalidLabels {
                         labels,
                         derived_sups,
+                        abox_blind,
+                        block_flagged,
                         uncovered,
                         ..InvalidLabels::default()
                     })),
@@ -12849,7 +12877,8 @@ mod invalid_model_tests {
         let id = owl_dl_core::ir::ClassId::new;
         let repair = InvalidModelRepair::default();
         assert!(repair.may_retry(id(1), true));
-        let start = std::time::Instant::now().checked_sub(InvalidModelRepair::MAX_GAP_TIME);
+        // Read once, here before the retry.
+        let start = std::time::Instant::now().checked_sub(repair.max_gap_time());
         drop(GapRetry(&repair, start.expect("up longer than that")));
         assert!(!repair.may_retry(id(1), true), "though none failed");
         assert!(repair.may_retry(id(1), false));
@@ -25610,6 +25639,22 @@ mod internal_flag_defaults {
 
     fn table() -> Vec<Row> {
         vec![
+            // #896: a count or a time, so the row says whether it is what it should be.
+            (
+                "RUSTDL_ID_SHALLOW_MATCHES",
+                || super::id_shallow_matches().is_some(),
+                false,
+            ),
+            (
+                "RUSTDL_WEDGE_DISTRUST_GAPS_MS",
+                || {
+                    super::InvalidModelRepair::default()
+                        .max_gap_time()
+                        .as_millis()
+                        == 2000
+                },
+                true,
+            ),
             (
                 "RUSTDL_ADAPTIVE_BUDGET",
                 super::adaptive_budget_enabled as fn() -> bool,

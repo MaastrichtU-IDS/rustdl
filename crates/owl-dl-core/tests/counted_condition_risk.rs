@@ -1,5 +1,6 @@
 //! #896: `data_case_split_risk` where a condition counts data values: `≤n d.K` may follow
-//! from what limits `d`'s values, `≥n d.K` from the values demanded. `HermiT` derives
+//! from what limits `d`'s values, `≥n d.K` from the values demanded; and where `≤n d.K` is
+//! demanded of something that has no name. `HermiT` derives
 //! `U ⊑ T` for the plain cases below; rustdl's `classify` does not, and said nothing.
 #![allow(clippy::unwrap_used)]
 
@@ -102,6 +103,29 @@ fn an_at_least_condition_is_reported_where_a_value_is_demanded() {
     }
 }
 
+/// `≤0 d.K` stands where only some cases of a class, or a filler, have to meet it.
+#[test]
+fn an_at_most_that_is_not_told_of_a_class_is_reported_where_a_value_is_demanded() {
+    let some = "SubClassOf(:U DataSomeValuesFrom(:d $K))";
+    for body in [
+        "SubClassOf(ObjectComplementOf(DataMaxCardinality(0 :d $K)) :T)",
+        "SubClassOf(owl:Thing ObjectUnionOf(:T DataMaxCardinality(0 :d $K)))",
+        "SubClassOf(owl:Thing DataMaxCardinality(0 :d $K))",
+        "SubClassOf(ObjectIntersectionOf(:P :Q) DataMaxCardinality(0 :d $K))",
+        "ObjectPropertyDomain(:r DataMaxCardinality(0 :d $K))",
+        "ObjectPropertyRange(:r DataMaxCardinality(0 :d $K))",
+        "DisjointUnion(:X :T DataMaxCardinality(0 :d $K))",
+        "SubClassOf(:X ObjectAllValuesFrom(:r DataMaxCardinality(0 :d $K)))",
+        // By way of a named class, and of one below it.
+        "SubClassOf(:W DataMaxCardinality(0 :d $K)) SubClassOf(ObjectComplementOf(:W) :T)",
+        "EquivalentClasses(:W DataMaxCardinality(0 :d $K)) SubClassOf(:X ObjectUnionOf(:T :W))",
+        "SubClassOf(:W DataMaxCardinality(0 :d $K)) SubClassOf(:V :W)
+         SubClassOf(:X ObjectSomeValuesFrom(:r ObjectIntersectionOf(:V :Y)))",
+    ] {
+        assert!(risk(&format!("{some} {body}")), "{body}");
+    }
+}
+
 /// Nothing to compare, or found by every engine.
 #[test]
 fn other_uses_of_at_most_are_not_reported() {
@@ -109,6 +133,14 @@ fn other_uses_of_at_most_are_not_reported() {
         // Only demanded.
         "SubClassOf(:U DataMaxCardinality(1 :d $K)) FunctionalDataProperty(:d)",
         "SubClassOf(:U DataExactCardinality(1 :d $K)) DataPropertyRange(:d $K)",
+        "SubClassOf(:W DataMaxCardinality(1 :d $K)) SubClassOf(:U ObjectIntersectionOf(:W :X))
+         SubClassOf(:U DataSomeValuesFrom(:d $K))",
+        // No value is demanded, or only of another property, or as many of the same kind.
+        "SubClassOf(owl:Thing ObjectUnionOf(:T DataMaxCardinality(0 :d $K)))",
+        "SubClassOf(owl:Thing ObjectUnionOf(:T DataMaxCardinality(0 :d $K)))
+         SubClassOf(:U DataSomeValuesFrom(:e $K))",
+        "SubClassOf(owl:Thing ObjectUnionOf(:T DataMaxCardinality(1 :d $K)))
+         SubClassOf(:U DataMinCardinality(2 :d $K))",
         // Nothing limits `d`, or only the same `≤`, or something limits another property.
         "EquivalentClasses(:T DataMaxCardinality(0 :d $K))",
         "SubClassOf(:U DataMaxCardinality(1 :d $K)) SubClassOf(DataMaxCardinality(1 :d $K) :T)",

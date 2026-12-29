@@ -6188,6 +6188,29 @@ pub fn data_case_split_risk(out: &InternalOntology) -> bool {
         || counted_condition_risk(out)
 }
 
+/// #896: how an axiom uses a concept.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Use {
+    /// As a condition: what follows from it, or what must not hold.
+    Asked,
+    /// Demanded of a named class or an individual, by itself or as a conjunct.
+    Told,
+    /// Demanded in any other way: as one case of several, of the filler of a restriction,
+    /// or of whatever meets a complex condition.
+    Loose,
+}
+
+impl Use {
+    /// The use of a member of a union or the filler of a restriction.
+    fn inside(self) -> Self {
+        if self == Use::Asked {
+            Use::Asked
+        } else {
+            Use::Loose
+        }
+    }
+}
+
 /// #896: what [`counted_condition_risk`] collects about one property and all that the
 /// property hierarchy connects it to.
 #[derive(Default)]
@@ -6198,6 +6221,8 @@ struct CountFacts {
     asked: std::collections::HashSet<(crate::ir::RoleId, ConceptId)>,
     /// The `≤n r.F` the ontology demands of something.
     demanded: std::collections::HashSet<(crate::ir::RoleId, ConceptId)>,
+    /// Of those, the ones in [`Use::Loose`].
+    loose: std::collections::HashSet<(crate::ir::RoleId, ConceptId)>,
     /// The values are limited by their kind: a range, or a demanded `∀`.
     filtered: bool,
     /// They are limited in another way: a functional property, a domain, a condition
@@ -6216,6 +6241,8 @@ struct CountFacts {
 /// `≤n d.K` may follow from what limits `d`'s values: `U ⊑ ∀d.¬K` with `≤0 d.K ⊑ T` gives
 /// `U ⊑ T`. `≥n d.K` may follow from the values demanded: so does `U ⊑ ∃d.K` with
 /// `≥1 d.K ⊑ T`. The wedge has neither count, and the main tableau compares only some limits.
+/// The same question comes up without a condition where `≤n d.K` is one case of several, or
+/// demanded of a filler or a complex class: `U ⊑ ∃d.K` with `⊤ ⊑ T ⊔ ≤0 d.K` gives `U ⊑ T`.
 /// Not reported, since they are found: the same count demanded over the same property and
 /// range, and an unqualified count that no data range bears on.
 fn counted_condition_risk(out: &InternalOntology) -> bool {
@@ -6243,25 +6270,49 @@ fn counted_condition_risk(out: &InternalOntology) -> bool {
     let ri = |r: Role| r.role_id().index() as usize;
     let mut uf = crate::locality::UnionFind::new(out.vocabulary.num_roles().max(1));
     let mut facts: HashMap<usize, CountFacts> = HashMap::new();
-    // Concepts to read, and whether a condition (`true`) or a demand.
-    let mut todo: Vec<(ConceptId, bool)> = Vec::new();
+    // Concepts to read, and how they are used.
+    let mut todo: Vec<(ConceptId, Use)> = Vec::new();
+    let named = |c: ConceptId| match pool.get(c) {
+        ConceptExpr::Atomic(id) => Some(*id),
+        _ => None,
+    };
+    // What each named class is told to be, and the named classes used in `Use::Loose`.
+    let mut told: HashMap<crate::ir::ClassId, Vec<ConceptId>> = HashMap::new();
     for ax in &out.axioms {
         match ax {
-            Axiom::SubClassOf { sub, sup } => todo.extend([(*sub, true), (*sup, false)]),
-            Axiom::EquivalentClasses(cs) | Axiom::DisjointUnion { members: cs, .. } => {
-                todo.extend(cs.iter().flat_map(|&c| [(c, true), (c, false)]));
+            Axiom::SubClassOf { sub, sup } => {
+                todo.push((*sub, Use::Asked));
+                if let Some(id) = named(*sub) {
+                    told.entry(id).or_default().push(*sup);
+                    todo.push((*sup, Use::Told));
+                } else {
+                    todo.push((*sup, Use::Loose));
+                }
             }
-            Axiom::DisjointClasses(cs) => todo.extend(cs.iter().map(|&c| (c, true))),
-            Axiom::ClassAssertion { class, .. } => todo.push((*class, false)),
+            Axiom::EquivalentClasses(cs) => {
+                let name = cs.iter().find_map(|&c| named(c));
+                for &c in cs {
+                    let how = name.map_or(Use::Loose, |_| Use::Told);
+                    todo.extend([(c, Use::Asked), (c, how)]);
+                    if let Some(id) = name {
+                        told.entry(id).or_default().push(c);
+                    }
+                }
+            }
+            Axiom::DisjointUnion { members, .. } => {
+                todo.extend((members.iter()).flat_map(|&c| [(c, Use::Asked), (c, Use::Loose)]));
+            }
+            Axiom::DisjointClasses(cs) => todo.extend(cs.iter().map(|&c| (c, Use::Asked))),
+            Axiom::ClassAssertion { class, .. } => todo.push((*class, Use::Told)),
             Axiom::ObjectPropertyDomain { role, domain } => {
                 facts.entry(ri(*role)).or_default().limited = true;
-                todo.push((*domain, false));
+                todo.push((*domain, Use::Loose));
             }
             Axiom::ObjectPropertyRange { role, range } => {
                 let f = facts.entry(ri(*role)).or_default();
                 f.filtered = true;
                 f.data |= keyed(*range);
-                todo.push((*range, false));
+                todo.push((*range, Use::Loose));
             }
             Axiom::SubObjectPropertyOf { sub, sup } => match sub {
                 SubRolePath::Role(r) => uf.union(ri(*r), ri(*sup)),
@@ -6302,11 +6353,12 @@ fn counted_condition_risk(out: &InternalOntology) -> bool {
             | Axiom::DeclareNamedIndividual(_) => {}
         }
     }
-    let mut seen: HashSet<(ConceptId, bool)> = HashSet::new();
-    while let Some((c, asked)) = todo.pop() {
-        if !seen.insert((c, asked)) {
+    let mut seen: HashSet<(ConceptId, Use)> = HashSet::new();
+    while let Some((c, how)) = todo.pop() {
+        if !seen.insert((c, how)) {
             continue;
         }
+        let asked = how == Use::Asked;
         let e = pool.get(c);
         if let ConceptExpr::Some(r, f)
         | ConceptExpr::All(r, f)
@@ -6322,6 +6374,9 @@ fn counted_condition_risk(out: &InternalOntology) -> bool {
                 }
                 ConceptExpr::Max(..) => {
                     facts.demanded.insert((r.role_id(), *f));
+                    if how == Use::Loose {
+                        facts.loose.insert((r.role_id(), *f));
+                    }
                 }
                 ConceptExpr::Min(..) if asked => {
                     facts.asked_least.insert((r.role_id(), *f));
@@ -6341,12 +6396,18 @@ fn counted_condition_risk(out: &InternalOntology) -> bool {
             }
         }
         match e {
-            ConceptExpr::Not(d) | ConceptExpr::Max(_, _, d) => todo.push((*d, !asked)),
-            ConceptExpr::And(ds) | ConceptExpr::Or(ds) => {
-                todo.extend(ds.iter().map(|&d| (d, asked)));
+            ConceptExpr::Not(d) | ConceptExpr::Max(_, _, d) => {
+                todo.push((*d, if asked { Use::Loose } else { Use::Asked }));
             }
+            ConceptExpr::And(ds) => todo.extend(ds.iter().map(|&d| (d, how))),
+            ConceptExpr::Or(ds) => todo.extend(ds.iter().map(|&d| (d, how.inside()))),
             ConceptExpr::Some(_, d) | ConceptExpr::All(_, d) | ConceptExpr::Min(_, _, d) => {
-                todo.push((*d, asked));
+                todo.push((*d, how.inside()));
+            }
+            // What a class is told holds wherever it is used.
+            ConceptExpr::Atomic(id) if how == Use::Loose => {
+                let sups = told.get(id).into_iter().flatten();
+                todo.extend(sups.map(|&c| (c, Use::Loose)));
             }
             ConceptExpr::Top
             | ConceptExpr::Bot
@@ -6370,6 +6431,7 @@ fn counted_condition_risk(out: &InternalOntology) -> bool {
         all.data |= f.data;
         all.asked.extend(f.asked);
         all.demanded.extend(f.demanded);
+        all.loose.extend(f.loose);
         all.filtered |= f.filtered;
         all.limited |= f.limited;
         all.asked_least.extend(f.asked_least);
@@ -6381,8 +6443,14 @@ fn counted_condition_risk(out: &InternalOntology) -> bool {
             keyed(least.1) && (p.given || p.demanded_least.iter().any(|other| other != least))
         })
     };
+    let loose = |p: &CountFacts| {
+        p.loose.iter().any(|most| {
+            keyed(most.1) && (p.given || p.demanded_least.iter().any(|other| other != most))
+        })
+    };
     joined.values().any(|p| {
         least(p)
+            || loose(p)
             || p.data
                 && p.asked.iter().any(|&(r, f)| {
                     let unqualified = !keyed(f);

@@ -105,8 +105,9 @@ All notable changes to rustdl are documented here. Format is based on
 ### Fixed
 - `data_case_split_risk` is now also set where a class condition counts data values, such as
   `SubClassOf(DataMaxCardinality(0 :d K) :T)` or `SubClassOf(DataMinCardinality(1 :d K) :T)`,
-  and something else in the ontology limits or demands values of `:d`. `classify` can miss a
-  subclass of `:T` there, and gave no sign of it.
+  and something else in the ontology limits or demands values of `:d`; also where
+  `DataMaxCardinality(n :d K)` is one member of a union, a filler, or a superclass of a
+  complex class. `classify` can miss subclasses there, and gave no sign of it.
 - `classify --saturation-only` could leave out a subsumption that follows from a union, and which one
   changed from run to run. If several unions rule out the same pair of classes (`A ⊑ B ⊔ C`,
   `B ⊑ A ⊔ D`, with `A ⊓ B` empty), the saturation engine took that into account for only one of

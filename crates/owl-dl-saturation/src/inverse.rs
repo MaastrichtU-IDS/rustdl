@@ -1098,6 +1098,7 @@ struct Context {
 }
 
 /// What a round found: `(X, H)` for `X ⊑ H`, and the empty classes.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Default)]
 pub(crate) struct Found {
     pub(crate) subsumers: Vec<(u32, u32)>,
@@ -2152,7 +2153,7 @@ pub(crate) fn round(
     r.found.cut |= inverse.cut;
     r.found.base_done &= !inverse.cut;
     r.found.decided = r.cases.decided;
-    r.found.cases = r.cases.cases;
+    r.found.cases = r.cases.opened;
     r.found.subsumers.sort_unstable();
     r.found
 }

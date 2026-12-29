@@ -361,9 +361,9 @@ pub(super) struct Cases {
     /// Without `everywhere` no context of a successor is split, and the two would be the same.
     pub(super) inner: FixedBitSet,
     pub(super) by_key: HashMap<(u32, u32), u32>,
-    /// How many unions the cases decided, and how many there are of these.
+    /// How many unions the cases decided, and how many were opened.
     pub(super) decided: usize,
-    pub(super) cases: usize,
+    pub(super) opened: usize,
     /// All that follows without cases is known.
     pub(super) splitting: bool,
 }
@@ -641,7 +641,7 @@ impl Round<'_> {
         let Some(case) = self.context(base, &with, inner) else {
             return false;
         };
-        self.cases.cases += 1;
+        self.cases.opened += 1;
         self.cases.case_of.insert((c, d), case);
         self.cases.waiters.entry(case).or_default().push(c);
         self.found.bytes += 96;

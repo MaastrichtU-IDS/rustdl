@@ -181,6 +181,13 @@ All notable changes to rustdl are documented here. Format is based on
   bounds. A converted axiom that is written back, as in `prove --json`, shows an exact
   cardinality as one again, not as an intersection of a minimum and a maximum; with a further
   conjunct on each level that text still doubles (`nonsimple-encode`) (#900).
+- Wrong answers for data properties next to an axiom that limits the individuals (#915). An axiom about
+  `owl:Thing`, such as `owl:Thing ⊑ {a}`, was also applied to the values of data properties, as if a
+  literal were an individual. A class with two different values was then unsatisfiable, and
+  an individual with two different values made the ontology inconsistent. `sat`, `subclass`, `classify`,
+  `consistent` and `realize` were all affected, by default. It took a nominal or another axiom that
+  bounds the number of individuals. Ranges, facets, counts, functional and disjoint data
+  properties act on values as before.
 
 ### Performance
 - Saturation is faster on ontologies with many role-chain, transitive-role or

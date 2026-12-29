@@ -1127,7 +1127,8 @@ pub fn hyper_sat_probe<A: horned_owl::model::ForIRI>(
     let (clauses, clause_stats) = owl_dl_core::clause::clausify_with_stats(&internal);
     let mut results = Vec::with_capacity(internal.vocabulary.num_classes());
     for (class_id, iri) in internal.vocabulary.classes() {
-        let mut engine = HyperEngine::new(&clauses, class_id);
+        let mut engine = HyperEngine::new(&clauses, class_id)
+            .with_value_sort(std::sync::Arc::clone(&internal.values));
         if crate::incremental_fixpoint_enabled() {
             engine = engine.with_incremental_fixpoint();
         }
@@ -1563,6 +1564,7 @@ pub fn hyper_subsumption_probe<A: horned_owl::model::ForIRI>(
             let start = std::time::Instant::now();
             let build = || {
                 let mut engine = HyperEngine::new(&clauses, q)
+                    .with_value_sort(std::sync::Arc::clone(&internal.values))
                     .with_sub_roles(sub_role_hierarchy.clone())
                     .with_nominals(num_classes, num_individuals);
                 if hyper_double_block_enabled() {
@@ -5596,6 +5598,7 @@ fn sub_ontology(internal: &InternalOntology, idx: &[usize]) -> InternalOntology 
         capacity_folds: internal.capacity_folds.clone(),
         complex_disjoint: internal.complex_disjoint,
         rules: internal.rules,
+        values: std::sync::Arc::clone(&internal.values),
         // Only a batch's verdict is read, never its classes.
         beside: None,
         beside_except: Vec::new(),
@@ -7196,6 +7199,8 @@ pub(crate) struct HyperCache {
     /// one (141.6M on `ore_ont_10621`). Every engine over `clauses` gets it through
     /// [`Self::with_values`].
     value_disjoint: Option<std::sync::Arc<owl_dl_tableau::hyper::ValueDisjoint>>,
+    /// #915: which nodes are data values.
+    value_sort: std::sync::Arc<owl_dl_core::ValueSort>,
     /// TAUTOLOGY-SKIP ([`tautology_skip_enabled`], **default OFF** since #666): unordered
     /// index pairs `(a,b)` of a complement pair `b ≡ ¬a` (from `EquivalentClasses(B, ¬A)`),
     /// so the wedge skips the binary disjunction `a ⊔ b`. Threaded into each engine via
@@ -7398,11 +7403,12 @@ fn blind_to_hierarchy(layer_a: bool, sub_roles: &RoleHierarchy) -> bool {
 
 impl HyperCache {
     /// Give `engine`, built over [`Self::clauses`] and any clauses after them, the
-    /// value-derived disjointness those clauses leave out.
+    /// value-derived disjointness those clauses leave out, and which nodes are values.
     fn with_values<'c>(
         &self,
         engine: owl_dl_tableau::hyper::HyperEngine<'c>,
     ) -> owl_dl_tableau::hyper::HyperEngine<'c> {
+        let engine = engine.with_value_sort(std::sync::Arc::clone(&self.value_sort));
         match &self.value_disjoint {
             Some(v) => engine.with_value_disjoint(std::sync::Arc::clone(v), self.clauses.len()),
             None => engine,
@@ -7896,6 +7902,7 @@ impl HyperCache {
             sat_seed,
             exists_seed,
             value_disjoint,
+            value_sort: std::sync::Arc::clone(&internal.values),
             tautology_pairs,
             defined_exists_bodies,
             defined_body_by_genus,
@@ -9770,6 +9777,8 @@ pub(crate) struct ConsistencyCache {
     /// asserted `SameIndividual` merges). Distinctness + class
     /// assertions live in `clauses`, not here.
     seed: owl_dl_tableau::hyper::AboxSeed,
+    /// #915: which nodes are data values.
+    value_sort: std::sync::Arc<owl_dl_core::ValueSort>,
     /// Role hierarchy built from the **same un-mutated internal** that
     /// produced `clauses` (un-expanded — matches `HyperCache::build` /
     /// the standalone probe). Supplied to the engine via
@@ -9912,6 +9921,7 @@ impl ConsistencyCache {
         Self {
             clauses,
             seed,
+            value_sort: std::sync::Arc::clone(&internal.values),
             sub_roles,
             num_classes,
             num_individuals,
@@ -9982,6 +9992,7 @@ impl ConsistencyCache {
     ) -> owl_dl_tableau::hyper::HyperEngine<'a> {
         use owl_dl_tableau::hyper::HyperEngine;
         let mut engine = HyperEngine::new_seeded(clauses, &self.seed)
+            .with_value_sort(std::sync::Arc::clone(&self.value_sort))
             .with_sub_roles(self.sub_roles.clone())
             .with_nominals(self.num_classes, self.num_individuals);
         if crate::incremental_fixpoint_enabled() {
@@ -10422,6 +10433,8 @@ pub(crate) struct SnapshotCache {
     /// matching unrelated sups). See Phase 1b T6 recon for the
     /// 25,333-FP regression that motivated this design.
     fresh_q: owl_dl_core::ir::ClassId,
+    /// #915: which nodes are data values.
+    value_sort: std::sync::Arc<owl_dl_core::ValueSort>,
     /// Per-class snapshot, lazily populated. `Arc` for cheap clone-on-read.
     /// Outer `Arc` wraps the `DashMap` so the cache itself is cheap to share
     /// across the rayon pair-loop workers. Snapshot for `sub` has
@@ -10466,6 +10479,7 @@ impl SnapshotCache {
         Self {
             base_clauses,
             fresh_q,
+            value_sort: internal.values,
             snapshots: std::sync::Arc::new(dashmap::DashMap::new()),
             risk,
             per_sup_neg_clauses: std::sync::Arc::new(dashmap::DashMap::new()),
@@ -10603,7 +10617,8 @@ impl SnapshotCache {
         // classify-path acceleration. (engine.decide() does route through
         // decide_with_deadline, so the root seed would engage — this exclusion
         // is by scope, not a seeding limitation.)
-        let mut engine = HyperEngine::new(&clauses, self.fresh_q);
+        let mut engine = HyperEngine::new(&clauses, self.fresh_q)
+            .with_value_sort(std::sync::Arc::clone(&self.value_sort));
         let result = match engine.decide(HYPER_WEDGE_DEPTH) {
             HyperResult::Sat => {
                 let snap = std::sync::Arc::new(engine.satisfiability_snapshot(self.fresh_q)?);
@@ -13914,6 +13929,9 @@ mod abox_component_batch_tests {
         );
         assert_eq!(o.capacity_folds.len(), 1);
         assert_eq!(sub_ontology(&o, &[]).capacity_folds, o.capacity_folds);
+        // #915: and which roles lead to data values, or a batch could be inconsistent alone.
+        assert!(!o.values.is_empty());
+        assert_eq!(sub_ontology(&o, &[]).values, o.values);
     }
 
     fn internal(body: &str) -> InternalOntology {
@@ -16405,7 +16423,8 @@ impl PreparedOntology {
             return Ok(None);
         }
         let normalized = nnf_axioms(&mut internal);
-        let tbox = absorb(&normalized, &mut internal.concepts);
+        let mut tbox = absorb(&normalized, &mut internal.concepts);
+        tbox.values = std::sync::Arc::clone(&internal.values);
         // Ensure `⊥` is interned — `apply_max` flags inequality
         // clashes by adding `Bot` to the offending node's label set,
         // and looks up the canonical id via `pool.bot_id()`. Cheap

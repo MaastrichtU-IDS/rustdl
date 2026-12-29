@@ -183,6 +183,8 @@ pub struct InternalOntology {
     pub beside_except: Vec<ClassId>,
     /// The applied SWRL rules, to be checked on a model of the ontology without them.
     pub rule_check: Option<std::sync::Arc<crate::rules::RuleCheck>>,
+    /// #915: which roles lead to data values, on which no axiom about `owl:Thing` holds.
+    pub values: std::sync::Arc<crate::ValueSort>,
 }
 
 /// #645: one axiom the data-capacity fold rewrote.

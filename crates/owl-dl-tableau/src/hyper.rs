@@ -1221,6 +1221,8 @@ pub struct HyperEngine<'c> {
     /// More pairwise disjointness, from values on functional roles, and the clause id
     /// before which it fires ([`Self::with_value_disjoint`]).
     value_disjoint: Option<(std::sync::Arc<ValueDisjoint>, usize)>,
+    /// #915: which nodes are data values ([`Self::with_value_sort`]).
+    value_sort: std::sync::Arc<owl_dl_core::ValueSort>,
     nodes: Nodes,
     stats: SearchStats,
     init_depth: usize,
@@ -3496,6 +3498,7 @@ impl<'c> HyperEngine<'c> {
             nn_scratch: std::cell::RefCell::default(),
             disjoint_pairs: std::sync::Arc::new(build_disjoint_pairs(clauses)),
             value_disjoint: None,
+            value_sort: std::sync::Arc::default(),
             nodes: Nodes::from(vec![root_node]),
             stats: SearchStats::default(),
             init_depth: 0,
@@ -3658,6 +3661,7 @@ impl<'c> HyperEngine<'c> {
             nn_scratch: std::cell::RefCell::default(),
             disjoint_pairs,
             value_disjoint: None,
+            value_sort: std::sync::Arc::default(),
             nodes: Nodes::from(vec![root_node]),
             stats: SearchStats::default(),
             init_depth: 0,
@@ -3828,6 +3832,38 @@ impl<'c> HyperEngine<'c> {
         engine.extra_clauses = extra_clauses;
         engine.extra_indexes = extra_indexes;
         engine
+    }
+
+    /// #915: tell data values from individuals. A clause without a body is an axiom about
+    /// `owl:Thing` and does not apply to a data value.
+    #[must_use]
+    pub fn with_value_sort(mut self, sort: std::sync::Arc<owl_dl_core::ValueSort>) -> Self {
+        self.value_sort = sort;
+        self
+    }
+
+    /// #915: whether `n` is a data value ([`owl_dl_core::ValueSort`]). A node read from a
+    /// snapshot has lost the role it was made for; its incoming edges tell.
+    fn is_value_node(&self, n: HNode) -> bool {
+        if self.value_sort.is_empty() {
+            return false;
+        }
+        let node = &self.nodes[n.index()];
+        let made_for = (node.parent_role).or_else(|| node.preds.first().map(|&(r, _)| r));
+        let has_range = |v: &owl_dl_core::ValueSort| node.labels.iter().any(|&c| v.is_key(c));
+        made_for.is_some_and(|r| self.value_sort.is_value(r, has_range))
+    }
+
+    /// #915: whether clause `ci` speaks of individuals only and `n` is a data value. Such a
+    /// clause has no body: any other needs a label or an edge that a data value lacks. One
+    /// that names a data range at `X` speaks of values.
+    fn spares_value(&self, ci: usize, n: HNode) -> bool {
+        if self.value_sort.is_empty() {
+            return false;
+        }
+        let clause = self.clause(ci);
+        let ranges = |a: &Atom| matches!(*a, Atom::Class(c, X) if self.value_sort.is_key(c));
+        clause.body.is_empty() && self.is_value_node(n) && !clause.head.iter().any(ranges)
     }
 
     /// Add the disjointness `values` holds. It means exactly the clauses
@@ -6130,7 +6166,9 @@ impl<'c> HyperEngine<'c> {
                 compares += 1;
                 let ln_labels = &self.nodes[n.index()].labels;
                 let m_labels = &self.nodes[i].labels;
+                // #915: what holds for a data value need not hold for an individual.
                 if subset_sorted(ln_labels, m_labels)
+                    && self.is_value_node(n) == self.is_value_node(m)
                     && !(guard && self.node_has_visible_nominal(m))
                 {
                     if nn_possible {
@@ -7647,6 +7685,7 @@ impl<'c> HyperEngine<'c> {
             fired,
             seed,
             crate::snapshot::BackPropRisk::Safe,
+            std::sync::Arc::clone(&self.value_sort),
         ))
     }
 
@@ -7680,7 +7719,8 @@ impl<'c> HyperEngine<'c> {
         // the snapshot's nodes/edges/labels/deps. The clause set, indexes,
         // and other run-state default to the same shape as a brand-new
         // engine.
-        let mut engine = Self::new(clauses, snapshot.seed());
+        let mut engine = Self::new(clauses, snapshot.seed())
+            .with_value_sort(std::sync::Arc::clone(&snapshot.value_sort));
 
         // Reset graph state (Self::new initialized one node carrying the
         // seed; we replace with the snapshot's full graph).
@@ -7839,6 +7879,7 @@ impl<'c> HyperEngine<'c> {
             nn_scratch: std::cell::RefCell::default(),
             disjoint_pairs: std::sync::Arc::new(build_disjoint_pairs(clauses)),
             value_disjoint: None,
+            value_sort: std::sync::Arc::default(),
             nodes: Nodes::from(nodes),
             stats: SearchStats::default(),
             init_depth: 0,
@@ -10476,6 +10517,9 @@ impl<'c> HyperEngine<'c> {
         // `None` ⟹ unsupported body shape (equality atom or non-tree), exactly
         // as the old inline path returned. This is the matcher hot loop.
         let plan = self.match_plan(ci)?;
+        if self.spares_value(ci, node) {
+            return Some(Vec::new());
+        }
 
         // X-class atoms are the only node-dependent check: a missing X-class on
         // the home node means the shape is fine but nothing matches.
@@ -11788,6 +11832,100 @@ mod tests {
         (0..n)
             .map(|i| (Role::Named(RoleId::new(i)), X, i + 1))
             .collect()
+    }
+
+    /// Data property `d` = role 0, object property `r` = role 1, class 1 a data range.
+    fn value_sort() -> std::sync::Arc<owl_dl_core::ValueSort> {
+        let mut v = owl_dl_core::Vocabulary::new();
+        v.intern_role("d");
+        v.intern_role("r");
+        v.intern_class("U");
+        v.intern_class(&format!("{}k", owl_dl_core::DKEY_IRI_PREFIX));
+        std::sync::Arc::new(owl_dl_core::ValueSort::new(&v, ["d"], |_| false))
+    }
+
+    /// #915: a value gets no clause on every individual, Horn or not, and the two checks
+    /// of a finished graph agree with the search. An individual gets them all, and a clause
+    /// on data ranges reaches a value.
+    #[test]
+    fn a_clause_on_every_individual_spares_a_value() {
+        let (d, r) = (Role::Named(RoleId::new(0)), Role::Named(RoleId::new(1)));
+        let (u, key, not_key) = (cls(0), cls(1), cls(5));
+        let clause = |body: Vec<Atom>, head| DlClause { body, head };
+        let on_u = || vec![Atom::Class(u, X)];
+        let clauses = [
+            clause(on_u(), vec![Atom::Exists(d, key, X)]),
+            clause(on_u(), vec![Atom::Exists(d, not_key, X)]),
+            clause(on_u(), vec![Atom::Exists(d, cls(7), X)]),
+            clause(on_u(), vec![Atom::Exists(r, cls(2), X)]),
+            clause(vec![], vec![Atom::Class(cls(3), X)]),
+            clause(vec![], vec![Atom::Class(cls(4), X), Atom::Class(cls(6), X)]),
+            clause(vec![], vec![Atom::Class(key, X), Atom::Class(not_key, X)]),
+        ];
+        let mut e = HyperEngine::new(&clauses, u)
+            .with_double_blocking()
+            .with_value_sort(value_sort());
+        assert_eq!(e.decide(64), HyperResult::Sat);
+        assert_eq!(e.nodes.len(), 5);
+        for node in e.nodes.iter() {
+            let value = node.parent_role == Some(d);
+            assert_eq!(node.has(cls(3)), !value);
+            assert_eq!(node.has(cls(4)) || node.has(cls(6)), !value);
+            assert!(node.has(key) || node.has(not_key));
+        }
+        let ix = block_validate::ValidateIndex::build(&e);
+        assert_eq!(e.validate_blocks(&ix), BlockExitVerdict::Validated);
+        let unravelled = e.check_unravelling(&ix, u64::MAX);
+        assert!(
+            matches!(unravelled, unravel::Unravelled::Holds),
+            "{unravelled:?}"
+        );
+    }
+
+    /// #915: with anywhere blocking an individual labelled like an older value is not
+    /// blocked by it: the disjunction on every individual was never open at the value.
+    #[test]
+    fn a_value_blocks_no_individual() {
+        let (d, r) = (Role::Named(RoleId::new(0)), Role::Named(RoleId::new(1)));
+        let (u, key) = (cls(0), cls(1));
+        let clause = |body: Vec<Atom>, head| DlClause { body, head };
+        let on_u = || vec![Atom::Class(u, X)];
+        let clash = |c| clause(vec![Atom::Class(c, X), Atom::Class(key, X)], vec![]);
+        let clauses = [
+            clause(on_u(), vec![Atom::Exists(d, key, X)]),
+            clause(on_u(), vec![Atom::Exists(r, key, X)]),
+            clause(vec![], vec![Atom::Class(cls(2), X), Atom::Class(cls(3), X)]),
+            clash(cls(2)),
+            clash(cls(3)),
+        ];
+        let mut e = HyperEngine::new(&clauses, u).with_value_sort(value_sort());
+        assert_eq!(e.decide(64), HyperResult::Unsat);
+        let mut e = HyperEngine::new(&clauses[..1], u).with_value_sort(value_sort());
+        assert_eq!(e.decide(64), HyperResult::Sat);
+    }
+
+    /// #915: a stored graph keeps its values apart from its individuals.
+    #[test]
+    fn a_value_of_a_snapshot_is_still_a_value() {
+        let d = Role::Named(RoleId::new(0));
+        let (u, key) = (cls(0), cls(1));
+        let clauses = [
+            DlClause {
+                body: vec![Atom::Class(u, X)],
+                head: vec![Atom::Exists(d, key, X)],
+            },
+            DlClause {
+                body: vec![],
+                head: vec![Atom::Class(cls(2), X)],
+            },
+        ];
+        let mut e = HyperEngine::new(&clauses, u).with_value_sort(value_sort());
+        assert_eq!(e.decide(64), HyperResult::Sat);
+        let stored = e.satisfiability_snapshot(u).expect("Sat");
+        let mut e = HyperEngine::from_snapshot(&clauses, &stored);
+        assert_eq!(e.decide(64), HyperResult::Sat);
+        let value = e.nodes.iter().find(|n| n.has(key)).expect("the value");
+        assert!(!value.has(cls(2)));
     }
 
     /// `eval_order` refuses an over-cap body through the VARIABLE branch,

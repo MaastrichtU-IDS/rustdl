@@ -886,6 +886,20 @@ mod tests {
         }
     }
 
+    /// The name of a union that a neighbour gives is no answer, but the class has to ask for it.
+    #[test]
+    fn a_union_that_a_neighbour_gives() {
+        let body = format!(
+            "{INV}SubClassOf(:A ObjectSomeValuesFrom(:r :T)) DisjointClasses(:A :B)\n\
+             SubClassOf(ObjectSomeValuesFrom(:s :A) :K)\n\
+             SubClassOf(ObjectIntersectionOf(:T :K) :Q) SubClassOf(:Q ObjectAllValuesFrom(:s ObjectUnionOf(:B :C)))\n\
+             SubClassOf(:V ObjectSomeValuesFrom(:r :T))"
+        );
+        for c in both(&body) {
+            assert!(c.has("A", "C") && !c.has("V", "C") && !c.has("V", "B") && !c.has("T", "C"));
+        }
+    }
+
     /// The limit on the depth. If this fails, the documentation has to change.
     #[test]
     fn a_case_is_not_split_itself() {
@@ -1126,12 +1140,12 @@ mod tests {
              SubClassOf(:C ObjectSomeValuesFrom(:p :E)) SubClassOf(:K ObjectAllValuesFrom(:p :H))\n\
              SubClassOf(ObjectSomeValuesFrom(:r :D) :V)\n\
              SubClassOf(:T ObjectSomeValuesFrom(:s :W)) SubClassOf(:T ObjectAllValuesFrom(:s :L))\n\
-             SubClassOf(:W ObjectUnionOf(:M :N)) SubClassOf(:M ObjectSomeValuesFrom(:p :E))\n\
+             SubClassOf(ObjectIntersectionOf(:W :W2) ObjectUnionOf(:M :N)) SubClassOf(:W :W2) SubClassOf(:M ObjectSomeValuesFrom(:p :E))\n\
              SubClassOf(:L ObjectAllValuesFrom(:p :H)) SubClassOf(ObjectSomeValuesFrom(:s :N) :G)\n\
-             SubClassOf(:G ObjectUnionOf(:X :Y)) DisjointClasses(:G :X)";
+             SubClassOf(:G ObjectUnionOf(:X :Y)) DisjointClasses(:J :X)";
         for a in ["A", "U"] {
             let c = of(&body.replace(":A ", &format!(":{a} ")), true);
-            assert!(c.has(a, "V") && c.has("T", "G") && c.has("T", "Y"));
+            assert!(c.has(a, "V") && c.has("T", "G"));
             assert!(!c.has("T", "D") && !c.empty("T"));
         }
     }

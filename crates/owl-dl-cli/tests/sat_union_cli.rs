@@ -168,6 +168,26 @@ fn a_large_input_is_split_for_classes_only_and_that_is_told() {
     );
 }
 
+/// The same when nothing looks at the successor again after the first case.
+#[test]
+fn a_union_left_open_in_a_successor_is_told() {
+    let src = "Prefix(:=<http://ex/#>)
+Ontology(<http://ex/o> Declaration(ObjectProperty(:r)) Declaration(ObjectProperty(:q))
+Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:C)) Declaration(Class(:D))
+Declaration(Class(:E)) Declaration(Class(:F)) Declaration(Class(:K)) Declaration(Class(:T))
+SubClassOf(:T ObjectUnionOf(:B :C)) SubClassOf(:A ObjectSomeValuesFrom(:r :T))
+SubClassOf(:A ObjectAllValuesFrom(:r :K)) SubClassOf(ObjectSomeValuesFrom(:r :C) :F)
+SubClassOf(:B ObjectSomeValuesFrom(:q :E)) SubClassOf(:K ObjectAllValuesFrom(:q :D))
+DisjointClasses(:D :E)
+)";
+    let f = Fixture::new("successor", src);
+    let (on, _) = f.run(&[ON], FAST);
+    assert!(holds(&on, "A", "F"), "{on}");
+    let (on, _) = f.run(&[ON, CLASSES], FAST);
+    assert!(!holds(&on, "A", "F"), "{on}");
+    assert_eq!(field(&on, "saturation_union_cuts")["classes_only"], 1);
+}
+
 /// At every bound the closure has all that the inverse roles alone give at the same one, and
 /// nothing that the whole answer lacks.
 #[test]

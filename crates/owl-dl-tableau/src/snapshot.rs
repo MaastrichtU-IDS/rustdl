@@ -56,6 +56,8 @@ pub struct GraphSnapshot {
     pub(crate) seed: ClassId,
     /// Structural classification (drives the soundness gate).
     pub(crate) risk: BackPropRisk,
+    /// Which nodes are data values, for the replay (#915).
+    pub(crate) value_sort: std::sync::Arc<owl_dl_core::ValueSort>,
 }
 
 #[derive(Debug, Clone)]
@@ -287,6 +289,7 @@ impl GraphSnapshot {
         fired: Vec<RuleFingerprint>,
         seed: ClassId,
         risk: BackPropRisk,
+        value_sort: std::sync::Arc<owl_dl_core::ValueSort>,
     ) -> Self {
         debug_assert_eq!(nodes.len(), edges.len());
         debug_assert_eq!(nodes.len(), fired.len());
@@ -296,6 +299,7 @@ impl GraphSnapshot {
             fired,
             seed,
             risk,
+            value_sort,
         }
     }
 

@@ -291,6 +291,7 @@ impl Walk<'_, '_> {
             let holds = |a: &Atom| matches!(*a, Atom::Class(c, X) if data.has(c));
             e.match_plan(ci)
                 .is_some_and(|plan| plan.x_classes.iter().all(|&c| data.has(c)))
+                && !e.spares_value(ci, t)
                 && !e.clause(ci).head.iter().any(holds)
         });
         Ok(todo)

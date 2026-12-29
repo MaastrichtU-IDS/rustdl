@@ -719,6 +719,7 @@ mod tests {
             beside: None,
             beside_except: Vec::new(),
             rule_check: None,
+            values: std::sync::Arc::default(),
         };
         let prepared =
             crate::PreparedOntology::from_internal(internal).expect("empty ontology prepares");

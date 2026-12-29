@@ -129,3 +129,21 @@ fn every_cut_point_yields_a_subset_and_the_seeding_loop_is_cut() {
         sizes.len()
     );
 }
+
+/// #915: the engines ask the conversion which roles lead to data values. A cut one, which
+/// is reasoned with, must know them all, or a literal is read as an individual.
+#[test]
+fn a_cut_conversion_knows_its_data_properties() {
+    use owl_dl_core::Role;
+    let o = ranges();
+    let (_, _, polls) = convert_ontology_cut_after_polls(&o, usize::MAX).unwrap();
+    let mut seen = 0;
+    for after in 1..=polls {
+        let (got, _, _) = convert_ontology_cut_after_polls(&o, after).unwrap();
+        if let Some(d) = got.vocabulary.role_id("http://ex#d") {
+            assert!(got.values.is_value(Role::Named(d), |_| false), "{after}");
+            seen += 1;
+        }
+    }
+    assert!(seen > K, "{seen}");
+}

@@ -425,7 +425,8 @@ pub fn apply_role_rules(ctx: &mut TableauContext<'_, '_, '_>, node: NodeId) -> R
 }
 
 /// Residual-GCI family: add every *eager* `⊤ ⊑ φ` body that
-/// survived absorption to every node's label set.
+/// survived absorption to every node's label set. A data value is no `owl:Thing`, so
+/// it gets none of them (#915).
 ///
 /// `Or(_)`-shaped residuals are **deferred** — they live in
 /// `tbox.deferred_or_residuals` and are materialised lazily by
@@ -458,10 +459,13 @@ pub fn apply_residual_gcis(ctx: &mut TableauContext<'_, '_, '_>, node: NodeId) -
     // Eager residuals only; the deferred `Or(_)` set is materialised
     // by `apply_deferred_or_residuals`. Skip membership is a
     // binary_search against the sorted `deferred_or_residuals`.
+    // #915: on a data value only those about data ranges.
+    let value = ctx.is_value_node(node);
     let pending: Vec<ConceptId> = tbox
         .residual_gcis
         .iter()
         .copied()
+        .filter(|&c| !value || tbox.values.tests_range(c, ctx.pool()))
         .filter(|c| {
             tbox.deferred_or_residuals
                 .binary_search_by_key(&c.index(), |d| d.index())
@@ -514,9 +518,12 @@ pub fn apply_deferred_or_residuals(
         let n = ctx.graph().node(node);
         let pool = ctx.pool();
         let labels = n.labels();
+        // #915: as in `apply_residual_gcis`.
+        let value = ctx.is_value_node(node);
         tbox.deferred_or_residuals
             .iter()
             .copied()
+            .filter(|&gci| !value || tbox.values.tests_range(gci, pool))
             .filter(|&gci| {
                 if labels.binary_search(&gci).is_ok() {
                     // The Or itself is already a label.

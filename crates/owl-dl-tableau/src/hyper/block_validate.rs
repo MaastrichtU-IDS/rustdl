@@ -513,7 +513,8 @@ impl HyperEngine<'_> {
         budget: &mut Budget,
     ) -> Option<Vec<Binding>> {
         let plan = self.match_plan(ci)?;
-        if !plan.x_classes.iter().all(|&c| self.has_ov(ov, node, c)) {
+        if self.spares_value(ci, node) || !plan.x_classes.iter().all(|&c| self.has_ov(ov, node, c))
+        {
             return Some(Vec::new());
         }
         let mut out = Vec::new();

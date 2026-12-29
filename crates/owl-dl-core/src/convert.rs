@@ -3983,8 +3983,7 @@ fn convert_ontology_body<A: ForIRI>(
     // symbol; the rest stay flagged (`universal_role_ordinary`). A no-op unless
     // `owl:topObjectProperty` is interned. Data properties are never folded: an IRI used
     // as both (outside OWL 2 DL) would turn a data axiom into a universal consequence.
-    // The early return comes first: the data-property walk visits every component, so
-    // it runs only when `owl:topObjectProperty` is interned.
+    let properties = property_iris(src);
     if !conversion_cut()
         && crate::top_bottom_roles::fold_enabled()
         && out
@@ -3992,9 +3991,12 @@ fn convert_ontology_body<A: ForIRI>(
             .role_id(crate::top_bottom_roles::OWL_TOP_OBJECT_PROPERTY)
             .is_some()
     {
-        let data_iris = data_property_iris(src);
-        crate::top_bottom_roles::fold_universal_role_uses(&mut out, &data_iris);
+        crate::top_bottom_roles::fold_universal_role_uses(&mut out, &properties.data);
     }
+    // #915. Also after a cut: the axioms converted so far are reasoned with.
+    let data = properties.data.iter().map(String::as_str);
+    let values = crate::ValueSort::new(&out.vocabulary, data, |p| properties.object.contains(p));
+    out.values = std::sync::Arc::new(values);
     out.axioms.sort();
     Ok(out)
 }
@@ -4178,26 +4180,37 @@ fn partial_aliases<A: ForIRI>(src: &SetOntology<A>) -> PartialAliases {
 /// Defined datatype IRI → the [`PARTIAL_NON_MAP_DATATYPES`] indices it stands for.
 type PartialAliases = std::collections::HashMap<String, std::collections::BTreeSet<usize>>;
 
-/// The IRIs the source uses as data properties, in ANY position: declarations, data
-/// axioms, and data restrictions inside class expressions (`DataSomeValuesFrom`,
-/// `DataMaxCardinality`, …), found by walking every component with horned-owl's
-/// visitor, which reports each typed `DataProperty`. #543's fold refuses any universal
-/// role among them: a role used as both (punning, outside OWL 2 DL) would otherwise have
-/// a data restriction folded as if on the universal object role.
-fn data_property_iris<A: ForIRI>(src: &SetOntology<A>) -> std::collections::BTreeSet<String> {
-    use horned_owl::model::DataProperty;
-    use horned_owl::visitor::immutable::{Visit, Walk};
-    struct Collect(std::collections::BTreeSet<String>);
-    impl<A: ForIRI> Visit<A> for Collect {
-        fn visit_data_property(&mut self, dp: &DataProperty<A>) {
-            self.0.insert(dp.0.as_ref().to_string());
+/// The IRIs the source uses as data properties and as object properties, in ANY position:
+/// declarations, axioms, and restrictions inside class expressions (`DataSomeValuesFrom`,
+/// `DataMaxCardinality`, …), found by walking every component with horned-owl's visitor,
+/// which reports each typed property. An IRI in both sets is outside OWL 2 DL; #543's fold
+/// refuses a universal role among the first set, or a data restriction would be folded as
+/// if on the universal object role. See also [`crate::ValueSort`].
+#[derive(Default)]
+struct PropertyIris {
+    data: std::collections::BTreeSet<String>,
+    object: std::collections::BTreeSet<String>,
+}
+
+impl<A: ForIRI> horned_owl::visitor::immutable::Visit<A> for PropertyIris {
+    fn visit_data_property(&mut self, p: &horned_owl::model::DataProperty<A>) {
+        if !self.data.contains(p.0.as_ref()) {
+            self.data.insert(p.0.as_ref().to_string());
         }
     }
-    let mut walk = Walk::new(Collect(std::collections::BTreeSet::new()));
+    fn visit_object_property(&mut self, p: &horned_owl::model::ObjectProperty<A>) {
+        if !self.object.contains(p.0.as_ref()) {
+            self.object.insert(p.0.as_ref().to_string());
+        }
+    }
+}
+
+fn property_iris<A: ForIRI>(src: &SetOntology<A>) -> PropertyIris {
+    let mut walk = horned_owl::visitor::immutable::Walk::new(PropertyIris::default());
     for c in src {
         walk.annotated_component(c);
     }
-    walk.into_visit().0
+    walk.into_visit()
 }
 
 /// `RUSTDL_INVERSE_PAIR_FUNC` — derive functionality across a declared inverse

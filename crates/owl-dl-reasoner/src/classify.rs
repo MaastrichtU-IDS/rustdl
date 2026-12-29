@@ -6121,6 +6121,35 @@ fn classify_top_down_internal_impl(
                     .iter()
                     .any(|s| prepared.data_counting_classes.contains(s)))
     };
+    // Classes whose wedge `Sat` the main tableau checks.
+    let needs_verify = |class_id: owl_dl_core::ClassId| {
+        let below_any = |set: &std::collections::HashSet<owl_dl_core::ClassId>| {
+            !set.is_empty()
+                && (set.contains(&class_id)
+                    || (closure.subsumers_of(class_id).iter()).any(|s| set.contains(s)))
+        };
+        // Same defect as `counts_data` one construct over (issue #49): the wedge does no
+        // NOMINAL counting either, so it reports `Sat` for a class whose `Min`/`Max` filler
+        // is bounded to finitely many individuals: `C ≡ {a₁…a_N}` + `B ≡ ≥(N+1) r.C` ⟹
+        // `B ⊑ ⊥` by pigeonhole. Measured: `classify` missed that while `rustdl sat B`
+        // decided it. Gated OFF by default pending a wall measurement; sound either way,
+        // since it only ever swaps a wedge `Sat` for the complete path.
+        let counts_nominals = || {
+            crate::nominal_counting_verify_enabled()
+                && below_any(&prepared.nominal_counting_classes)
+        };
+        // THE SAME DEFECT ONE CONSTRUCT FURTHER (issue #91): `A ⊑ ≤1 r.(B ⊓ C)` with
+        // `A ⊑ ≥2 r.(B ⊓ C)` makes `A` unsatisfiable (Konclude, HermiT, `rustdl sat A`),
+        // but `classify` reported `unsatisfiable: []`. The clausifier named the complex `≤`
+        // qualifier with only `Q ⊑ C`, so the wedge counted a name no node carried. Since
+        // #554 (`RUSTDL_MAX_QUALIFIER_COVER`, default ON) a `≤` qualifier gets `C ⊑ Q` and
+        // the wedge finds `A` itself; this probe stays as an independent second check.
+        let complex_qualifier = || {
+            crate::complex_qualifier_verify_enabled()
+                && below_any(&prepared.complex_qualifier_counting_classes)
+        };
+        verify_trusted_sat || counts_data(class_id) || counts_nominals() || complex_qualifier()
+    };
     let want_labels = |i: usize| {
         // #896: this model replaces the wedge's, or adds to it.
         if is_invalid(i) || counts_data(reported.class_id(i)) {
@@ -6175,41 +6204,8 @@ fn classify_top_down_internal_impl(
                     // #584: under `RUSTDL_CLASSIFY_VERIFY_REFUTATIONS`, every label
                     // `Sat` is verified (a cut verification is recorded as a cut
                     // probe, so it reads `incomplete`, never a silent "sat").
-                    let needs_verify = *origin != crate::LabelOrigin::SharedModel
-                        && (verify_trusted_sat
-                            || counts_data(class_id)
-                            // Same defect one construct over (issue #49): the wedge does
-                            // no NOMINAL counting either, so it reports `Sat` for a class
-                            // whose `Min`/`Max` filler is bounded to finitely many
-                            // individuals — `C ≡ {a₁…a_N}` + `B ≡ ≥(N+1) r.C` ⟹ `B ⊑ ⊥`
-                            // by pigeonhole. Measured: `classify` missed that while
-                            // `rustdl sat B` decided it. Gated OFF by default pending a
-                            // wall measurement; sound either way, since it only ever
-                            // swaps a wedge `Sat` for the complete path.
-                            || (crate::nominal_counting_verify_enabled()
-                                && !prepared.nominal_counting_classes.is_empty()
-                                && (prepared.nominal_counting_classes.contains(&class_id)
-                                    || closure
-                                        .subsumers_of(class_id)
-                                        .iter()
-                                        .any(|s| prepared.nominal_counting_classes.contains(s))))
-                            // THE SAME DEFECT ONE CONSTRUCT FURTHER (issue #91):
-                            // `A ⊑ ≤1 r.(B ⊓ C)` with `A ⊑ ≥2 r.(B ⊓ C)` makes `A`
-                            // unsatisfiable (Konclude, HermiT, `rustdl sat A`), but
-                            // `classify` reported `unsatisfiable: []`. The clausifier
-                            // named the complex `≤` qualifier with only `Q ⊑ C`, so the
-                            // wedge counted a name no node carried. Since #554
-                            // (`RUSTDL_MAX_QUALIFIER_COVER`, default ON) a `≤` qualifier
-                            // gets `C ⊑ Q` and the wedge finds `A` itself; this probe
-                            // stays as an independent second check.
-                            || (crate::complex_qualifier_verify_enabled()
-                                && !prepared.complex_qualifier_counting_classes.is_empty()
-                                && (prepared
-                                    .complex_qualifier_counting_classes
-                                    .contains(&class_id)
-                                    || closure.subsumers_of(class_id).iter().any(|s| {
-                                        prepared.complex_qualifier_counting_classes.contains(s)
-                                    }))));
+                    let needs_verify =
+                        *origin != crate::LabelOrigin::SharedModel && needs_verify(class_id);
                     if !needs_verify {
                         let by = match origin {
                             crate::LabelOrigin::ProvenRow => ProbeBy::ProvenRow,
@@ -6227,22 +6223,35 @@ fn classify_top_down_internal_impl(
                 Some(crate::LabelOracle::Invalid(_) | crate::LabelOracle::NoVerdict) | None => {}
             }
         }
-        let invalid = is_invalid(i);
+        let mut invalid = is_invalid(i);
         let started = invalid.then(Instant::now);
+        let mut uncovered = match label_cache.get(i) {
+            Some(crate::LabelOracle::Invalid(labels)) if labels.uncovered => Some(labels),
+            _ => None,
+        };
         let mut budget = unsat_probe_budget(per_pair_timeout);
         if invalid {
-            let Ok(b) = prepared.invalid_models.class_budget(
+            if let Ok(b) = prepared.invalid_models.class_budget(
                 class_id,
                 budget,
                 wedge_recheck_budget(),
                 global_deadline.is_some(),
-            ) else {
+                uncovered.is_some(),
+            ) {
+                budget = b;
+            } else {
                 record_cut_probe(&cut_probes, i, false, true);
                 prepared.invalid_models.note_undecided();
-                return Ok((i, true, ProbeBy::Tableau));
-            };
-            budget = b;
+                if let Some(labels) = uncovered.take() {
+                    (labels.settled).store(true, std::sync::atomic::Ordering::Relaxed);
+                    invalid = false;
+                }
+                if invalid || !needs_verify(class_id) {
+                    return Ok((i, true, ProbeBy::Tableau));
+                }
+            }
         }
+        let _charge = uncovered.map(|_| prepared.invalid_models.gap_retry());
         // Use effective_deadline so that a global wall-clock budget
         // bounds the unsat probe just as it bounds pair probes. The per-class
         // budget is additionally capped by `RUSTDL_UNSAT_PROBE_MS` (inert when
@@ -6979,7 +6988,9 @@ fn classify_top_down_internal_impl(
             // #896: here the main tableau's `Sat` need not be a model either, so an absent
             // label means nothing: ask every super the walk could not see, up to the
             // class's allowance.
-            if let Some(crate::LabelOracle::Invalid(old)) = label_cache.get(*cand) {
+            if let Some(crate::LabelOracle::Invalid(old)) = label_cache.get(*cand)
+                && !old.settled.load(std::sync::atomic::Ordering::Relaxed)
+            {
                 let unlimited = global_deadline.is_none() && per_pair_timeout.is_none();
                 let own_id = reported.class_id(*cand);
                 let own = closure.subsumers_count(own_id);
@@ -8035,7 +8046,7 @@ fn subsumes_via_tableau(
     // per-pair timeout and any global wall-clock deadline.
     let hyper_deadline = effective_deadline(global_deadline, per_pair_timeout);
     let wedge_start = Instant::now();
-    let (verdict, abox_blind, wedge_timeout) =
+    let (mut verdict, abox_blind, wedge_timeout) =
         prepared.hyper_decide_blind(sub, sup, hyper_deadline);
     let wedge_elapsed_ms = u64::try_from(wedge_start.elapsed().as_millis()).unwrap_or(u64::MAX);
     // ─── BEGIN report-position ↔ ClassId conversion boundary ─────────────
@@ -8059,6 +8070,21 @@ fn subsumes_via_tableau(
     stats.wedge_cost_histogram_ms[bucket] += 1;
     let mut was_fast_refuted = false;
     let mut counting_verified = false;
+    // #896: past the time for gaps the countermodel is used like any other, so that no more
+    // is lost than without the flag, and the pair is recorded as cut.
+    let mut uncovered = verdict == crate::HyperVerdict::UncoveredModel;
+    if uncovered {
+        let pairs = &prepared.invalid_models.pairs;
+        pairs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let limited = per_pair_timeout.is_some() || global_deadline.is_some();
+        if limited && !prepared.invalid_models.may_retry(sub, true) {
+            stats.timed_out_pairs += 1;
+            push_undecided_pair(stats, reported, sub, sup);
+            prepared.invalid_models.note_undecided();
+            verdict = crate::HyperVerdict::NotSubsumed;
+            uncovered = false;
+        }
+    }
     match verdict {
         crate::HyperVerdict::Subsumed => {
             stats.hyper_proven_pairs += 1;
@@ -8139,13 +8165,13 @@ fn subsumes_via_tableau(
             push_undecided_pair(stats, reported, sub, sup);
             return Ok(None);
         }
-        // #896: the countermodel is not a model, so the main tableau decides, unless
+        // #896: the countermodel is no evidence, so the main tableau decides, unless
         // such retries keep failing.
         crate::HyperVerdict::InvalidModel => {
             use std::sync::atomic::Ordering::Relaxed;
             let unlimited = per_pair_timeout.is_none() && global_deadline.is_none();
             prepared.invalid_models.pairs.fetch_add(1, Relaxed);
-            if !unlimited && !prepared.invalid_models.may_retry(sub) {
+            if !unlimited && !prepared.invalid_models.may_retry(sub, false) {
                 stats.timed_out_pairs += 1;
                 push_undecided_pair(stats, reported, sub, sup);
                 prepared.invalid_models.note_undecided();
@@ -8154,7 +8180,9 @@ fn subsumes_via_tableau(
         }
         _ => {}
     }
-    let retry_started = (verdict == crate::HyperVerdict::InvalidModel).then(Instant::now);
+    let _charge = uncovered.then(|| prepared.invalid_models.gap_retry());
+    let retry_started =
+        (uncovered || verdict == crate::HyperVerdict::InvalidModel).then(Instant::now);
     let note_cut = || {
         if let Some(started) = retry_started {
             prepared.invalid_models.note_cut(sub, started);

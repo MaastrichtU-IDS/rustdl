@@ -650,6 +650,58 @@ const GAPS: &[(&str, &str)] = &[
     ("RUSTDL_WEDGE_DISTRUST_GAPS", "1"),
 ];
 
+const ALL_GAPS: &[(&str, &str)] = &[
+    ("RUSTDL_WEDGE_DISTRUST_INVALID", "1"),
+    ("RUSTDL_WEDGE_DISTRUST_GAPS", "2"),
+];
+
+/// `A` starts an endless `s⁻`-chain of its own kind, and the functional `s` leads back over
+/// it. The graph cannot be judged. It has a node for `b`, which only `=2` counts as a gap.
+#[test]
+fn a_model_that_names_an_individual_is_not_trusted_at_the_second_level() {
+    let body = "SubObjectPropertyOf(:u ObjectInverseOf(:s))
+        SubClassOf(:A ObjectSomeValuesFrom(:u :A)) SubClassOf(:A ObjectAllValuesFrom(:s :B))
+        SubClassOf(:B ObjectMaxCardinality(1 :s)) SubClassOf(:B ObjectHasValue(:u :b))
+        SubClassOf(:B ObjectSomeValuesFrom(:s ObjectSomeValuesFrom(:s
+            ObjectIntersectionOf(:B ObjectSomeValuesFrom(:s :C)))))";
+    for env in [ON, GAPS] {
+        let v = classify("named", body, env);
+        assert!(!has(&v, "A", "C"), "{v}");
+    }
+    let v = classify("named", body, ALL_GAPS);
+    assert!(has(&v, "A", "C"), "{v}");
+    assert_eq!(v["incomplete"], false, "{v}");
+}
+
+/// With no time for them, the models are used as without the flag, and the result says
+/// that something was cut.
+#[test]
+fn gaps_not_asked_about_are_reported() {
+    let body = "FunctionalDataProperty(:d) SubClassOf(:X ObjectUnionOf(:Y :Z)) SubClassOf(:A :C)
+        SubClassOf(:A ObjectSomeValuesFrom(:r :B)) SubClassOf(ObjectSomeValuesFrom(:r :E) :D)
+        SubClassOf(:B ObjectUnionOf(:E DataMinCardinality(2 :d
+            DatatypeRestriction(xsd:integer xsd:minInclusive \"0\"^^xsd:integer))))";
+    let limited = ["--pair-timeout-ms", "60000"];
+    let ask = |ms| {
+        let none = ("RUSTDL_WEDGE_DISTRUST_GAPS_MS", ms);
+        run(
+            "classify",
+            "gap_cut",
+            body,
+            &limited,
+            &[GAPS[0], GAPS[1], none],
+        )
+    };
+    let v = ask("60000");
+    assert!(has(&v, "A", "D"), "{v}");
+    assert_eq!(v["incomplete"], false, "{v}");
+    let cut = ask("0");
+    assert_eq!(cut["incomplete"], true, "{cut}");
+    let without = run("classify", "gap_cut", body, &limited, ON);
+    assert_eq!(cut["direct_subsumptions"], without["direct_subsumptions"]);
+    assert_eq!(without["incomplete"], false, "{without}");
+}
+
 /// A model that passes the check is still no model of what the clauses leave out: here a
 /// definition with too many cases (deferred), and two values of a functional data property.
 #[test]

@@ -250,7 +250,7 @@ exits are right. `wedge_block_validation.unvalidatable` counts them and
 `wedge_block_validation.distrusted` says how many classes and pairs were dropped and
 how many of these stayed undecided.
 
-**What the clauses leave out (`RUSTDL_WEDGE_DISTRUST_GAPS=1`, default off).** A graph that
+**What the clauses leave out (`RUSTDL_WEDGE_DISTRUST_GAPS=1` or `=2`, default off).** A graph that
 passes the check, or that the check cannot judge, still says nothing about an axiom that
 is not in the clauses. With this flag beside `RUSTDL_WEDGE_DISTRUST_INVALID`, `classify`
 and the subsumption queries treat a `Sat` whose graph touches one of the gaps listed above
@@ -265,10 +265,16 @@ exactly if it is a label there.
 - *Data ranges*: touched if the graph has an edge of a property that some axiom asks
   a value of, or if a range is used outside a restriction. The clauses have no
   cardinality of data values at all, so an axiom with one is evaluated like a deferred one.
-- *Nominals*: touched if a node carries one. Without one, $M$ can be put beside any model
+- *Nominals* (only at `=2`): touched if a node carries one. Without one, $M$ can be put beside any model
   of the ontology, since every axiom but those of the next point is about one connected part.
 - *Everything else in the list* is touched by every graph, except the universal role:
   the main tableau does not know it either, so nothing would be gained by asking it.
+
+A nominal in a large ABox touches the model of nearly every class, and nearly all those
+models are right. So all retries for gaps in one run together get 2 s
+(`RUSTDL_WEDGE_DISTRUST_GAPS_MS`), those that decide included. After that the models are
+used as without the flag, and each class and pair not asked about is recorded as cut
+(`incomplete`). With no time limit on the run, this one does not apply either.
 
 `=any` treats every gap as touched. It exists to measure what telling them apart is worth.
 The consistency wedge is not covered; `relies_on_trusted_consistency` reports that one.

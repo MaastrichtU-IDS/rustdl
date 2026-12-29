@@ -72,6 +72,15 @@ fn scan<'a>(o: &'a InternalOntology, wedge: &Clausified<'_>) -> Scan<'a> {
     scan
 }
 
+/// Which [`gaps`] a [`GapCheck`] looks at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GapLevel {
+    AllButNominals,
+    All,
+    /// All, whatever the graph has.
+    EvenUntouched,
+}
+
 /// #896: which of the [`gaps`] can matter to one graph the wedge found.
 ///
 /// The argument: the graph satisfies the clauses, so its (unravelled) model `M`, where a
@@ -127,11 +136,14 @@ impl GapCheck {
         o: &InternalOntology,
         wedge: &Clausified<'_>,
         deferred: Deferred,
-        any_gap_counts: bool,
+        level: GapLevel,
     ) -> Option<Self> {
         let scan = scan(o, wedge);
         let mut gaps = scan.gaps;
         gaps.remove("universal role");
+        if level == GapLevel::AllButNominals {
+            gaps.remove("nominal");
+        }
         if gaps.is_empty() {
             return None;
         }
@@ -140,7 +152,7 @@ impl GapCheck {
         let count = u32::try_from(wedge.given.vocabulary.num_individuals()).unwrap_or(u32::MAX);
         let narrow = ["deferred clause", "nominal", "data range"];
         Some(Self {
-            always: any_gap_counts
+            always: level == GapLevel::EvenUntouched
                 || deferred.other
                 || scan.bare_key
                 || gaps.iter().any(|g| !narrow.contains(g)),
@@ -723,6 +735,10 @@ mod tests {
     /// Whether the gaps of `body` matter to a graph with these nodes (each a list of class
     /// names, `{a}` for a nominal) and edges of these roles.
     fn matters(body: &str, nodes: &[&[&str]], roles: &[&str]) -> bool {
+        matters_at(GapLevel::All, body, nodes, roles)
+    }
+
+    fn matters_at(level: GapLevel, body: &str, nodes: &[&[&str]], roles: &[&str]) -> bool {
         let o = convert(body);
         let (_, stats, deferred) = crate::clause::clausify_with_deferred(&o);
         let wedge = Clausified {
@@ -751,7 +767,7 @@ mod tests {
             .map(|r| v.role_id(&format!("http://t/{r}")).unwrap())
             .collect();
         let graph = Graph::new(nodes.iter().map(Vec::as_slice).collect(), roles);
-        GapCheck::new(&o, &wedge, deferred, false).is_some_and(|gaps| gaps.matters(&graph))
+        GapCheck::new(&o, &wedge, deferred, level).is_some_and(|gaps| gaps.matters(&graph))
     }
 
     const ORS: &str = "ObjectUnionOf(:Aa :Ab :Ac) ObjectUnionOf(:Ba :Bb :Bc)
@@ -809,7 +825,15 @@ mod tests {
     fn nominals_and_values_matter_where_the_graph_has_them() {
         let nominal = "SubClassOf(:A ObjectUnionOf(:B ObjectSomeValuesFrom(:r ObjectOneOf(:a))))";
         assert!(!matters(nominal, &[&["A", "B"]], &[]));
-        assert!(matters(nominal, &[&["A"], &["{a}"]], &["r"]));
+        let named: &[&[&str]] = &[&["A"], &["{a}"]];
+        assert!(matters(nominal, named, &["r"]));
+        assert!(!matters_at(
+            GapLevel::AllButNominals,
+            nominal,
+            named,
+            &["r"]
+        ));
+        assert!(matters_at(GapLevel::EvenUntouched, nominal, &[&[]], &[]));
         let value = format!(
             "SubClassOf(:A DataSomeValuesFrom(:d {RANGE})) SubClassOf(:B ObjectSomeValuesFrom(:r :B))"
         );

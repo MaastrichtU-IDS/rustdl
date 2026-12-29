@@ -1002,6 +1002,9 @@ pub struct SearchStats {
     /// #896: the `Sat` graph was found not to be a model, under
     /// `RUSTDL_WEDGE_DISTRUST_INVALID` (set by the reasoner; `false` with the flag off).
     pub invalid_model: bool,
+    /// #896: that graph touches something the clauses leave out, under
+    /// `RUSTDL_WEDGE_DISTRUST_GAPS` (set by the reasoner).
+    pub uncovered_model: bool,
     /// #667 D': the blind model touches an individual with `ABox` facts (set by the
     /// reasoner alongside `abox_blind`). Only such a model can change on the full `ABox`.
     pub dprime_relevant: bool,

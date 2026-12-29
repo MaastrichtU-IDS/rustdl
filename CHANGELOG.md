@@ -107,7 +107,8 @@ All notable changes to rustdl are documented here. Format is based on
   `SubClassOf(DataMaxCardinality(0 :d K) :T)` or `SubClassOf(DataMinCardinality(1 :d K) :T)`,
   and something else in the ontology limits or demands values of `:d`; also where
   `DataMaxCardinality(n :d K)` is one member of a union, a filler, or a superclass of a
-  complex class. `classify` can miss subclasses there, and gave no sign of it.
+  complex class; and where `DataMinCardinality(n :d K)` stands in such a place and something
+  follows from having any value of `:d`. `classify` can miss subclasses there, and gave no sign of it.
 - `subclass`, `sat` and the pairs that `classify` tests in the tableau now find what follows from a
   data value that only a count demands: `U ⊑ ≥1 d.K` with `≥1 d ⊑ T`, a domain on a
   super-property of `d`, or `∃d.K ⊑ T`. The tableau makes no node for such a value, so these rules

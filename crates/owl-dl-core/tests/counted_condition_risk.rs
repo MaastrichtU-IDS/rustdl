@@ -23,6 +23,7 @@ fn risk(body: &str) -> bool {
     let src = format!(
         "Prefix(:=<http://ex.org/t#>)\nPrefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)\n\
          Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n\
+         Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)\n\
          Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)\n\
          Ontology(<http://ex.org/t>\nDeclaration(DataProperty(:d)) Declaration(DataProperty(:e))\n\
          {body}\n)\n"
@@ -124,6 +125,40 @@ fn an_at_most_that_is_not_told_of_a_class_is_reported_where_a_value_is_demanded(
     ] {
         assert!(risk(&format!("{some} {body}")), "{body}");
     }
+}
+
+/// The wedge has no `≥n d.K`, so it misses what follows from having a value where only some
+/// cases of a class, or a filler, demand one.
+#[test]
+fn a_demand_that_is_not_told_of_a_class_is_reported_where_having_a_value_matters() {
+    let cases = "SubClassOf(:U ObjectUnionOf(:A :B)) SubClassOf(:A DataMinCardinality(1 :d $K))
+        SubClassOf(:B DataMinCardinality(2 :d $J))";
+    let filler = "SubClassOf(:U ObjectSomeValuesFrom(:r :V))
+        SubClassOf(:V DataMinCardinality(1 :d $K))";
+    for demand in [cases, filler] {
+        for rule in [
+            "SubClassOf(DataMinCardinality(1 :d) :T)",
+            "SubClassOf(DataSomeValuesFrom(:d rdfs:Literal) :T)",
+            "SubClassOf(owl:Thing ObjectUnionOf(:T DataMaxCardinality(0 :d)))",
+            "SubDataPropertyOf(:d :e) SubClassOf(DataMinCardinality(1 :e) :T)",
+        ] {
+            assert!(risk(&format!("{demand} {rule}")), "{demand} {rule}");
+        }
+        // Found: a domain, and what is asked of another property.
+        for rule in [
+            "DataPropertyDomain(:d :T)",
+            "SubClassOf(DataMinCardinality(1 :e) :T)",
+        ] {
+            assert!(!risk(&format!("{demand} {rule}")), "{demand} {rule}");
+        }
+    }
+    // No range: the count and the condition are both unqualified.
+    let bare = "SubClassOf(:U ObjectUnionOf(:A :B)) SubClassOf(:A DataMinCardinality(1 :d))
+        SubClassOf(:B DataMinCardinality(2 :d)) SubClassOf(DataMinCardinality(1 :d) :T)";
+    assert!(!risk(bare));
+    // Told of the class itself.
+    let told = "SubClassOf(:U DataMinCardinality(1 :d $K)) SubClassOf(DataMinCardinality(1 :d) :T)";
+    assert!(!risk(told));
 }
 
 /// Nothing to compare, or found by every engine.

@@ -6233,6 +6233,11 @@ struct CountFacts {
     /// The `≥n r.F` in a condition, and those demanded.
     asked_least: std::collections::HashSet<(crate::ir::RoleId, ConceptId)>,
     demanded_least: std::collections::HashSet<(crate::ir::RoleId, ConceptId)>,
+    /// A `≥n r.F` over a data range is demanded in [`Use::Loose`].
+    loose_least: bool,
+    /// Something follows from having a value: a condition `∃` or `≥n`, or an unqualified
+    /// `≤n` in [`Use::Loose`].
+    asked_value: bool,
     /// Something else demands a value: an `∃`, an assertion, or a condition `∀` or `≤n`.
     given: bool,
 }
@@ -6245,8 +6250,12 @@ struct CountFacts {
 /// `≥1 d.K ⊑ T`. The wedge has neither count, and the main tableau compares only some limits.
 /// The same question comes up without a condition where `≤n d.K` is one case of several, or
 /// demanded of a filler or a complex class: `U ⊑ ∃d.K` with `⊤ ⊑ T ⊔ ≤0 d.K` gives `U ⊑ T`.
-/// Not reported, since they are found: the same count demanded over the same property and
-/// range, and an unqualified count that no data range bears on.
+/// And the wedge has no `≥n d.K` at all, so it misses what follows from having a value where
+/// the demand is one case of several or on a filler: `U ⊑ A ⊔ B`, `A` and `B` each below
+/// some `≥n d.K`, `∃d.⊤ ⊑ T`.
+/// Not reported, since they are found: a `DataPropertyDomain` in that place, the same count
+/// demanded over the same property and range, and an unqualified count that no data range
+/// bears on.
 fn counted_condition_risk(out: &InternalOntology) -> bool {
     use crate::ir::Visit;
     use std::collections::{HashMap, HashSet};
@@ -6378,14 +6387,17 @@ fn counted_condition_risk(out: &InternalOntology) -> bool {
                     facts.demanded.insert((r.role_id(), *f));
                     if how == Use::Loose {
                         facts.loose.insert((r.role_id(), *f));
+                        facts.asked_value |= !keyed(*f);
                     }
                 }
                 ConceptExpr::Min(..) if asked => {
                     facts.asked_least.insert((r.role_id(), *f));
                     facts.limited = true;
+                    facts.asked_value = true;
                 }
                 ConceptExpr::Min(..) => {
                     facts.demanded_least.insert((r.role_id(), *f));
+                    facts.loose_least |= how == Use::Loose && keyed(*f);
                 }
                 ConceptExpr::All(..) => {
                     facts.filtered |= !asked;
@@ -6393,6 +6405,7 @@ fn counted_condition_risk(out: &InternalOntology) -> bool {
                 }
                 _ => {
                     facts.limited |= asked;
+                    facts.asked_value |= asked;
                     facts.given |= !asked;
                 }
             }
@@ -6439,6 +6452,8 @@ fn counted_condition_risk(out: &InternalOntology) -> bool {
         all.asked_least.extend(f.asked_least);
         all.demanded_least.extend(f.demanded_least);
         all.given |= f.given;
+        all.loose_least |= f.loose_least;
+        all.asked_value |= f.asked_value;
     }
     let least = |p: &CountFacts| {
         p.asked_least.iter().any(|least| {
@@ -6453,6 +6468,7 @@ fn counted_condition_risk(out: &InternalOntology) -> bool {
     joined.values().any(|p| {
         least(p)
             || loose(p)
+            || p.loose_least && p.asked_value
             || p.data
                 && p.asked.iter().any(|&(r, f)| {
                     let unqualified = !keyed(f);

@@ -332,6 +332,17 @@ impl RoleHierarchy {
             .map(|&i| srole(i as usize))
     }
 
+    /// All signed roles `s` with `sub ⊑ s` (reflexive, closed): the `s` for which
+    /// [`Self::is_signed_sub`] holds. Sorted by signed index.
+    ///
+    /// # Panics
+    /// Panics if `sub`'s id is out of range.
+    pub fn signed_super_roles(&self, sub: Role) -> impl Iterator<Item = Role> + '_ {
+        self.signed_super_closure[sidx(sub)]
+            .iter()
+            .map(|&i| srole(i as usize))
+    }
+
     /// True iff the closure contains an inclusion between DIFFERENT ids at
     /// DIFFERENT polarities — when false, a named edge read backwards can only
     /// match via the symmetric flag, and the cheaper pre-#177 trigger gating
@@ -388,6 +399,28 @@ mod tests {
         assert_eq!(h.sub_roles(r(2)), [r(0), r(1), r(2)].as_slice());
         assert!(h.is_sub_role(r(0), r(2)));
         assert!(!h.is_sub_role(r(2), r(0)));
+    }
+
+    #[test]
+    fn signed_super_roles_are_those_of_is_signed_sub() {
+        // 0 ⊑ 1 ⊑ 2⁻
+        let mut b = RoleHierarchyBuilder::with_roles(4);
+        b.add_sub_role(r(0), r(1));
+        b.add_signed_sub_role(Role::named(r(1)), Role::inverse(r(2)));
+        let h = b.build();
+        let all = (0..4).flat_map(|i| [Role::named(r(i)), Role::inverse(r(i))]);
+        for sub in all.clone() {
+            let listed: Vec<Role> = h.signed_super_roles(sub).collect();
+            for sup in all.clone() {
+                assert_eq!(
+                    listed.contains(&sup),
+                    h.is_signed_sub(sub, sup),
+                    "{sub:?} {sup:?}"
+                );
+            }
+        }
+        let of_0: Vec<Role> = h.signed_super_roles(Role::named(r(0))).collect();
+        assert!(of_0.contains(&Role::inverse(r(2))));
     }
 
     #[test]

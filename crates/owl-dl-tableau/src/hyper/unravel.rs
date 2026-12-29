@@ -22,7 +22,7 @@
 use super::block_validate::{Budget, ValidateIndex};
 use super::{Atom, ClauseMatchPlan, HNode, HyperEngine, Role, Var, X, role_matches};
 use smallvec::{SmallVec, smallvec};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 mod view;
 
@@ -76,11 +76,6 @@ struct Walk<'e, 'c> {
     needs: Vec<usize>,
     /// For each node, the clauses that can be broken with their centre there.
     todo: Vec<Vec<usize>>,
-    /// The clauses with no class atom at the centre (domains and ranges, mostly) whose
-    /// first role atom an edge of this role matches.
-    by_edge: HashMap<Role, Vec<usize>>,
-    /// Those of them with no role atom to go by.
-    everywhere: Vec<usize>,
     budget: Budget,
 }
 
@@ -102,13 +97,6 @@ impl HyperEngine<'_> {
             links: (0..self.nodes.len()).map(|_| None).collect(),
             needs: vec![0; self.nodes.len()],
             todo: vec![Vec::new(); self.nodes.len()],
-            by_edge: HashMap::new(),
-            everywhere: ix
-                .parts()
-                .flat_map(ValidateIndex::unanchored)
-                .copied()
-                .filter(|&ci| self.first_role(ci).is_none())
-                .collect(),
             budget,
         };
         match walk.run(ix) {
@@ -121,13 +109,6 @@ impl HyperEngine<'_> {
 
     fn is_live(&self, n: HNode) -> bool {
         self.resolve_ro(n) == n && !self.nodes[n.index()].pruned
-    }
-
-    /// The role of the first atom matched for clause `ci`, seen from the centre.
-    fn first_role(&self, ci: usize) -> Option<Role> {
-        let plan = self.match_plan(ci)?;
-        let (role, from, _) = plan.role_atoms[*plan.order.first()?];
-        (from == X).then_some(role)
     }
 
     fn tree_parent(&self, n: HNode) -> Option<HNode> {
@@ -298,17 +279,10 @@ impl Walk<'_, '_> {
         }
         roles.sort_unstable();
         roles.dedup();
-        let mut todo = self.everywhere.clone();
-        for &r in &roles {
-            let hier = e.sub_roles.as_ref();
-            todo.extend_from_slice(self.by_edge.entry(r).or_insert_with(|| {
-                let all = ix.parts().flat_map(ValidateIndex::unanchored).copied();
-                all.filter(|&ci| e.first_role(ci).is_some_and(|w| role_matches(r, w, hier)))
-                    .collect()
-            }));
-        }
+        let mut todo = Vec::new();
         let data = &e.nodes[t.index()];
         for part in ix.parts() {
+            part.unanchored(&roles, e.sub_roles.as_ref(), &mut todo);
             todo.extend(part.anchored(&data.labels));
         }
         todo.sort_unstable();

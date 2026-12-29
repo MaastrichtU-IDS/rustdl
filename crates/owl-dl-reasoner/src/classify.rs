@@ -6112,9 +6112,18 @@ fn classify_top_down_internal_impl(
     // entailed same-tier (or later-tier) super never gets the pair asked, with nothing
     // counted (`p1.ofn` under `RUSTDL_CLASSIFY_WEDGE_IF_BOUND=0`).
     let is_invalid = |i: usize| matches!(label_cache.get(i), Some(crate::LabelOracle::Invalid(_)));
+    // Classes whose wedge `Sat` counted no data values.
+    let counts_data = |class_id: owl_dl_core::ClassId| {
+        !prepared.data_counting_classes.is_empty()
+            && (prepared.data_counting_classes.contains(&class_id)
+                || closure
+                    .subsumers_of(class_id)
+                    .iter()
+                    .any(|s| prepared.data_counting_classes.contains(s)))
+    };
     let want_labels = |i: usize| {
-        // #896: this model replaces the wedge's.
-        if is_invalid(i) {
+        // #896: this model replaces the wedge's, or adds to it.
+        if is_invalid(i) || counts_data(reported.class_id(i)) {
             return true;
         }
         tableau_labels_on
@@ -6168,12 +6177,7 @@ fn classify_top_down_internal_impl(
                     // probe, so it reads `incomplete`, never a silent "sat").
                     let needs_verify = *origin != crate::LabelOrigin::SharedModel
                         && (verify_trusted_sat
-                            || (!prepared.data_counting_classes.is_empty()
-                            && (prepared.data_counting_classes.contains(&class_id)
-                                || closure
-                                    .subsumers_of(class_id)
-                                    .iter()
-                                    .any(|s| prepared.data_counting_classes.contains(s))))
+                            || counts_data(class_id)
                             // Same defect one construct over (issue #49): the wedge does
                             // no NOMINAL counting either, so it reports `Sat` for a class
                             // whose `Min`/`Max` filler is bounded to finitely many
@@ -6362,6 +6366,20 @@ fn classify_top_down_internal_impl(
                     origin: crate::LabelOrigin::MainTableau,
                 };
             }
+        }
+    }
+    // Where the wedge counted no data values, its labels can lack an entailed class, and
+    // pruning by them never asks that pair (`counting_relevant`, which would answer it, is
+    // read only for the pairs asked). The main tableau's labels only add candidates.
+    for (i, labels) in tableau_labels
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+    {
+        if counts_data(reported.class_id(*i))
+            && let Some(crate::LabelOracle::Sat { labels: known, .. }) = label_cache.get_mut(*i)
+        {
+            known.extend(labels.iter().copied());
         }
     }
     stats.unsat_probe_wall_ms = elapsed_ms(t_unsat_probe);
@@ -6927,9 +6945,15 @@ fn classify_top_down_internal_impl(
         // labels instead (collected by the per-class unsat probe). #584: under
         // `RUSTDL_CLASSIFY_VERIFY_REFUTATIONS` a class whose wedge `Sat` was verified
         // has both; its tableau labels supersede the unverified wedge label.
-        let tableau_labels = tableau_labels
+        let mut tableau_labels = tableau_labels
             .into_inner()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Not for a class that counts data values: its entry in `label_cache` holds both
+        // sets by now, and a superclass that only the wedge saw must be asked too.
+        tableau_labels.retain(|(cand, _)| {
+            !counts_data(reported.class_id(*cand))
+                || !matches!(label_cache.get(*cand), Some(crate::LabelOracle::Sat { .. }))
+        });
         let has_tableau_labels: std::collections::HashSet<usize> =
             tableau_labels.iter().map(|(cand, _)| *cand).collect();
         for cand in 0..n {

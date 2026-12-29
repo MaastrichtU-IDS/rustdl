@@ -79,7 +79,13 @@ All notable changes to rustdl are documented here. Format is based on
   The main tableau decides instead, and a cut is reported as `incomplete`. This finds
   subsumptions and empty classes that are otherwise missed without a sign (#896). `=2`
   also checks models the block check cannot judge (#892), which can be slow. Ontologies
-  with nominals can still lose answers at either level.
+  with nominals can still lose answers at either level. Before the main tableau is asked,
+  the hypertableau searches once more, with a limit, without the blocks that broke its
+  model. That answer is used only if it is a contradiction, or a model that passes the
+  check of an ontology that its clauses state in full (`RUSTDL_WEDGE_INVALID_REPAIR=0`
+  turns this off). `repaired` in `wedge_block_validation` counts those. The check itself no longer
+  matches the domain and range axioms of every property at every node. The text output of
+  `classify` now also says how many models the check could not judge.
 
 ### Fixed
 - `classify --saturation-only` could leave out a subsumption that follows from a union, and which one
@@ -90,6 +96,10 @@ All notable changes to rustdl are documented here. Format is based on
   that all of `A` is in one of them. Before, only the other engines did, so
   `--saturation-only` left these out. Members that are not named classes are still left to the others.
 - With `RUSTDL_SAT_INVERSE=1`, `E ⊓ F ⊑ ∀R.D` is used as `E ⊑ ∀R.D` is.
+- `classify` no longer misses superclasses of a class that needs several values of a data
+  property, where they follow from counting the values of a data range. It asked the main
+  tableau for the class but went on to discard candidate superclasses by the hypertableau's
+  model, which does not count data values.
 - `property-values`, `realize --properties` and Python's `materialize_*` no longer list edges of the
   internal helper roles (`urn:rustdl-aux-role:…`) that a chain of three or more properties is split into.
 - `consistent` and `classify` find inconsistencies, and `realize` finds types, that travel

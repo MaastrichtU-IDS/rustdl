@@ -6914,6 +6914,14 @@ impl Drop for HyperCache {
 pub(crate) struct HyperCache {
     /// #896 [`wedge_distrust_invalid_enabled`], read once.
     distrust_invalid: bool,
+    /// #896: that, and [`owl_dl_tableau::wedge_invalid_repair_enabled`].
+    repair_invalid: bool,
+    /// #896: a graph that satisfies the clauses is a model of the ontology
+    /// ([`clauses_cover`]). Read only with `repair_invalid`.
+    clauses_cover: bool,
+    /// #896: the nodes of the class models the repair found, `None` without it or where
+    /// such a graph need not be a model.
+    verified_nodes: Option<std::sync::Arc<owl_dl_tableau::hyper::VerifiedNodes>>,
     /// #896 [`owl_dl_tableau::wedge_check_unravelling_enabled`], read once. Off where the
     /// engines are blind to the role hierarchy.
     check_unravelling: bool,
@@ -7220,6 +7228,37 @@ fn build_value_disjoint(
     values
 }
 
+/// #896: whether a graph that satisfies the wedge's clauses is a model of the ontology
+/// ([`owl_dl_core::clause_coverage`]). Where it need not be, the main tableau can still
+/// find what the clauses miss, so a repaired `Sat` must not stand in for it.
+fn clauses_cover(
+    enc: &owl_dl_core::nonsimple::Encoded<'_>,
+    given: &InternalOntology,
+    stats: &owl_dl_core::clause::ClauseStats,
+    hierarchy: bool,
+    individuals: bool,
+) -> bool {
+    let o = enc.ontology();
+    let gaps = owl_dl_core::clause_coverage::gaps(
+        o,
+        &owl_dl_core::clause_coverage::Clausified {
+            given,
+            stats,
+            complex_disjoint: o
+                .complex_disjoint
+                .unwrap_or_else(owl_dl_core::clause::complex_disjoint_clausify_enabled),
+            chains: enc.marker(),
+            hierarchy,
+            skips_disjunctions: tautology_skip_enabled(),
+            individuals,
+        },
+    );
+    if !gaps.is_empty() && std::env::var_os("RUSTDL_TRACE").is_some() {
+        eprintln!("wedge: a repaired model is not enough here: {gaps:?}");
+    }
+    gaps.is_empty()
+}
+
 /// Whether a classify wedge without Layer A misses something of the role hierarchy: it
 /// relates at least one role to another (its signed closure exceeds the reflexive one).
 fn blind_to_hierarchy(layer_a: bool, sub_roles: &RoleHierarchy) -> bool {
@@ -7251,6 +7290,9 @@ impl HyperCache {
             engine.enable_unravelling_check();
         } else if self.distrust_invalid {
             engine.enable_block_validation();
+        }
+        if self.repair_invalid {
+            engine.enable_invalid_repair(self.clauses_cover);
         }
     }
 
@@ -7402,7 +7444,23 @@ impl HyperCache {
             }
         }
         let (base, clause_stats) = owl_dl_core::clause::clausify_with_stats(&internal);
+        // Build the role hierarchy from the clausified ontology so
+        // `domain(p⁻, C)` and symmetric-role domain/range fire on generated
+        // successors in the classify subsumption oracle. The hierarchy is built
+        // after clausification so that role ids are fully populated and match
+        // the role atoms in `clauses`. Stored in the cache and passed into
+        // every `decide` / `classify_labels` engine.
+        let sub_roles = build_role_hierarchy(&internal);
+        // #128: the base index and the per-probe engines MUST use the same gate, or
+        // the index is hierarchy-aware while matching is not (or vice versa).
+        let layer_a = classify_role_hierarchy_enabled() && layer_a_affordable(&sub_roles);
         let deferred_clauses = clause_stats.deferred;
+        let repair_invalid =
+            wedge_distrust_invalid_enabled() && owl_dl_tableau::wedge_invalid_repair_enabled();
+        let clauses_cover = repair_invalid && {
+            let reads_hierarchy = !blind_to_hierarchy(layer_a, &sub_roles);
+            clauses_cover(enc, &internal, &clause_stats, reads_hierarchy, false)
+        };
         // #533: a pushed fact the clausifier deferred is not in the wedge either.
         let abox_unfed = abox_unfed || (!abox_fed.is_empty() && clause_stats.deferred > 0);
         internal.axioms.truncate(n_axioms);
@@ -7546,13 +7604,6 @@ impl HyperCache {
             &mut clauses,
             &mut next_fresh,
         );
-        // Build the role hierarchy from the clausified ontology so
-        // `domain(p⁻, C)` and symmetric-role domain/range fire on generated
-        // successors in the classify subsumption oracle. The hierarchy is built
-        // after clausification so that role ids are fully populated and match
-        // the role atoms in `clauses`. Stored in the cache and passed into
-        // every `decide` / `classify_labels` engine.
-        let sub_roles = build_role_hierarchy(&internal);
         // Pre-build the trigger indexes and disjoint-pair set once from
         // the base clause slice, then pre-apply the Q-clause delta so
         // `classify_labels` probes need zero per-probe index work.
@@ -7576,9 +7627,6 @@ impl HyperCache {
         // When SP1.1 is OFF the hierarchy is not threaded into the classify oracle,
         // so build without it (matches pre-SP1.1 behavior and avoids the ~2× wall).
         let amortize_idx = classify_amortize_idx_enabled();
-        // #128: the base index and the per-probe engines MUST use the same gate, or
-        // the index is hierarchy-aware while matching is not (or vice versa).
-        let layer_a = classify_role_hierarchy_enabled() && layer_a_affordable(&sub_roles);
         let idx_hier = if layer_a { Some(&sub_roles) } else { None };
         let mut base_indexes_inner =
             owl_dl_tableau::hyper::build_clause_indexes(&clauses, idx_hier);
@@ -7665,6 +7713,10 @@ impl HyperCache {
             sup_neg,
             fresh_q,
             distrust_invalid: wedge_distrust_invalid_enabled(),
+            repair_invalid,
+            clauses_cover,
+            verified_nodes: clauses_cover
+                .then(|| std::sync::Arc::new(owl_dl_tableau::hyper::VerifiedNodes::new(fresh_q))),
             check_unravelling: owl_dl_tableau::wedge_check_unravelling_enabled()
                 && !blind_to_hierarchy(layer_a, &sub_roles),
             recheck_flagged: wedge_recheck_flagged_enabled(),
@@ -8416,6 +8468,9 @@ impl HyperCache {
                     engine.enable_block_validation();
                 }
                 self.check_model(&mut engine);
+                if let Some(nodes) = &self.verified_nodes {
+                    engine.share_verified_nodes(std::sync::Arc::clone(nodes), c);
+                }
                 engine
             },
             HYPER_WEDGE_DEPTH,
@@ -8461,7 +8516,12 @@ impl HyperCache {
                         } else {
                             Vec::new()
                         };
+                        // #896: labels borrowed from another class's model come with this
+                        // engine's own graph, but both graphs are free of nominals then:
+                        // a nominal is a gap in [`clauses_cover`], without which nothing
+                        // is lent. So neither model is blind.
                         let abox_blind = self.sat_is_abox_blind(&engine);
+                        debug_assert!(!abox_blind || self.verified_nodes.is_none());
                         if abox_blind && let Some(dp) = self.dprime_for(&engine) {
                             match dp.probe(&[c], self.hard_deadline) {
                                 Some(DPrimeAnswer {
@@ -9539,6 +9599,8 @@ pub(crate) struct ConsistencyCache {
     invalid_model: std::sync::atomic::AtomicBool,
     /// #896, as [`HyperCache`]'s. These engines always have the role hierarchy.
     distrust_invalid: bool,
+    /// #896: whether to repair, and if so [`clauses_cover`].
+    repair_invalid: Option<bool>,
     check_unravelling: bool,
     /// The deeper guarded pass found a candidate requiring #661 verification.
     /// Never a consistency verdict, and only valid for this exact input.
@@ -9589,6 +9651,9 @@ impl ConsistencyCache {
 
         let (mut clauses, clause_stats) = owl_dl_core::clause::clausify_with_stats(&internal);
         let deferred_clauses = clause_stats.deferred;
+        let distrust_invalid = wedge_distrust_invalid_enabled();
+        let repair_invalid = (distrust_invalid && owl_dl_tableau::wedge_invalid_repair_enabled())
+            .then(|| clauses_cover(enc, &internal, &clause_stats, true, true));
         // DifferentIndividuals → `{a}⊓{b}⊑⊥` disjointness clauses (the
         // SAME mechanism the classify wedge uses; never engine `neq`).
         push_different_individuals_disjoint(&internal, num_classes, &mut clauses);
@@ -9656,7 +9721,8 @@ impl ConsistencyCache {
             refire_cut: std::sync::atomic::AtomicBool::new(false),
             blocks_rejected: std::sync::atomic::AtomicU64::new(0),
             invalid_model: std::sync::atomic::AtomicBool::new(false),
-            distrust_invalid: wedge_distrust_invalid_enabled(),
+            distrust_invalid,
+            repair_invalid,
             check_unravelling: owl_dl_tableau::wedge_check_unravelling_enabled(),
             retry_candidate: std::sync::OnceLock::new(),
             hard_deadline: None,
@@ -9872,6 +9938,9 @@ impl ConsistencyCache {
             engine.enable_unravelling_check();
         } else if self.distrust_invalid {
             engine.enable_block_validation();
+        }
+        if let Some(clauses_cover) = self.repair_invalid {
+            engine.enable_invalid_repair(clauses_cover);
         }
     }
 

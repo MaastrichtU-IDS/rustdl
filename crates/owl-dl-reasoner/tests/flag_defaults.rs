@@ -399,6 +399,12 @@ fn expected() -> Vec<FlagRow> {
             owl_dl_tableau::wedge_distrust_invalid_enabled,
             false,
         ),
+        // Under it only: look for a model before the main tableau is asked.
+        (
+            "RUSTDL_WEDGE_INVALID_REPAIR",
+            owl_dl_tableau::wedge_invalid_repair_enabled,
+            true,
+        ),
         // Its level 2.
         (
             "RUSTDL_WEDGE_DISTRUST_INVALID",

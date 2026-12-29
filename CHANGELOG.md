@@ -16,6 +16,14 @@ All notable changes to rustdl are documented here. Format is based on
   found stays. It does not change `completeness_guaranteed`. A command without a time limit can
   take minutes longer on an ontology made of many independent choices; `consistent` without one
   uses a sixteenth of the bounds, so that it takes some seconds there, not minutes.
+- Experimental, off by default: `RUSTDL_SAT_UNION=1` makes the saturation engine rule out members of
+  a union (`C ⊑ D₁ ⊔ D₂`, also from domains, ranges and covering axioms), by a clash or by trying the case.
+  It turns on what `RUSTDL_SAT_INVERSE=1` does as well, and also helps ontologies without inverse roles.
+  On full Uberon, `classify --saturation-only` then finds 165 of the 169 subsumptions and 486 of the
+  495 empty classes it misses, for about 8 minutes of CPU and 3.1 GB. It keeps to the same
+  time limit and bounds. If it stops early, or if the ontology is so large that it splits
+  unions only for the classes and not for their successors, a note and the new `saturation_union_cuts` of the
+  JSON outputs say so. It does not change `completeness_guaranteed`.
 - SWRL rules are applied, by every command and in every input syntax, as DL-safe rules: their
   variables range over the named individuals. Class, object property, `sameAs`,
   `differentFrom` and data property atoms are supported. A rule with a built-in atom, or

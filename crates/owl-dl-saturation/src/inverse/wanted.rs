@@ -57,6 +57,9 @@ struct Analysis {
     /// `(base, class, whether the context is the class itself)`.
     todo: Vec<(u32, u32, bool)>,
     new_all: Vec<u32>,
+    /// Sources of unions of which at most one member cannot be ruled out: what is left is
+    /// of use to a class.
+    sources: Vec<u32>,
 }
 
 impl Analysis {
@@ -129,6 +132,7 @@ impl Round<'_> {
             bases: vec![0; n],
             todo: Vec::new(),
             new_all: Vec::new(),
+            sources: Vec::new(),
         };
         let can_have: Vec<u32> = classes
             .clone()
@@ -198,7 +202,22 @@ impl Round<'_> {
                     return None;
                 }
             }
-            if a.new_all.is_empty() {
+            // A union is of use where its members can be ruled out: all, and it can empty a
+            // context, or all but one.
+            let (decidable, everywhere) = self.decidable(|g| a.pushed.anywhere(g));
+            let mut sources: Vec<u32> = Vec::new();
+            for i in decidable.ones() {
+                sources.push(self.cases.all[i].source);
+            }
+            sources.sort_unstable();
+            sources.dedup();
+            let grew = sources != a.sources;
+            a.sources = sources;
+            for g in everywhere {
+                a.want_everywhere(g);
+            }
+            if a.new_all.is_empty() && !grew {
+                self.unions_wanted(&decidable);
                 break;
             }
         }
@@ -225,6 +244,7 @@ impl Round<'_> {
             .chain(&self.unguarded)
             .map(|&(_, h)| h)
             .collect();
+        heads.extend(self.cases.all.iter().flat_map(|u| u.members.iter()));
         heads.sort_unstable();
         heads.dedup();
         let mut todo: Vec<u32> = Vec::new();
@@ -302,6 +322,7 @@ impl Round<'_> {
         let mut todo: Vec<usize> = (0..self.engine.num_total_classes)
             .filter(|g| is_result(g) || a.pushed.all.contains(*g))
             .collect();
+        todo.extend(a.sources.iter().map(|&g| g as usize));
         a.class.all.extend(todo.iter().copied());
         while let Some(d) = todo.pop() {
             for &t in &a.conjunctions[d] {

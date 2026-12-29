@@ -1062,7 +1062,10 @@ pub fn clause_deferred_census<A: horned_owl::model::ForIRI>(
     Ok(owl_dl_core::clause::deferred_census(&internal))
 }
 
-pub use owl_dl_saturation::{inverse_cuts as saturation_inverse_cuts, sat_inverse_enabled};
+pub use owl_dl_saturation::{
+    UnionCuts, inverse_cuts as saturation_inverse_cuts, sat_contexts_enabled, sat_inverse_enabled,
+    sat_union_enabled, union_cuts as saturation_union_cuts,
+};
 pub use owl_dl_tableau::hyper::{HyperResult, SearchStats};
 pub use owl_dl_tableau::unencoded_chain_block_sats;
 pub use owl_dl_tableau::{

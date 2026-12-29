@@ -3,6 +3,7 @@
 # id: ME2
 # base: 05a8d479f12d6b8d3b7d6e0cfb89b17f942bf752
 # rebased: from a5a2e0636f0624f40dbc24f558e2d83c38be37cc (RUSTDL_SAT_INVERSE, by hand): same fault; two context lines more
+# rebased: from 0d6eef394f (RUSTDL_SAT_UNION, by hand): same fault; the context of the last hunk is new
 # layer: EL saturation entry points (owl-dl-saturation), process-global state
 # reopens: state leaking across ontologies in one process (a memo keyed by class count)
 # env: -
@@ -15,7 +16,7 @@
 #       (classify with a global budget takes saturate_with_deadline instead).
 --- a/crates/owl-dl-saturation/src/lib.rs	2026-11-03 18:30:25.775157339 +0000
 +++ b/crates/owl-dl-saturation/src/lib.rs	2026-11-03 18:30:25.911158807 +0000
-@@ -305,9 +305,30 @@
+@@ -641,9 +641,30 @@
  /// pushed onto a worklist; the loop pops and fires *only* the rules
  /// that depend on that specific fact. Replaces the previous
  /// full-table sweep on each fixed-point iteration.
@@ -47,13 +48,13 @@
  }
  
  /// How many units of work happen between two `Instant::now()` reads in
-@@ -335,6 +356,9 @@
+@@ -675,6 +696,9 @@
      let Some(deadline) = deadline else {
          return (saturate(internal), false);
      };
 +    if let Some(s) = me2_get(internal.vocabulary.num_classes()) {
 +        return (s, false);
 +    }
-     let rewritten = inverse_input(internal, false);
-     let internal = rewritten.as_ref().unwrap_or(internal);
-     let n = internal.vocabulary.num_classes();
+     let run = |input: &Input<'_>| {
+         let internal = &*input.internal;
+         let n = internal.vocabulary.num_classes();

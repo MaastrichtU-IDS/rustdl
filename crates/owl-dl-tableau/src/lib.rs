@@ -9566,6 +9566,13 @@ pub fn wedge_distrust_gaps() -> Option<owl_dl_core::clause_coverage::GapLevel> {
     }
 }
 
+/// Whether [`wedge_distrust_gaps`] also drops what the block check could not judge.
+#[must_use]
+pub fn wedge_distrust_unjudged_enabled() -> bool {
+    use owl_dl_core::clause_coverage::GapLevel::AllAndUnjudged;
+    wedge_distrust_gaps() == Some(AllAndUnjudged)
+}
+
 /// Whether [`wedge_distrust_gaps`] is on.
 #[must_use]
 pub fn wedge_distrust_gaps_enabled() -> bool {

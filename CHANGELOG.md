@@ -89,11 +89,12 @@ All notable changes to rustdl are documented here. Format is based on
 - `RUSTDL_WEDGE_DISTRUST_GAPS=1` (off by default, used with `RUSTDL_WEDGE_DISTRUST_INVALID`)
   also lets the main tableau decide where the hypertableau's model touches something that
   its clauses leave out, such as an axiom with too many cases or a data range. `=2` adds
-  nominals, `=3` also models that the block check cannot judge. These retries get 2 s per run in all; what is not asked by then is reported as
-  `incomplete`. `uncovered` in `wedge_block_validation` counts those models.
+  nominals, `=3` also models that the block check cannot judge. These retries get 2 s per
+  run in all; what is not asked by then is reported as `incomplete`. `uncovered` in
+  `wedge_block_validation` counts those models.
 - `RUSTDL_ID_SHALLOW_MATCHES=N` (off by default): the first, shallow searches for a class
-  pair end after `N` clause matches instead of 5 ms. Which search answers no longer depends
-  on the machine's load, so a run that no time limit cuts gives the same answer again.
+  pair end after `N` clause matches instead of 5 ms, so the machine's load no longer
+  chooses which of these searches answers. The limits per pair and per run still count time.
 
 ### Fixed
 - `classify` no longer misses superclasses of a class that needs several values of a data

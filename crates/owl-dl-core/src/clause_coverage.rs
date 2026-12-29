@@ -239,7 +239,10 @@ impl GapCheck {
     /// Whether `c` might hold at a node with these labels.
     fn may(&self, c: ConceptId, n: &[ClassId], g: &Graph<'_>) -> bool {
         crate::nesting::deep(|| match self.deferred.pool.get(c) {
-            ConceptExpr::Top | ConceptExpr::All(..) | ConceptExpr::Max(..) => true,
+            ConceptExpr::Top
+            | ConceptExpr::All(..)
+            | ConceptExpr::Max(..)
+            | ConceptExpr::Min(0, ..) => true,
             ConceptExpr::Bot => false,
             ConceptExpr::Atomic(a) => self.keys.contains(a) || n.contains(a),
             ConceptExpr::Nominal(i) => n.contains(&ClassId::new(self.nominals.start + i.index())),
@@ -247,7 +250,6 @@ impl GapCheck {
             ConceptExpr::And(ds) => ds.iter().all(|&d| self.may(d, n, g)),
             ConceptExpr::Or(ds) => ds.iter().any(|&d| self.may(d, n, g)),
             ConceptExpr::SelfRestriction(_) => !g.roles.is_empty(),
-            ConceptExpr::Min(0, ..) => true,
             ConceptExpr::Some(_, d) | ConceptExpr::Min(_, _, d) => {
                 !g.roles.is_empty() && !self.is_key(*d) && self.somewhere(*d, false, g)
             }
@@ -757,16 +759,22 @@ mod tests {
             if let Some(i) = name.strip_prefix('{') {
                 let i = v
                     .individual_id(&format!("http://t/{}", i.trim_end_matches('}')))
-                    .unwrap();
-                ClassId::new(u32::try_from(v.num_classes()).unwrap() + i.index())
+                    .expect("in the test ontology");
+                ClassId::new(
+                    u32::try_from(v.num_classes()).expect("in the test ontology") + i.index(),
+                )
             } else {
-                v.class_id(&format!("http://t/{name}")).unwrap()
+                v.class_id(&format!("http://t/{name}"))
+                    .expect("in the test ontology")
             }
         };
         let nodes: Vec<Vec<ClassId>> = nodes.iter().map(|n| n.iter().map(id).collect()).collect();
         let roles = roles
             .iter()
-            .map(|r| v.role_id(&format!("http://t/{r}")).unwrap())
+            .map(|r| {
+                v.role_id(&format!("http://t/{r}"))
+                    .expect("in the test ontology")
+            })
             .collect();
         let graph = Graph::new(nodes.iter().map(Vec::as_slice).collect(), roles);
         GapCheck::new(&o, &wedge, deferred, level).is_some_and(|gaps| gaps.matters(&graph))
@@ -821,6 +829,32 @@ mod tests {
             &[&["Aa", "Ba", "Ca", "Da", "E"]],
             &[]
         ));
+    }
+
+    /// The labels say nothing of a data range, so neither it nor its complement is certain.
+    #[test]
+    fn a_data_range_is_neither_seen_nor_excluded() {
+        let (a, b) = (ClassId::new(0), ClassId::new(1));
+        let mut pool = crate::ir::ConceptPool::default();
+        let (key, class) = (pool.atomic(a), pool.atomic(b));
+        let (not_key, not_class) = (pool.not(key), pool.not(class));
+        let check = GapCheck {
+            always: false,
+            deferred: Deferred {
+                pool,
+                ..Deferred::default()
+            },
+            ranged: HashSet::new(),
+            nominals: 2..2,
+            nominal_gap: false,
+            keys: HashSet::from([a]),
+        };
+        let node: &[ClassId] = &[a, b];
+        let g = Graph::new(vec![node], HashSet::new());
+        for c in [key, not_key] {
+            assert!(check.may(c, node, &g) && !check.must(c, node, &g));
+        }
+        assert!(check.must(class, node, &g) && !check.may(not_class, node, &g));
     }
 
     #[test]

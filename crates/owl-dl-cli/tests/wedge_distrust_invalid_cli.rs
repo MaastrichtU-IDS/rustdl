@@ -714,6 +714,21 @@ fn gaps_not_asked_about_are_reported() {
     let without = run("classify", "gap_cut", body, &limited, ON);
     assert_eq!(cut["direct_subsumptions"], without["direct_subsumptions"]);
     assert_eq!(without["incomplete"], false, "{without}");
+    // Here only the probe of the unsatisfiable class itself is refused.
+    let ors = ["A", "B", "C", "D"].map(|x| {
+        let some = |i| format!("ObjectSomeValuesFrom(:r{x}{i} :F)");
+        format!("ObjectUnionOf({} {} {})", some(1), some(2), some(3))
+    });
+    let all = format!("ObjectIntersectionOf({})", ors.join(" "));
+    let body = format!(
+        "SubClassOf(:X ObjectUnionOf(:Y :Z)) SubClassOf(:A {all}) SubClassOf({all} owl:Nothing)"
+    );
+    for (ms, found) in [("60000", true), ("0", false)] {
+        let env = [GAPS[0], GAPS[1], ("RUSTDL_WEDGE_DISTRUST_GAPS_MS", ms)];
+        let v = run("classify", "gap_cut_class", &body, &limited, &env);
+        assert_eq!(unsat(&v).len(), usize::from(found), "{v}");
+        assert_eq!(v["incomplete"], !found, "{v}");
+    }
 }
 
 /// A model that passes the check is still no model of what the clauses leave out: here a

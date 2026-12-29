@@ -265,7 +265,7 @@ exactly if it is a label there.
 - *Data ranges*: touched if the graph has an edge of a property that some axiom asks
   a value of, or if a range is used outside a restriction. The clauses have no
   cardinality of data values at all, so an axiom with one is evaluated like a deferred one.
-- *Nominals* (only at `=2`): touched if a node carries one. Without one, $M$ can be put beside any model
+- *Nominals* (from `=2` on): touched if a node carries one. Without one, $M$ can be put beside any model
   of the ontology, since every axiom but those of the next point is about one connected part.
 - *Everything else in the list* is touched by every graph, except the universal role:
   the main tableau does not know it either, so nothing would be gained by asking it.

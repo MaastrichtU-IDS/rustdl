@@ -1070,7 +1070,7 @@ pub use owl_dl_tableau::hyper::{HyperResult, SearchStats};
 pub use owl_dl_tableau::unencoded_chain_block_sats;
 pub use owl_dl_tableau::{
     WedgeBlockValidation, wedge_block_validate_enabled, wedge_block_validation,
-    wedge_distrust_gaps_enabled, wedge_distrust_invalid_enabled,
+    wedge_distrust_gaps_enabled, wedge_distrust_invalid_enabled, wedge_distrust_unjudged_enabled,
 };
 
 /// Per-class concept-satisfiability result from the hypertableau
@@ -24948,6 +24948,11 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
         // With 5,000 matches for 5 ms, one match is one microsecond.
         assert!((1..5000).contains(&ample.3), "{ample:?}");
         assert!(one.3 >= 5000, "{one:?}");
+        let (whole, stopped) = (ample.3, one.3 / 5000);
+        assert!(
+            stopped * 4 < whole,
+            "{stopped} of {whole}: inside the level"
+        );
     }
 
     /// Flag-OFF, `decide` takes the single fixed-cap path and agrees with a

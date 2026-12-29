@@ -1170,7 +1170,9 @@ fn warn_if_abox_blind(blind: bool) {
 /// were trusted without a verdict (`unvalidatable` in the JSON output).
 fn warn_if_models_unchecked() {
     let unchecked = owl_dl_reasoner::wedge_block_validation().unvalidatable;
-    if unchecked > 0 && owl_dl_reasoner::wedge_distrust_invalid_enabled() {
+    // At this level they were not trusted, and one left undecided is reported as cut.
+    let asked = owl_dl_reasoner::wedge_distrust_unjudged_enabled();
+    if unchecked > 0 && owl_dl_reasoner::wedge_distrust_invalid_enabled() && !asked {
         eprintln!(
             "\n⚠  NOT GUARANTEED COMPLETE: the block check could not judge {unchecked} \
              wedge model(s), which were trusted, so a subsumption or an unsatisfiable \

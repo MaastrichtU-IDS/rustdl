@@ -101,6 +101,9 @@ pub struct AbsorbedTBox {
     /// Guarded `RoleRule`s indexed by guard class. Partition of
     /// `role_rules` produced by [`Self::finalize`].
     pub guarded_role_rules_by_guard: HashMap<ClassId, Vec<RoleRule>>,
+    /// #915: which nodes are data values, where the residual GCIs do not hold. Set by the
+    /// caller from [`crate::InternalOntology::values`]; empty: there are none.
+    pub values: std::sync::Arc<crate::ValueSort>,
 }
 
 impl AbsorbedTBox {

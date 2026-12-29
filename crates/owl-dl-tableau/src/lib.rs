@@ -1613,6 +1613,23 @@ impl<'pool, 'tbox, 'hier> TableauContext<'pool, 'tbox, 'hier> {
         labels.iter().any(|&c| self.is_open_nominal_or(c, labels))
     }
 
+    /// #915: whether `node` is a data value ([`owl_dl_core::ValueSort`]): made for a data
+    /// property edge. A merge keeps the role a node was made for, and only values merge
+    /// with values.
+    #[must_use]
+    pub fn is_value_node(&self, node: NodeId) -> bool {
+        let Some(values) = self.tbox.map(|t| &t.values).filter(|v| !v.is_empty()) else {
+            return false;
+        };
+        let n = self.graph.node(node);
+        let has_range = |v: &owl_dl_core::ValueSort| {
+            let mut labels = n.labels().iter();
+            labels.any(|&c| v.tests_range(c, self.pool))
+        };
+        n.parent_role()
+            .is_some_and(|r| values.is_value(r, has_range))
+    }
+
     /// True iff `node` carries a pending nominal-covering disjunction: either
     /// a materialized open `Or`-with-`Nominal` label, OR an `Atomic(class)`
     /// whose absorbed concept-rule conclusion is such an `Or` not yet
@@ -8237,6 +8254,39 @@ mod tests {
         assert_eq!(result, SaturationResult::Stable);
         assert!(ctx.graph().node(x).has_label(b));
         assert!(ctx.graph().node(y).has_label(b));
+    }
+
+    /// #915: a data value is no `owl:Thing`: it gets neither a plain nor a deferred residual
+    /// GCI, unless that is about data ranges. An individual gets them all.
+    #[test]
+    fn a_residual_gci_spares_a_value() {
+        let mut vocabulary = owl_dl_core::Vocabulary::new();
+        let d = vocabulary.intern_role("d");
+        let r = vocabulary.intern_role("r");
+        let key = vocabulary.intern_class(&format!("{}k", owl_dl_core::DKEY_IRI_PREFIX));
+        let mut pool = ConceptPool::new();
+        let key = pool.atomic(key);
+        let [b, c, e] = [7, 8, 9].map(|i| pool.atomic(ClassId::new(i)));
+        let either = pool.or([b, c]);
+        let ranges = pool.or([key, e]);
+        let mut tbox = AbsorbedTBox {
+            residual_gcis: vec![e, either, ranges],
+            values: std::sync::Arc::new(owl_dl_core::ValueSort::new(&vocabulary, ["d"], |_| false)),
+            ..AbsorbedTBox::default()
+        };
+        tbox.finalize();
+        // `e` satisfies `ranges` at an individual, so look for that at the value only.
+        let mut ctx = TableauContext::with_tbox(&pool, &tbox);
+        let x = ctx.new_node();
+        let value = ctx.new_successor(x, d);
+        let y = ctx.new_successor(x, r);
+        assert!(ctx.is_value_node(value) && !ctx.is_value_node(x) && !ctx.is_value_node(y));
+        assert_eq!(saturate(&mut ctx, 16), SaturationResult::Stable);
+        for (node, individual) in [(x, true), (value, false), (y, true)] {
+            assert_eq!(ctx.graph().node(node).has_label(e), individual);
+            assert_eq!(ctx.graph().node(node).has_label(either), individual);
+        }
+        assert!(ctx.graph().node(value).has_label(ranges));
     }
 
     /// #490 lever B1: the data-demand pre-filter of `concrete_domain_clash` gives

@@ -1915,6 +1915,10 @@ fn warn_if_justify_gave_up(outcome: &JustifyOutcome<RcStr>) -> bool {
         eprintln!("{NO_VERDICT_NOTE}");
         return true;
     }
+    if outcome.data_values_undecided {
+        eprintln!("{DATA_VALUES_NOTE}");
+        return outcome.status == Verdict::Unknown;
+    }
     if outcome.status == Verdict::Unknown {
         warn_top_level_gave_up(outcome.depth_capped);
         return true;
@@ -1924,6 +1928,12 @@ fn warn_if_justify_gave_up(outcome: &JustifyOutcome<RcStr>) -> bool {
     }
     false
 }
+
+/// #917: a data property query stayed open. Not a budget: no larger one decides it.
+const DATA_VALUES_NOTE: &str = "warning: whether a data property inclusion or disjointness \
+     holds could not be decided: its values may need reasoning by cases, which rustdl does \
+     not do. This is not a non-entailment. A justification or repair that is shown still \
+     holds, but may not be minimal, and some may be missing.";
 
 /// #396: the top-level check of a justification or repair search gave up. #510:
 /// `depth_capped` when an instance check hit the decision-depth limit
@@ -3918,6 +3928,8 @@ fn run() -> Result<()> {
                 if r.no_verdict {
                     // #462: an internal limit, not the node cap.
                     eprintln!("{NO_VERDICT_NOTE}");
+                } else if r.data_values_undecided {
+                    eprintln!("{DATA_VALUES_NOTE}");
                 } else {
                     warn_top_level_gave_up(r.depth_capped);
                 }
@@ -3927,7 +3939,9 @@ fn run() -> Result<()> {
                 println!("not entailed; nothing to repair");
                 return Ok(());
             }
-            if r.incomplete {
+            if r.data_values_undecided {
+                eprintln!("{DATA_VALUES_NOTE}");
+            } else if r.incomplete {
                 warn_search_gave_up(r.depth_capped);
             }
             // #396: candidates whose verification gave up are not repairs.

@@ -117,6 +117,12 @@ All notable changes to rustdl are documented here. Format is based on
   did not fire. This also held where the count is `=n`, or one case of a union.
   A `∀d.J` or a range `J` that holds beside the count is read as well: `U ⊑ ≥1 d.[0,9]`,
   `U ⊑ ∀d.[0,1]` and `∃d.[0,1] ⊑ T` give `U ⊑ T`.
+- `justify` and `repair` decide `subdata-property`, `equiv-data-property` and `disjoint-data-property`
+  for every value (#917). They tested the value 0 only. An axiom about that value, such as
+  `SubClassOf(DataHasValue(p 0) DataHasValue(q 0))`, was reported to entail `p ⊑ q`, and an inclusion
+  or a disjointness that is in the ontology was reported as "not entailed" if the range of `p` excludes 0
+  or `p` has no values. If the answer needs reasoning by cases over data values that rustdl does not do,
+  it is now `unknown`, with exit code 3 and the new `data_values_undecided` in the JSON and in Python.
 - `classify --saturation-only` could leave out a subsumption that follows from a union, and which one
   changed from run to run. If several unions rule out the same pair of classes (`A ⊑ B ⊔ C`,
   `B ⊑ A ⊔ D`, with `A ⊓ B` empty), the saturation engine took that into account for only one of

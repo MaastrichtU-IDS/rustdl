@@ -68,6 +68,10 @@ pub struct Repairs<A: ForIRI> {
     /// `incomplete` is set too; as in justify, it is set only where `incomplete` already
     /// is, never a cause of it.
     pub depth_capped: bool,
+    /// #917: a data property query stayed open
+    /// ([`crate::justify::JustifyOutcome::data_values_undecided`]): the top-level check, a
+    /// justification probe or a verification. `incomplete` is set too.
+    pub data_values_undecided: bool,
 }
 
 /// Compute verified minimal repairs for `q` in `onto`.
@@ -105,6 +109,7 @@ pub fn find_repairs_prepared<A: ForIRI>(
         let mut trusted = outcome.relies_on_trusted_consistency;
         let mut no_verdict = outcome.no_verdict;
         let mut depth_capped = outcome.depth_capped;
+        let mut data_values_undecided = outcome.data_values_undecided;
         if justifications.is_empty() {
             return Ok(Repairs {
                 entailed: false,
@@ -117,6 +122,7 @@ pub fn find_repairs_prepared<A: ForIRI>(
                 relies_on_trusted_consistency: trusted,
                 no_verdict,
                 depth_capped,
+                data_values_undecided,
             });
         }
         // A give-up in the search can hide a justification (a pruned branch), and so
@@ -159,6 +165,7 @@ pub fn find_repairs_prepared<A: ForIRI>(
             trusted |= verdict_trusted;
             no_verdict |= verdict_cuts.no_verdict;
             depth_capped |= verdict_cuts.depth_capped;
+            data_values_undecided |= verdict_cuts.data_values;
             match verdict? {
                 Verdict::Entailed => {
                     // An unfound justification survives — not a real repair.
@@ -190,6 +197,7 @@ pub fn find_repairs_prepared<A: ForIRI>(
             no_verdict,
             // #510 review: reported only where `incomplete` is set anyway, as in justify.
             depth_capped: depth_capped && incomplete,
+            data_values_undecided: data_values_undecided && incomplete,
         })
     })
 }

@@ -108,6 +108,7 @@ fn outcome_dict<'py>(
     )?;
     // #510: an instance check's give-up was the decision-depth limit.
     d.set_item("depth_capped", outcome.depth_capped)?;
+    d.set_item("data_values_undecided", outcome.data_values_undecided)?;
     d.set_item("saturation_oracle", outcome.saturation_oracle)?;
     d.set_item("in_fragment", in_fragment)?;
     d.set_item("enumeration_complete", enumeration_complete)?;

@@ -46,6 +46,7 @@ mod class_expr_query;
 mod classify;
 pub use classify::session;
 mod complex_disjoint;
+mod data_probe;
 pub mod diagnose;
 mod disjointness;
 mod individuals;
@@ -19756,6 +19757,7 @@ mod tests {
             relies_on_trusted_consistency: false,
             no_verdict: false,
             depth_capped: false,
+            data_values_undecided: false,
             saturation_oracle: false,
         };
         for (status, incomplete) in [(Verdict::NotEntailed, false), (Verdict::Unknown, true)] {
@@ -22829,6 +22831,7 @@ xsd:minInclusive \"0\"^^xsd:integer xsd:maxInclusive \"10\"^^xsd:integer)))\n)\n
             relies_on_trusted_consistency: false,
             no_verdict: false,
             depth_capped: false,
+            data_values_undecided: false,
             saturation_oracle: false,
         };
         let (result, incomplete) = fallback_after_held(gave_up);
@@ -22849,6 +22852,7 @@ xsd:minInclusive \"0\"^^xsd:integer xsd:maxInclusive \"10\"^^xsd:integer)))\n)\n
             relies_on_trusted_consistency: false,
             no_verdict: false,
             depth_capped: false,
+            data_values_undecided: false,
             saturation_oracle: false,
         };
         let (result, incomplete) = fallback_after_held(not_minimal);

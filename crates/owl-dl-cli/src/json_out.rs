@@ -2039,6 +2039,10 @@ pub(crate) struct JustifyJson {
     /// probe (`=0`) may. Implies `incomplete`, but not that the depth cut caused the
     /// give-up. Only instance checks set it; another check's depth limit is `no_verdict`.
     pub(crate) depth_capped: bool,
+    /// #917: a data property query stayed open because its values may need reasoning by
+    /// cases (`JustifyOutcome::data_values_undecided`). Implies `incomplete`; a larger
+    /// budget does not help. Added without a `schema_version` bump.
+    pub(crate) data_values_undecided: bool,
     pub(crate) enumeration_complete: bool,
     pub(crate) minimal: bool, // all justifications minimal_guaranteed
     pub(crate) laconic: bool,
@@ -2154,6 +2158,7 @@ pub(crate) fn build_justify_json(
         .to_owned(),
         incomplete: outcome.incomplete,
         depth_capped: outcome.depth_capped,
+        data_values_undecided: outcome.data_values_undecided,
         enumeration_complete,
         minimal,
         laconic,

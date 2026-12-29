@@ -146,7 +146,10 @@ class Justifications(_MappingDataclass):
     single-justification query, `False` only when none was found and the search gave
     up. For `justify_all_result`: nothing gave up, the saturation-only oracle did not
     run, every justification is minimal, and fewer than `max` were found (exactly `max`
-    may have been truncated, so it reads `False`; ask for more to tell)."""
+    may have been truncated, so it reads `False`; ask for more to tell).
+    `data_values_undecided` (#917): a data property inclusion or disjointness stayed
+    open because its values may need reasoning by cases; `incomplete` is `True` too, and
+    a larger budget does not help."""
 
     justifications: tuple[tuple[str, ...], ...]
     minimal: tuple[bool, ...]
@@ -154,5 +157,6 @@ class Justifications(_MappingDataclass):
     incomplete: bool
     relies_on_trusted_consistency: bool
     depth_capped: bool
+    data_values_undecided: bool
     saturation_oracle: bool
     in_fragment: bool

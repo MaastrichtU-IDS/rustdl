@@ -203,6 +203,7 @@ def test_a_section_with_nothing_found_claims_no_minimality():
         incomplete=True,
         relies_on_trusted_consistency=False,
         depth_capped=False,
+        data_values_undecided=False,
         saturation_oracle=False,
         in_fragment=True,
     )

@@ -7,11 +7,11 @@ use std::borrow::Cow;
 use std::collections::{BTreeSet, HashSet};
 
 use horned_owl::model::{
-    AnonymousIndividual, Build, Class, ClassExpression, Component, DataProperty,
-    DataPropertyAssertion, DeclareClass, DeclareNamedIndividual, DifferentIndividuals,
-    EquivalentClasses, ForIRI, Individual, Literal, MutableOntology, NegativeDataPropertyAssertion,
-    NegativeObjectPropertyAssertion, ObjectProperty, ObjectPropertyAssertion,
-    ObjectPropertyExpression, SameIndividual, SubObjectPropertyExpression,
+    AnonymousIndividual, Build, Class, ClassExpression, Component, DataProperty, DeclareClass,
+    DeclareNamedIndividual, DifferentIndividuals, EquivalentClasses, ForIRI, Individual, Literal,
+    MutableOntology, NegativeDataPropertyAssertion, NegativeObjectPropertyAssertion,
+    ObjectProperty, ObjectPropertyAssertion, ObjectPropertyExpression, SameIndividual,
+    SubObjectPropertyExpression,
 };
 use horned_owl::ontology::set::SetOntology;
 
@@ -205,9 +205,8 @@ pub fn parse_query(parts: &[String]) -> Result<Entailment, String> {
 const PROBE_IRI: &str = "urn:rustdl-justify-probe";
 /// Labels of anonymous individuals: a named one is a value of the variables of SWRL rules, so
 /// that `r(x,y) → s(x,y)` would seem to entail `r ⊑ s`.
-const PROBE_A: &str = "urn:rustdl-justify-probe-a";
+pub(crate) const PROBE_A: &str = "urn:rustdl-justify-probe-a";
 const PROBE_B: &str = "urn:rustdl-justify-probe-b";
-const PROBE_INT: &str = "http://www.w3.org/2001/XMLSchema#integer";
 
 /// Diagnostic: count of oracle consistency checks issued this run (set
 /// `RUSTDL_JUSTIFY_TRACE=1` to emit one stderr line per check: verdict,
@@ -399,6 +398,9 @@ pub(crate) struct OracleCuts {
     /// Only the instance check runs under a deadline here; the other oracle checks are
     /// deadline-free, so their depth limit is `no_verdict`.
     pub(crate) depth_capped: bool,
+    /// #917: a data property query stayed open because its values may need reasoning by
+    /// cases (see `crate::data_probe`).
+    pub(crate) data_values: bool,
 }
 
 impl OracleCuts {
@@ -406,6 +408,7 @@ impl OracleCuts {
         Self {
             no_verdict: self.no_verdict || other.no_verdict,
             depth_capped: self.depth_capped || other.depth_capped,
+            data_values: self.data_values || other.data_values,
         }
     }
 }
@@ -416,7 +419,13 @@ thread_local! {
     /// mark never reaches another. Justify is single-threaded, so a thread-local is
     /// exact here.
     static ORACLE_CUTS: std::cell::Cell<OracleCuts> =
-        const { std::cell::Cell::new(OracleCuts { no_verdict: false, depth_capped: false }) };
+        const {
+            std::cell::Cell::new(OracleCuts {
+                no_verdict: false,
+                depth_capped: false,
+                data_values: false,
+            })
+        };
 }
 
 #[cfg(test)]
@@ -433,7 +442,7 @@ fn oracle_no_verdict() -> Verdict {
     ORACLE_CUTS.with(|c| {
         c.set(c.get().or(OracleCuts {
             no_verdict: true,
-            depth_capped: false,
+            ..OracleCuts::default()
         }));
     });
     Verdict::Unknown
@@ -444,10 +453,21 @@ fn oracle_no_verdict() -> Verdict {
 fn mark_oracle_depth_cut() {
     ORACLE_CUTS.with(|c| {
         c.set(c.get().or(OracleCuts {
-            no_verdict: false,
             depth_capped: true,
+            ..OracleCuts::default()
         }));
     });
+}
+
+/// #917: a data property query stayed open. Mark the current scope and answer `Unknown`.
+pub(crate) fn data_values_undecided() -> Verdict {
+    ORACLE_CUTS.with(|c| {
+        c.set(c.get().or(OracleCuts {
+            data_values: true,
+            ..OracleCuts::default()
+        }));
+    });
+    Verdict::Unknown
 }
 
 /// Run `f` and report why oracle calls inside it gave up ([`OracleCuts`]: #462's
@@ -705,47 +725,7 @@ pub fn entails_reporting<A: ForIRI>(
             )
         }
         Entailment::SubDataProperty { sub, sup } => {
-            let b: Build<A> = Build::new();
-            let sub_lit = Literal::Datatype {
-                literal: "0".to_string(),
-                datatype_iri: b.iri(PROBE_INT),
-            };
-            let sup_lit = Literal::Datatype {
-                literal: "0".to_string(),
-                datatype_iri: b.iri(PROBE_INT),
-            };
-            // c1: asserting sub(_a,0) alone must be consistent (else range clash, not subsumption).
-            let guard = inconsistent_with(
-                onto,
-                vec![Component::DataPropertyAssertion(DataPropertyAssertion {
-                    dp: b.data_property(sub.as_str()),
-                    from: unnamed(&b, PROBE_A),
-                    to: sub_lit,
-                })],
-            )?;
-            if guard == Verdict::Entailed {
-                return Ok(Verdict::NotEntailed);
-            }
-            // c2: adding ¬sup(_a,0) becomes inconsistent ⟺ sub⊑sup forces sup(_a,0).
-            let main = inconsistent_with(
-                onto,
-                vec![
-                    Component::DataPropertyAssertion(DataPropertyAssertion {
-                        dp: b.data_property(sub.as_str()),
-                        from: unnamed(&b, PROBE_A),
-                        to: Literal::Datatype {
-                            literal: "0".to_string(),
-                            datatype_iri: b.iri(PROBE_INT),
-                        },
-                    }),
-                    Component::NegativeDataPropertyAssertion(NegativeDataPropertyAssertion {
-                        dp: b.data_property(sup.as_str()),
-                        from: unnamed(&b, PROBE_A),
-                        to: sup_lit,
-                    }),
-                ],
-            )?;
-            Ok(guarded(guard == Verdict::Unknown, main))
+            crate::data_probe::decide(onto, q, crate::data_probe::Pair::Sub { sub, sup })
         }
         Entailment::EquivalentDataProperties { a, b } => entails_reporting(
             onto,
@@ -764,65 +744,7 @@ pub fn entails_reporting<A: ForIRI>(
             )
         }),
         Entailment::DisjointDataProperties { a, b } => {
-            // Reduce to inconsistency: assert dp_a(_probe, 0^^xsd:integer) and
-            // dp_b(_probe, 0^^xsd:integer) — if `DisjointDataProperties(a,b)` holds
-            // the ABox is inconsistent (same value on disjoint properties).
-            //
-            // Guard (c1/c2): first verify that asserting each property alone is
-            // consistent — if a property has a range restriction excluding
-            // xsd:integer, the single assertion would already be inconsistent
-            // (a DataPropertyRange clash, not a disjointness entailment).
-            // Mirror the SubDataProperty c1 guard.
-            let bld: Build<A> = Build::new();
-            let make_lit = || Literal::Datatype {
-                literal: "0".to_string(),
-                datatype_iri: bld.iri(PROBE_INT),
-            };
-            // c1a: assert a(probe, 0) alone — must be consistent.
-            let guard_a = inconsistent_with(
-                onto,
-                vec![Component::DataPropertyAssertion(DataPropertyAssertion {
-                    dp: bld.data_property(a.as_str()),
-                    from: unnamed(&bld, PROBE_A),
-                    to: make_lit(),
-                })],
-            )?;
-            if guard_a == Verdict::Entailed {
-                return Ok(Verdict::NotEntailed);
-            }
-            // c1b: assert b(probe, 0) alone — must be consistent.
-            let guard_b = inconsistent_with(
-                onto,
-                vec![Component::DataPropertyAssertion(DataPropertyAssertion {
-                    dp: bld.data_property(b.as_str()),
-                    from: unnamed(&bld, PROBE_A),
-                    to: make_lit(),
-                })],
-            )?;
-            if guard_b == Verdict::Entailed {
-                return Ok(Verdict::NotEntailed);
-            }
-            // c2: asserting both a(probe,0) and b(probe,0) ⟹ inconsistent iff
-            // DisjointDataProperties(a,b) is entailed.
-            let main = inconsistent_with(
-                onto,
-                vec![
-                    Component::DataPropertyAssertion(DataPropertyAssertion {
-                        dp: bld.data_property(a.as_str()),
-                        from: unnamed(&bld, PROBE_A),
-                        to: make_lit(),
-                    }),
-                    Component::DataPropertyAssertion(DataPropertyAssertion {
-                        dp: bld.data_property(b.as_str()),
-                        from: unnamed(&bld, PROBE_A),
-                        to: make_lit(),
-                    }),
-                ],
-            )?;
-            Ok(guarded(
-                guard_a == Verdict::Unknown || guard_b == Verdict::Unknown,
-                main,
-            ))
+            crate::data_probe::decide(onto, q, crate::data_probe::Pair::Disjoint { a, b })
         }
         Entailment::DataPropertyValue {
             source,
@@ -849,20 +771,6 @@ pub fn entails_reporting<A: ForIRI>(
     }
 }
 
-/// The verdict of a data-property probe `main` behind its consistency guard
-/// (#396). The guard rules out a range clash: if asserting the property alone is
-/// already inconsistent, the probe answers "not entailed". A guard that GAVE UP
-/// ruled nothing out, so `main`'s "inconsistent" may be that very clash, not the
-/// entailment: it must not read as `Entailed`. A definite "no" from `main` still
-/// decides, since `main` only adds axioms to the guard's ontology.
-fn guarded(guard_gave_up: bool, main: Verdict) -> Verdict {
-    if guard_gave_up && main == Verdict::Entailed {
-        Verdict::Unknown
-    } else {
-        main
-    }
-}
-
 /// Is `onto ∪ extra` inconsistent? `Entailed` iff it is; `Unknown` when the
 /// consistency check gave up (reported "consistent" without a model at the usual
 /// trust level). The `extra` axioms are query-encoding probes (fresh `PROBE_*`
@@ -872,23 +780,35 @@ fn inconsistent_with<A: ForIRI>(
     onto: &SetOntology<A>,
     extra: Vec<Component<A>>,
 ) -> Result<Verdict, ReasonError> {
+    Ok(inconsistent_with_risk(onto, extra)?.0)
+}
+
+/// [`inconsistent_with`], and whether the probed ontology has a data range that may need
+/// reasoning by cases (`QueryStats::data_case_split_risk`): a "no" may then be wrong.
+pub(crate) fn inconsistent_with_risk<A: ForIRI>(
+    onto: &SetOntology<A>,
+    extra: Vec<Component<A>>,
+) -> Result<(Verdict, bool), ReasonError> {
     let mut probed = onto.clone();
     for c in extra {
         probed.insert(c);
     }
     let (consistent, stats) = match crate::is_consistent_with_stats(&probed) {
-        Err(ReasonError::NoVerdict) => return Ok(oracle_no_verdict()),
+        Err(ReasonError::NoVerdict) => return Ok((oracle_no_verdict(), false)),
         r => r?,
     };
     note_oracle_trust(consistent, &stats);
-    Ok(Verdict::from_check(!consistent, stats.incomplete))
+    Ok((
+        Verdict::from_check(!consistent, stats.incomplete),
+        stats.data_case_split_risk,
+    ))
 }
 
 fn named<A: ForIRI>(b: &Build<A>, iri: &str) -> Individual<A> {
     Individual::Named(b.named_individual(iri))
 }
 
-fn unnamed<A: ForIRI>(_: &Build<A>, label: &str) -> Individual<A> {
+pub(crate) fn unnamed<A: ForIRI>(_: &Build<A>, label: &str) -> Individual<A> {
     Individual::Anonymous(AnonymousIndividual(label.to_owned().into()))
 }
 
@@ -1458,7 +1378,7 @@ pub fn component_entities<A: ForIRI>(c: &Component<A>) -> BTreeSet<String> {
 /// The seed signature of a query: the entity IRIs the justification is "about".
 /// `None` ⇒ the query is not localizable (e.g. global inconsistency); the
 /// caller keeps the full axiom set.
-fn query_seed_signature(q: &Entailment) -> Option<HashSet<String>> {
+pub(crate) fn query_seed_signature(q: &Entailment) -> Option<HashSet<String>> {
     let mut s = HashSet::new();
     match q {
         Entailment::SubClassOf { sub, sup }
@@ -1678,6 +1598,10 @@ pub struct JustifyOutcome<A: ForIRI> {
     /// `Unknown` verdict, a give-up, `no_verdict`). A cut ⊥-module check is discarded
     /// (the full set decides), so it leaves a definite answer complete and unflagged.
     pub depth_capped: bool,
+    /// #917: whether a data property inclusion or disjointness holds stayed open, because its
+    /// values may need reasoning by cases (`data_case_split_risk`) and no single value decided
+    /// it. `incomplete` is set too; a larger budget does not help.
+    pub data_values_undecided: bool,
     /// #584: the search ran on the saturation-only `Inconsistent` oracle (an
     /// `inconsistent` query, or `subclass owl:Thing owl:Nothing`, whose clash the
     /// `ABox` saturator detects; `RUSTDL_JUSTIFY_SAT_ORACLE=0` turns it off). Its "not
@@ -1735,6 +1659,8 @@ struct Search<A: ForIRI> {
     no_verdict: bool,
     /// #510: see [`JustifyOutcome::depth_capped`].
     depth_capped: bool,
+    /// #917: see [`JustifyOutcome::data_values_undecided`].
+    data_values_undecided: bool,
     /// #584: see [`JustifyOutcome::saturation_oracle`].
     saturation_oracle: bool,
 }
@@ -1748,6 +1674,7 @@ impl<A: ForIRI> Search<A> {
             trusted: false,
             no_verdict: false,
             depth_capped: false,
+            data_values_undecided: false,
             saturation_oracle: false,
         }
     }
@@ -1776,6 +1703,8 @@ impl<A: ForIRI> Search<A> {
             relies_on_trusted_consistency: self.trusted,
             no_verdict: self.no_verdict,
             depth_capped: self.depth_capped && incomplete,
+            // As `depth_capped`: a module check that stayed open is re-decided on the full set.
+            data_values_undecided: self.data_values_undecided && incomplete,
             saturation_oracle: self.saturation_oracle,
         }
     }
@@ -2023,6 +1952,7 @@ fn search_one<A: ForIRI>(
         trusted,
         no_verdict: cuts.no_verdict,
         depth_capped: cuts.depth_capped,
+        data_values_undecided: cuts.data_values,
         ..s
     })
 }
@@ -2053,9 +1983,10 @@ fn search_one_inner<A: ForIRI>(
         status: Verdict::Entailed,
         found: vec![(j, give_ups.gave_up || minimality_unproven)],
         gave_up: give_ups.gave_up,
-        trusted: false,      // set by `search_one`
-        no_verdict: false,   // set by `search_one`
-        depth_capped: false, // set by `search_one`
+        trusted: false,               // set by `search_one`
+        no_verdict: false,            // set by `search_one`
+        depth_capped: false,          // set by `search_one`
+        data_values_undecided: false, // set by `search_one`
         saturation_oracle: minimality_unproven,
     })
 }
@@ -2073,6 +2004,7 @@ fn search_all<A: ForIRI>(
         trusted,
         no_verdict: cuts.no_verdict,
         depth_capped: cuts.depth_capped,
+        data_values_undecided: cuts.data_values,
         ..s
     })
 }
@@ -2146,9 +2078,10 @@ fn search_all_inner<A: ForIRI>(
         status: Verdict::Entailed,
         found,
         gave_up: branch_give_ups.gave_up,
-        trusted: false,      // set by `search_all`
-        no_verdict: false,   // set by `search_all`
-        depth_capped: false, // set by `search_all`
+        trusted: false,               // set by `search_all`
+        no_verdict: false,            // set by `search_all`
+        depth_capped: false,          // set by `search_all`
+        data_values_undecided: false, // set by `search_all`
         saturation_oracle: minimality_unproven,
     })
 }
@@ -2281,7 +2214,7 @@ fn qx<A: ForIRI>(
 
 #[cfg(test)]
 mod verdict_tests {
-    use super::{Verdict, guarded};
+    use super::Verdict;
     use Verdict::{Entailed, NotEntailed, Unknown};
 
     const ALL: [Verdict; 3] = [Entailed, NotEntailed, Unknown];
@@ -2316,26 +2249,6 @@ mod verdict_tests {
                 assert_eq!(ran, a != NotEntailed, "{a:?} AND {b:?}");
             }
         }
-    }
-
-    // #396: a data-property guard that gave up ruled out nothing, so the main
-    // probe's "inconsistent" must not become an entailment. On 293dcfd1 the guard
-    // read the give-up as "consistent" and the probe reported
-    // `SubDataPropertyOf(sub, sup)` entailed where HermiT says it is not.
-    #[test]
-    fn a_guard_give_up_never_yields_an_entailment() {
-        for main in ALL {
-            assert_eq!(guarded(false, main), main, "guard decided");
-            assert_ne!(
-                guarded(true, main),
-                Entailed,
-                "guard gave up, main {main:?}"
-            );
-        }
-        assert_eq!(guarded(true, Entailed), Unknown);
-        // A definite "no" from the main probe still decides: it only adds axioms
-        // to the guard's ontology.
-        assert_eq!(guarded(true, NotEntailed), NotEntailed);
     }
 }
 

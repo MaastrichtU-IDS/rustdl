@@ -1829,10 +1829,10 @@ pub(crate) fn build_disjoint_json(
 pub(crate) struct IndividualsJson {
     pub(crate) schema_version: u32,
     pub(crate) incomplete: bool,
-    /// #369: the answer was positive and the KB's consistency stayed
-    /// undetermined (the consistency wedge stalled or was cut), so it may be the
-    /// vacuous answer of an inconsistent KB. Separate from `incomplete`; not a
-    /// give-up. A KB found inconsistent is an error instead.
+    /// #369: the KB's consistency stayed undetermined (the consistency wedge stalled or
+    /// was cut), so this may be the answer of an inconsistent KB, where every pair is the
+    /// same and different. Checked for an empty answer too. Separate from `incomplete`;
+    /// not a give-up. A KB found inconsistent is an error instead.
     pub(crate) consistency_undetermined: bool,
     /// #462/#475: a probe ended in `NoVerdict` as an internal limit, likely a reasoner
     /// bug (#449): a probe with NO deadline, or one whose deterministic saturation
@@ -1840,10 +1840,8 @@ pub(crate) struct IndividualsJson {
     /// on stderr and exits 3. It does NOT mean "any `NoVerdict`": on a budgeted probe that
     /// did not stall, a `NoVerdict` is the routine decision-depth cut (#288) and sets
     /// only `incomplete`. A SEPARATE field from `incomplete` (#395), which is set too for
-    /// a probe of the answer. #493: where the command runs the #369 lazy consistency
-    /// check after a positive answer, a stall of that check's own probe sets this field
-    /// with `consistency_undetermined` instead (the answer itself was decided); the
-    /// light route's opt-in tail is not covered.
+    /// a probe of the answer. #493: a stall of the #369 consistency check's own probe sets
+    /// this field with `consistency_undetermined` instead (the answer itself was decided).
     pub(crate) no_verdict: bool,
     pub(crate) same_groups: Vec<Vec<String>>,
     pub(crate) different_pairs: Vec<[String; 2]>,

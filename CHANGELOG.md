@@ -117,6 +117,12 @@ All notable changes to rustdl are documented here. Format is based on
   did not fire. This also held where the count is `=n`, or one case of a union.
   A `∀d.J` or a range `J` that holds beside the count is read as well: `U ⊑ ≥1 d.[0,9]`,
   `U ⊑ ∀d.[0,1]` and `∃d.[0,1] ⊑ T` give `U ⊑ T`.
+- `individuals` (Python: `same_individuals`, `different_individuals`) reports an inconsistent ontology
+  as an error, as the other commands do. It checked the ontology only after its own search had found a
+  pair, so it printed empty lists for many inconsistent ontologies, and could list a pair as both the same
+  and different when a rule or a functional property had merged it. The check now runs for every
+  answer. If the search found nothing, each step of the check has two seconds
+  (`RUSTDL_QUERY_LAZY_CONSISTENCY_MS`); if it does not finish, `consistency_undetermined` says so.
 - `justify` and `repair` decide `subdata-property`, `equiv-data-property` and `disjoint-data-property`
   for every value (#917). They tested the value 0 only. An axiom about that value, such as
   `SubClassOf(DataHasValue(p 0) DataHasValue(q 0))`, was reported to entail `p ⊑ q`, and an inclusion

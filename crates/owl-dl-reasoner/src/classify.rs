@@ -7073,83 +7073,15 @@ fn classify_top_down_internal_impl(
         }
     }
 
-    // Defined-SUB sweep (cluster A; wine residual-31, 2026-06-07). The
-    // defined-sup sweep above only tests pairs whose SUP is a defined class.
-    // A union/covering-defined SUB `C ≡ D₁ ⊔ … ⊔ Dₙ` ⊑ a *primitive* sup X
-    // (e.g. `Fruit ≡ NonSweetFruit ⊔ SweetFruit ⊑ EdibleThing`, where
-    // `EdibleThing` is `SubClassOf`-only) is missed by BOTH the tier-walk (the
-    // covering subsumption isn't in the EL closure) AND the defined-sup sweep
-    // (X is primitive). Recover it soundly *by construction*: if the sound EL
-    // closure has `Dᵢ ⊑ X` for EVERY disjunct, then `C ⊑ ⊔Dᵢ ⊑ X`. So the
-    // candidate sups are exactly the common closure-supersumers of the
-    // disjuncts (`∩ᵢ subsumers(Dᵢ)`); each is a genuine entailment — added
-    // directly, no tableau/wedge call (hence no per-pair-budget timeout risk).
-    // See docs/classify-recovery-scope-2026-06-07.md.
-    for ax in &internal.axioms {
-        let owl_dl_core::ontology::Axiom::EquivalentClasses(ids) = ax else {
-            continue;
-        };
-        // Identify the named class `C` (an Atomic operand) and a union
-        // operand whose disjuncts are all atomic.
-        let mut name: Option<usize> = None;
-        let mut disjuncts: Option<Vec<usize>> = None;
-        for cid in ids {
-            match internal.concepts.get(*cid) {
-                // `report_pos` is `None` for a DKey filler; a `None` here (or in
-                // any disjunct below) drops the axiom from the sweep, which only
-                // ever omits a recovery — sound.
-                owl_dl_core::ir::ConceptExpr::Atomic(cls) => name = reported.report_pos(*cls),
-                owl_dl_core::ir::ConceptExpr::Or(ds) => {
-                    let atoms: Option<Vec<usize>> = ds
-                        .iter()
-                        .map(|d| match internal.concepts.get(*d) {
-                            owl_dl_core::ir::ConceptExpr::Atomic(dc) => reported.report_pos(*dc),
-                            _ => None,
-                        })
-                        .collect();
-                    if let Some(a) = atoms {
-                        disjuncts = Some(a);
-                    }
-                }
-                _ => {}
-            }
-        }
-        let (Some(c), Some(ds)) = (name, disjuncts) else {
-            continue;
-        };
-        if ds.is_empty() || unsatisfiable_idxs.contains(&c) {
-            continue;
-        }
-        // Candidate sups = intersection of the disjuncts' closure-subsumers.
-        let mut cand: Option<std::collections::HashSet<usize>> = None;
-        for &d in &ds {
-            let d_id = reported.class_id(d);
-            let subs: std::collections::HashSet<usize> = closure
-                .subsumers_of(d_id)
-                .into_iter()
-                .filter_map(|s| reported.report_pos(s))
-                .collect();
-            cand = Some(match cand {
-                None => subs,
-                Some(prev) => prev.intersection(&subs).copied().collect(),
-            });
-        }
-        let c_id = reported.class_id(c);
-        for x in cand.unwrap_or_default() {
-            if x == c || unsatisfiable_idxs.contains(&x) {
-                continue;
-            }
-            let x_id = reported.class_id(x);
-            // Skip subsumptions already on `C`'s closure ray (the entailment
-            // matrix seeds those) or already recorded.
-            if closure.contains(c_id, x_id) || direct_supers[c].contains(&x) {
-                continue;
-            }
-            stats.defined_sub_sweep_recovered += 1;
-            direct_supers[c].push(x);
-            direct_children[x].push(c);
-        }
-    }
+    let empty_union = sweep_defined_unions(
+        internal,
+        &reported,
+        &closure,
+        &mut unsatisfiable_idxs,
+        &mut direct_supers,
+        &mut direct_children,
+        &mut stats,
+    );
 
     // Label-cache back-fold injection (Task 3, `RUSTDL_CLASSIFY_BACKFOLD`,
     // default OFF): consume `LabelOracle::Sat::derived_sups` — the entailed
@@ -7277,7 +7209,7 @@ fn classify_top_down_internal_impl(
         &mut entailed,
         &mut unsatisfiable_idxs,
         n,
-        stats.wedge_changed > 0 || empty_super || guard_proof,
+        stats.wedge_changed > 0 || empty_super || empty_union || guard_proof,
     );
 
     stats.matrix_wall_ms = elapsed_ms(t_matrix);
@@ -7345,6 +7277,119 @@ fn classify_top_down_internal_impl(
     };
     c.finish_hierarchy(internal, &reported, &prepared, global_deadline);
     Ok(c)
+}
+
+/// Defined-SUB sweep (cluster A; wine residual-31, 2026-06-07). The
+/// defined-sup sweep above only tests pairs whose SUP is a defined class.
+/// A union/covering-defined SUB `C ≡ D₁ ⊔ … ⊔ Dₙ` ⊑ a *primitive* sup X
+/// (e.g. `Fruit ≡ NonSweetFruit ⊔ SweetFruit ⊑ EdibleThing`, where
+/// `EdibleThing` is `SubClassOf`-only) is missed by BOTH the tier-walk (the
+/// covering subsumption isn't in the EL closure) AND the defined-sup sweep
+/// (X is primitive). Recover it soundly *by construction*: if the sound EL
+/// closure has `Dᵢ ⊑ X` for EVERY disjunct, then `C ⊑ ⊔Dᵢ ⊑ X`. So the
+/// candidate sups are exactly the common closure-supersumers of the
+/// disjuncts (`∩ᵢ subsumers(Dᵢ)`); each is a genuine entailment — added
+/// directly, no tableau/wedge call (hence no per-pair-budget timeout risk).
+/// See docs/classify-recovery-scope-2026-06-07.md.
+///
+/// An empty disjunct is below everything, so it is left out: the closure need not record all
+/// its subsumers, nor always the same ones. If all are empty, so is `C`; returns whether that
+/// added a class to `unsat`.
+fn sweep_defined_unions(
+    internal: &InternalOntology,
+    reported: &ReportedClasses,
+    closure: &owl_dl_saturation::Subsumers,
+    unsat: &mut HashSet<usize>,
+    direct_supers: &mut [Vec<usize>],
+    direct_children: &mut [Vec<usize>],
+    stats: &mut ClassificationStats,
+) -> bool {
+    let mut unions: Vec<(usize, Vec<usize>)> = Vec::new();
+    for ax in &internal.axioms {
+        let owl_dl_core::ontology::Axiom::EquivalentClasses(ids) = ax else {
+            continue;
+        };
+        // Identify the named class `C` (an Atomic operand) and a union
+        // operand whose disjuncts are all atomic.
+        let mut name: Option<usize> = None;
+        let mut disjuncts: Option<Vec<usize>> = None;
+        for cid in ids {
+            match internal.concepts.get(*cid) {
+                // `report_pos` is `None` for a DKey filler; a `None` here (or in
+                // any disjunct below) drops the axiom from the sweep, which only
+                // ever omits a recovery — sound.
+                owl_dl_core::ir::ConceptExpr::Atomic(cls) => name = reported.report_pos(*cls),
+                owl_dl_core::ir::ConceptExpr::Or(ds) => {
+                    let atoms: Option<Vec<usize>> = ds
+                        .iter()
+                        .map(|d| match internal.concepts.get(*d) {
+                            owl_dl_core::ir::ConceptExpr::Atomic(dc) => reported.report_pos(*dc),
+                            _ => None,
+                        })
+                        .collect();
+                    if let Some(a) = atoms {
+                        disjuncts = Some(a);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let (Some(c), Some(ds)) = (name, disjuncts) else {
+            continue;
+        };
+        if !ds.is_empty() {
+            unions.push((c, ds));
+        }
+    }
+    // A union of empty classes is empty, and can be a member of another one.
+    let mut found_empty = false;
+    loop {
+        let before = unsat.len();
+        for (c, ds) in &unions {
+            if ds.iter().all(|d| unsat.contains(d)) {
+                unsat.insert(*c);
+            }
+        }
+        if unsat.len() == before {
+            break;
+        }
+        found_empty = true;
+    }
+    for (c, ds) in unions {
+        if unsat.contains(&c) {
+            continue;
+        }
+        // Candidate sups = intersection of the disjuncts' closure-subsumers.
+        let mut cand: Option<std::collections::HashSet<usize>> = None;
+        for &d in ds.iter().filter(|d| !unsat.contains(d)) {
+            let d_id = reported.class_id(d);
+            let subs: std::collections::HashSet<usize> = closure
+                .subsumers_of(d_id)
+                .into_iter()
+                .filter_map(|s| reported.report_pos(s))
+                .collect();
+            cand = Some(match cand {
+                None => subs,
+                Some(prev) => prev.intersection(&subs).copied().collect(),
+            });
+        }
+        let c_id = reported.class_id(c);
+        for x in cand.unwrap_or_default() {
+            if x == c || unsat.contains(&x) {
+                continue;
+            }
+            let x_id = reported.class_id(x);
+            // Skip subsumptions already on `C`'s closure ray (the entailment
+            // matrix seeds those) or already recorded.
+            if closure.contains(c_id, x_id) || direct_supers[c].contains(&x) {
+                continue;
+            }
+            stats.defined_sub_sweep_recovered += 1;
+            direct_supers[c].push(x);
+            direct_children[x].push(c);
+        }
+    }
+    found_empty
 }
 
 /// Task 3 (label-cache back-fold): inject the entailed
@@ -9645,6 +9690,57 @@ Ontology(<http://rustdl.test/test>\n\
         );
         assert_eq!(stats.backfold_recovered, 0);
         assert!(direct_supers[a.index() as usize].is_empty());
+    }
+
+    /// An empty member of a defined union does not count in the sweep, whatever the closure
+    /// records above it, and a union of empty members is empty, also one level up.
+    #[test]
+    fn defined_union_sweep_leaves_empty_members_out() {
+        let internal = internal_of(
+            "    Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:C))\n\
+    Declaration(Class(:D)) Declaration(Class(:X)) Declaration(Class(:Y))\n\
+    EquivalentClasses(:D ObjectUnionOf(:C :B))\n\
+    EquivalentClasses(:C ObjectUnionOf(:A :B))\n\
+    SubClassOf(:A :X)\n\
+    SubClassOf(:B :Y)\n",
+        );
+        let closure = owl_dl_saturation::saturate(&internal);
+        let reported = ReportedClasses::collect(&internal);
+        let len = reported.iris().len();
+        let at = |name: &str| {
+            let suffix = |iri: &String| iri.ends_with(&format!("/{name}"));
+            reported.iris().iter().position(suffix).expect(name)
+        };
+        let [a, b, c, outer, over_a, over_b] = ["A", "B", "C", "D", "X", "Y"].map(at);
+        // The empty classes given, the ones after the sweep, and the superclasses of `C`.
+        for (given, after, above_c) in [
+            (vec![], vec![], vec![]),
+            (vec![b], vec![b], vec![over_a]),
+            (vec![a], vec![a], vec![over_b]),
+            (vec![a, b], vec![a, b, c, outer], vec![]),
+        ] {
+            let mut unsat: HashSet<usize> = given.iter().copied().collect();
+            let mut supers = vec![Vec::new(); len];
+            let mut children = vec![Vec::new(); len];
+            let mut stats = ClassificationStats::default();
+            let found = sweep_defined_unions(
+                &internal,
+                &reported,
+                &closure,
+                &mut unsat,
+                &mut supers,
+                &mut children,
+                &mut stats,
+            );
+            assert_eq!(unsat, after.iter().copied().collect(), "{given:?}");
+            assert_eq!(found, after.len() > given.len(), "{given:?}");
+            let named: Vec<usize> = supers[c]
+                .iter()
+                .copied()
+                .filter(|&s| s == over_a || s == over_b)
+                .collect();
+            assert_eq!(named, above_c, "{given:?}");
+        }
     }
 
     /// Regression for the defined-SUB sweep (cluster A; wine residual-31,

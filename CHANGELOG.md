@@ -99,6 +99,8 @@ All notable changes to rustdl are documented here. Format is based on
   `owl:Nothing`: with `DisjointUnion(A owl:Nothing ObjectComplementOf(C))` and `C ⊑ A`, every class is
   below `A`. The members that are neither named classes nor `∃` have two places per ontology in the
   hypertableau, and `owl:Nothing` took them. The same holds for `DisjointClasses`.
+- `classify` finds the superclasses of `C ≡ D₁ ⊔ D₂` also if one of the `Dᵢ` is empty: its quick check
+  for these asked for a superclass of both. If both are empty, it reports `C` as empty.
 - With `RUSTDL_SAT_INVERSE=1`, `E ⊓ F ⊑ ∀R.D` is used as `E ⊑ ∀R.D` is.
 - `classify` no longer misses superclasses of a class that needs several values of a data
   property, where they follow from counting the values of a data range. It asked the main

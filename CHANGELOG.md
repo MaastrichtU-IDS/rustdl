@@ -117,6 +117,11 @@ All notable changes to rustdl are documented here. Format is based on
   did not fire. This also held where the count is `=n`, or one case of a union.
   A `∀d.J` or a range `J` that holds beside the count is read as well: `U ⊑ ≥1 d.[0,9]`,
   `U ⊑ ∀d.[0,1]` and `∃d.[0,1] ⊑ T` give `U ⊑ T`.
+- `property-hierarchy` names two more causes of missing inclusions in `structural_gaps`: a chain that can
+  run along a single edge (`r ∘ r⁻ ∘ r ⊑ s` gives `r ⊑ s`; `object-chain-loop`), and a domain or range
+  that is empty by its form, such as `A ⊓ B` with an empty `B` (`object-empty-property`,
+  `data-empty-property`). `docs/known-limitations/property-hierarchy-silent-misses.md` lists what
+  it still cannot name.
 - The JSON of `sat-expr`, `subclass-expr` and `instances-expr` has the field `dropped`, as the other
   outputs do: the axioms that rustdl could not use, by kind, those of the query included.
   Before, only a warning on stderr said so.

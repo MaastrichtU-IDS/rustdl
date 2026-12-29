@@ -1223,8 +1223,9 @@ struct WorklistEngine {
     /// Empty ⇒ no-op (EL/Horn corpus). Complements B1's cheaper told/derived-disjoint
     /// check; catches deeper `C⊓Dᵢ` unsat (functional-merge, existential, domain, …).
     b2_disjunctions: Vec<B2Disjunction>,
-    /// Reverse index: synthetic `Sᵢ` class id → its `b2_disjunctions` entry index.
-    b2_synth_to_disj: HashMap<ClassId, usize>,
+    /// Reverse index: synthetic `Sᵢ` class id → its `b2_disjunctions` entry indices. There can
+    /// be several: `A ⊑ B⊔C`, `A ⊑ B⊔D` and `B ⊑ A⊔E` all have the one class for `A⊓B`.
+    b2_synth_to_disj: HashMap<ClassId, Vec<usize>>,
 
     // --- Proof recording (zero-cost when off) ---
     /// Whether proof recording is active. When `false`, every proof-recording
@@ -1894,12 +1895,14 @@ impl WorklistEngine {
         // fixpoint determines each `Sᵢ`'s satisfiability via the existing rules; the
         // `process_unsat` hook forces the disjunction when an `Sᵢ` becomes unsat.
         if !self.rules.disjunctions_by_class.is_empty() {
-            let disjunctions: Vec<(ClassId, Vec<Box<[ClassId]>>)> = self
+            let mut disjunctions: Vec<(ClassId, Vec<Box<[ClassId]>>)> = self
                 .rules
                 .disjunctions_by_class
                 .iter()
                 .map(|(k, v)| (*k, v.clone()))
                 .collect();
+            // Hash map order would make the synthetic class ids nondeterministic.
+            disjunctions.sort_unstable_by_key(|&(c, _)| c.index());
             for (c, disjs) in disjunctions {
                 for disj in disjs {
                     let synthetics: Vec<ClassId> = disj
@@ -1908,7 +1911,7 @@ impl WorklistEngine {
                         .collect();
                     let idx = self.b2_disjunctions.len();
                     for &s in &synthetics {
-                        self.b2_synth_to_disj.insert(s, idx);
+                        self.b2_synth_to_disj.entry(s).or_default().push(idx);
                     }
                     self.b2_disjunctions.push(B2Disjunction {
                         class: c,
@@ -3704,12 +3707,13 @@ impl WorklistEngine {
             }
         }
         // SP-B2a: if `c` is a `Sᵢ = C⊓Dᵢ` synthetic that just became unsat, recompute
-        // its disjunction's survivors (disjuncts whose synthetic is not unsat) and
-        // force. `c` is already flagged unsat above, so it counts as excluded here.
+        // the survivors (disjuncts whose synthetic is not unsat) of each disjunction it is
+        // in and force. `c` is already flagged unsat above, so it counts as excluded here.
         // Clone the entry's slices first to release the borrow before enqueuing.
-        if let Some(&di) = self.b2_synth_to_disj.get(&c)
-            && !self.b2_disjunctions[di].fired
-        {
+        for di in self.b2_synth_to_disj.get(&c).cloned().unwrap_or_default() {
+            if self.b2_disjunctions[di].fired {
+                continue;
+            }
             let synth = self.b2_disjunctions[di].synthetics.clone();
             let disjuncts = self.b2_disjunctions[di].disjuncts.clone();
             let class = self.b2_disjunctions[di].class;
@@ -4771,7 +4775,7 @@ fn collect_el_rules_with_provenance(
     // Pass 1 (same order as collect_el_rules Pass 1):
     for (ax_idx, ax) in internal.axioms.iter().enumerate() {
         match ax {
-            Axiom::DisjointClasses(members) => {
+            Axiom::DisjointClasses(members) | Axiom::DisjointUnion { members, .. } => {
                 let atomics: Vec<ClassId> = members
                     .iter()
                     .filter_map(|c| match internal.concepts.get(*c) {
@@ -5038,6 +5042,13 @@ fn collect_el_rules_with_provenance(
                         }
                     }
                 }
+                Axiom::DisjointUnion { class, members } => {
+                    let b_a = mini_rules.atomic_subsumptions.len();
+                    lower_disjoint_union(*class, members, &internal.concepts, &mut mini_rules);
+                    let n = mini_rules.atomic_subsumptions.len() - b_a;
+                    atomic_sub_axiom[atomic_cur..atomic_cur + n].fill(Some(ax_idx));
+                    atomic_cur += n;
+                }
                 _ => {}
             }
         }
@@ -5215,7 +5226,7 @@ fn collect_el_rules_with(
     for (ax_idx, ax) in internal.axioms.iter().enumerate() {
         unlowered::set_axiom(ax_idx);
         match ax {
-            Axiom::DisjointClasses(members) => {
+            Axiom::DisjointClasses(members) | Axiom::DisjointUnion { members, .. } => {
                 let atomics: Vec<ClassId> = members
                     .iter()
                     .filter_map(|c| {
@@ -5332,6 +5343,9 @@ fn collect_el_rules_with(
                         }
                     }
                 }
+            }
+            Axiom::DisjointUnion { class, members } => {
+                lower_disjoint_union(*class, members, &internal.concepts, &mut rules);
             }
             _ => {}
         }
@@ -6121,6 +6135,31 @@ fn rhs_existential_fact(
         unlowered::note(site, op);
     }
     weakened
+}
+
+/// The `Dᵢ ⊑ C` of `DisjointUnion(C D₁ … Dₙ)` for the `Dᵢ` that are classes, and `C ⊑ D₁⊔…⊔Dₙ`
+/// if all are. That the `Dᵢ` are disjoint is lowered with `DisjointClasses`.
+fn lower_disjoint_union(
+    class: ClassId,
+    members: &[ConceptId],
+    pool: &ConceptPool,
+    rules: &mut ElRules,
+) {
+    let atomic = members.iter().filter_map(|&m| match pool.get(m) {
+        ConceptExpr::Atomic(id) => Some(*id),
+        _ => None,
+    });
+    let atomic: Vec<ClassId> = atomic.collect();
+    for &sub in &atomic {
+        let sup = class;
+        rules
+            .atomic_subsumptions
+            .push(AtomicSubsumption { sub, sup });
+    }
+    if atomic.len() == members.len() && atomic.len() >= 2 {
+        let unions = rules.disjunctions_by_class.entry(class).or_default();
+        unions.push(atomic.into_boxed_slice());
+    }
 }
 
 /// Lower a single `SubClassOf(sub, sup)` axiom into atomic facts
@@ -11542,6 +11581,91 @@ Ontology(<http://rustdl.test/test>\n\
         assert!(
             !subs.is_unsatisfiable(class(&internal, "X")),
             "X itself stays satisfiable (only A is excluded)"
+        );
+    }
+
+    /// `body` with `:A` to `:F`, and what holds of these, both orders of the axioms.
+    fn both_orders(body: &[&str], check: impl Fn(&dyn Fn(&str, &str) -> bool)) {
+        let reversed: Vec<&str> = body.iter().rev().copied().collect();
+        for body in [body, &reversed] {
+            let mut src = format!("{HEADER}Ontology(<http://rustdl.test/test>\n");
+            for c in ["A", "B", "C", "D", "E", "F", "X", "Y"] {
+                src.push_str(&format!("Declaration(Class(:{c}))\n"));
+            }
+            let internal = parse_internal(&format!("{src}{}\n)\n", body.join("\n")));
+            let subs = saturate(&internal);
+            check(&|a, b| match b {
+                "" => subs.is_unsatisfiable(class(&internal, a)),
+                _ => subs.contains(class(&internal, a), class(&internal, b)),
+            });
+        }
+    }
+
+    /// `A ⊓ B` is empty, but not by two classes told disjoint, so only its helper class says so.
+    const CLASH: [&str; 3] = [
+        "SubClassOf(:A :X)",
+        "SubClassOf(:B :Y)",
+        "SubClassOf(ObjectIntersectionOf(:X :Y) owl:Nothing)",
+    ];
+
+    /// Unions of two classes share the helper class `A ⊓ B`. Told of only one of them, one of the
+    /// two rows is missing, whichever that is.
+    #[test]
+    fn b2_unions_of_two_classes_share_a_helper() {
+        let unions = [
+            "SubClassOf(:A ObjectUnionOf(:B :C))",
+            "SubClassOf(:B ObjectUnionOf(:A :D))",
+        ];
+        both_orders(&[&CLASH[..], &unions].concat(), |has| {
+            assert!(has("A", "C") && has("B", "D"));
+            assert!(!has("A", "D") && !has("B", "C") && !has("A", "B") && !has("B", "A"));
+            assert!(!has("A", "") && !has("B", ""));
+        });
+    }
+
+    #[test]
+    fn b2_unions_of_one_class_share_a_helper() {
+        let unions = [
+            "SubClassOf(:A ObjectUnionOf(:B :C))",
+            "SubClassOf(:A ObjectUnionOf(:B :D))",
+            "SubClassOf(:A ObjectUnionOf(:B :E :F))",
+        ];
+        both_orders(&[&CLASH[..], &unions].concat(), |has| {
+            assert!(has("A", "C") && has("A", "D"));
+            assert!(!has("A", "E") && !has("A", "F") && !has("A", "B") && !has("A", ""));
+        });
+    }
+
+    #[test]
+    fn disjoint_union_is_read() {
+        both_orders(
+            &[
+                "DisjointUnion(:A :B :C :D)",
+                "SubClassOf(:E :A)",
+                "DisjointClasses(:E :B)",
+                "DisjointClasses(:E :C)",
+                "SubClassOf(:F :B)",
+                "SubClassOf(:F :C)",
+            ],
+            |has| {
+                assert!(has("B", "A") && has("C", "A") && has("D", "A"));
+                assert!(has("E", "D") && has("F", "") && !has("E", ""));
+                assert!(!has("A", "B") && !has("A", "D") && !has("B", "C") && !has("A", ""));
+            },
+        );
+        // A member that is not a class: the rest holds, but `A` is not in the others alone.
+        both_orders(
+            &[
+                "DisjointUnion(:A :B :C ObjectComplementOf(:X))",
+                "SubClassOf(:E :A)",
+                "DisjointClasses(:E :B)",
+                "SubClassOf(:F :B)",
+                "SubClassOf(:F :C)",
+            ],
+            |has| {
+                assert!(has("B", "A") && has("C", "A") && has("F", ""));
+                assert!(!has("E", "C") && !has("X", "A") && !has("A", "X"));
+            },
         );
     }
 

@@ -65,7 +65,7 @@ struct Trigger {
 
 /// The ontology with what the lowering has no rule for written in a form it has:
 /// - an inverse in a class expression also by a name for it, a declared one if there is one;
-/// - `C ⊑ ∀R.D`, `D` not atomic, also as `∃R⁻.C ⊑ D`;
+/// - `C ⊑ ∀R.D`, `C` or `D` not atomic, also as `∃R⁻.C ⊑ D`;
 /// - `DisjointClasses` with members that are not atomic also as `Cᵢ ⊓ Cⱼ ⊑ ⊥`.
 ///
 /// Axioms are only added, and what is added follows from the input and the definitions of the
@@ -81,15 +81,24 @@ pub(crate) fn rewrite(internal: &InternalOntology) -> Option<InternalOntology> {
         _ => false,
     });
     let atomic = |c: ConceptId| matches!(pool.get(c), ConceptExpr::Atomic(_));
+    // `None`: no universal among the conjuncts. Else whether one has a filler that is not atomic.
     let universal = |c: ConceptId| {
-        self_or_conjuncts(c, pool)
-            .into_iter()
-            .any(|op| matches!(pool.get(op), ConceptExpr::All(_, d) if !atomic(*d)))
+        let ops = self_or_conjuncts(c, pool).into_iter();
+        ops.filter_map(|op| match pool.get(op) {
+            ConceptExpr::All(_, d) => Some(!atomic(*d)),
+            _ => None,
+        })
+        .reduce(|a, b| a || b)
     };
     let rewritten = |ax: &Axiom| match ax {
         Axiom::DisjointClasses(members) => !members.iter().all(|&c| atomic(c)),
-        Axiom::SubClassOf { sup, .. } => universal(*sup),
-        Axiom::EquivalentClasses(members) => members.iter().any(|&c| universal(c)),
+        Axiom::SubClassOf { sub, sup } => universal(*sup).is_some_and(|c| c || !atomic(*sub)),
+        Axiom::EquivalentClasses(members) => {
+            let complex = members.iter().filter(|&&c| !atomic(c)).count();
+            members
+                .iter()
+                .any(|&c| universal(c).is_some_and(|c| c || complex > 1))
+        }
         _ => false,
     };
     if !inverse_used && !internal.axioms.iter().any(rewritten) {
@@ -272,7 +281,8 @@ impl Names {
         d
     }
 
-    /// `sub ⊑ ∀R.D` for each such conjunct of `sup` with a `D` that is not atomic.
+    /// `sub ⊑ ∀R.D` for each such conjunct of `sup`, unless `sub` and `D` are atomic: the
+    /// lowering has a key for that.
     fn universals(
         &mut self,
         sub: ConceptId,
@@ -280,9 +290,11 @@ impl Names {
         pool: &mut ConceptPool,
         out: &mut Vec<Axiom>,
     ) {
+        let atomic =
+            |c: ConceptId, pool: &ConceptPool| matches!(pool.get(c), ConceptExpr::Atomic(_));
         for op in self_or_conjuncts(sup, pool) {
             if let ConceptExpr::All(r, d) = *pool.get(op)
-                && !matches!(pool.get(d), ConceptExpr::Atomic(_))
+                && !(atomic(sub, pool) && atomic(d, pool))
             {
                 let back = self.name(r.flip());
                 let sub = pool.some(back, sub);
@@ -2435,6 +2447,36 @@ pub(crate) mod tests {
              SubClassOf(:T ObjectAllValuesFrom(ObjectInverseOf(:r) ObjectIntersectionOf(:D :E)))",
         );
         assert!(c.has("A", "D") && !c.has("T", "D"));
+    }
+
+    /// `E ⊓ F ⊑ ∀r.H`: the lowering has a key for the universal of a class only.
+    #[test]
+    fn universals_of_a_conjunction() {
+        let body = "SubClassOf(ObjectIntersectionOf(:E :F) ObjectAllValuesFrom(:s :D))\n\
+             SubClassOf(:T :E) SubClassOf(:T :F) SubClassOf(:U :E)\n\
+             SubClassOf(:A ObjectSomeValuesFrom(:r :T)) SubClassOf(:B ObjectSomeValuesFrom(:r :U))\n\
+             SubClassOf(:C ObjectSomeValuesFrom(:s :T))\n";
+        for body in [body, &body.replace(":s :D", "ObjectInverseOf(:r) :D")] {
+            let c = Closure::of(&format!("{INV}{body}"));
+            assert!(c.has("A", "D") && !c.has("B", "D") && !c.has("T", "D") && !c.has("E", "D"));
+            assert!(!c.has("C", "D"), "the other direction");
+        }
+        // Without an inverse in the ontology, with a filler that only the edge has.
+        let c = Closure::of(
+            "SubClassOf(ObjectIntersectionOf(:E :F) ObjectAllValuesFrom(:r :D))\n\
+             SubClassOf(:A :E) SubClassOf(:A :F) SubClassOf(:B :E)\n\
+             SubClassOf(:A ObjectSomeValuesFrom(:r :T)) SubClassOf(:B ObjectSomeValuesFrom(:r :T))\n\
+             SubClassOf(ObjectSomeValuesFrom(:r :D) :K)",
+        );
+        assert!(c.has("A", "K") && !c.has("B", "K") && !c.has("T", "D"));
+        // In an equivalence.
+        let c = Closure::of(&format!(
+            "{INV}EquivalentClasses(ObjectIntersectionOf(:E :F) \
+             ObjectIntersectionOf(:K ObjectAllValuesFrom(:s :D)))\n\
+             SubClassOf(:T :E) SubClassOf(:T :F) SubClassOf(:U :K)\n\
+             SubClassOf(:A ObjectSomeValuesFrom(:r :T)) SubClassOf(:B ObjectSomeValuesFrom(:r :U))"
+        ));
+        assert!(c.has("A", "D") && !c.has("B", "D"));
     }
 
     #[test]

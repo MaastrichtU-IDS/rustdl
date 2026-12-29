@@ -18,7 +18,7 @@ use owl_dl_saturation::saturate;
 
 use super::automata::{BuildError, Inclusion, RoleAutomata, Work};
 use super::checker::{Candidate, CheckFailure, Checker, Edge, Refusal, verify_automata};
-use super::construct::Constructor;
+use super::construct::{Constructor, Way};
 use super::rules::Rules;
 use super::{Attempt, Cost, GaveUp, Limits, Nothing, Report, run};
 use direct::Direct;
@@ -596,7 +596,11 @@ fn candidates(onto: &SetOntology<RcStr>, limits: &Limits) -> Vec<Candidate> {
     };
     let mut out = Vec::new();
     for reverse in [false, true] {
-        let _ = constructor.build(reverse, true, &mut cost, |c| {
+        let way = Way {
+            reverse,
+            ..Way::default()
+        };
+        let _ = constructor.build(way, true, &mut cost, |c| {
             out.push(c);
             Some(Vec::new())
         });
@@ -1045,4 +1049,62 @@ fn the_checker_is_independent_and_exhaustive() {
     // The wildcards left are over strings, in `class_name` and `role`.
     let wildcards = src.lines().filter(|l| l.trim_start().starts_with("_ =>"));
     assert_eq!(wildcards.count(), 2);
+}
+
+// ---- at-most bounds and unions ----
+
+/// Definitions by `=2` (from `ore_ont_1066`). Every `:J` is a `:T1`, or has at most one, or at
+/// least three, `:c`-successors in `:P1`. With three for `:P1` and three for `:P2` it is a
+/// `:D`, and so an `:S`, whatever the union says.
+#[test]
+fn an_at_most_bound_is_tried_before_more_successors() {
+    let r = report(
+        "EquivalentClasses(:J ObjectUnionOf(:N :S))
+         EquivalentClasses(:T1 ObjectIntersectionOf(:J ObjectExactCardinality(2 :c :P1)))
+         EquivalentClasses(:T2 ObjectIntersectionOf(:J ObjectExactCardinality(2 :c :P2)))
+         EquivalentClasses(:D ObjectIntersectionOf(:J ObjectSomeValuesFrom(:c :P1)
+           ObjectSomeValuesFrom(:c :P2)))
+         SubClassOf(:D :S) SubClassOf(:X :J)",
+    );
+    assert_eq!(r.supers("X"), Some(BTreeSet::from(["J", "X"])));
+    assert_eq!(r.attempts, [Attempt::Checked, Attempt::Checked]);
+}
+
+/// Two of three alternatives make an `:A` a `:W`. Whichever does not, one of the passes
+/// begins with it; for one of them that is neither order.
+#[test]
+fn an_alternative_in_the_middle_of_a_union_is_tried() {
+    let mut passes = Vec::new();
+    for [b, d] in [["B", "D"], ["B", "C"], ["C", "D"]] {
+        let r = report(&format!(
+            "EquivalentClasses(:A ObjectUnionOf(:B :C :D)) SubClassOf(:X :A)
+             SubClassOf(:{b} :W) SubClassOf(:{d} :W)"
+        ));
+        assert_eq!(r.supers("X"), Some(BTreeSet::from(["A", "X"])));
+        passes.push(r.attempts.len());
+    }
+    passes.sort_unstable();
+    assert_eq!(passes, [2, 2, 3], "not one more than that takes");
+}
+
+/// Four successors are asked for, two are allowed: they are shared.
+#[test]
+fn successors_are_shared_under_an_at_most_bound() {
+    let r = report(
+        "SubClassOf(:X ObjectExactCardinality(2 :c :P)) SubClassOf(:Q :P) SubClassOf(:R :P)
+         SubClassOf(:X ObjectMinCardinality(2 :c :Q)) SubClassOf(:X ObjectMinCardinality(2 :c :R))",
+    );
+    assert!(r.certifies("X"));
+}
+
+/// `:Q1` is one of the two `:Q` that `:X` needs, so the other must share with `:R`, not with
+/// `:Q1` (`UBERON_0010867` in `ore_ont_1066`).
+#[test]
+fn a_request_does_not_share_with_a_more_specific_one() {
+    let r = report(
+        "SubClassOf(:X ObjectExactCardinality(2 :c :P)) SubClassOf(:Q :P) SubClassOf(:R :P)
+         SubClassOf(:Q1 :Q) SubClassOf(:X ObjectMinCardinality(2 :c :Q))
+         SubClassOf(:X ObjectSomeValuesFrom(:c :Q1)) SubClassOf(:X ObjectSomeValuesFrom(:c :R))",
+    );
+    assert!(r.certifies("X"));
 }

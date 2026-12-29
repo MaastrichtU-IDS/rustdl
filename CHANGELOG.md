@@ -97,6 +97,9 @@ All notable changes to rustdl are documented here. Format is based on
   changed from run to run. If several unions rule out the same pair of classes (`A ⊑ B ⊔ C`,
   `B ⊑ A ⊔ D`, with `A ⊓ B` empty), the saturation engine took that into account for only one of
   them. `classify` without that option normally found the subsumption with its other engines.
+- The saturation engine reads `ObjectMinCardinality(n R B)`, `n ≥ 2`, as one operand of a left side:
+  `SubClassOf(ObjectIntersectionOf(A ObjectMinCardinality(2 R B)) C)`, and definitions. Before, it left
+  out the whole axiom, so `--saturation-only` missed what follows (three subsumptions in Uberon).
 - The saturation engine reads `DisjointUnion(A B C)`: `B ⊑ A`, `C ⊑ A`, that `B` and `C` are disjoint, and
   that all of `A` is in one of them. Before, only the other engines did, so
   `--saturation-only` left these out. Members that are not named classes are still left to the others.

@@ -6483,6 +6483,24 @@ fn lower_sub_class_of(
                         let (role, k) = forall_atomic_member(op, pool).expect("just checked Some");
                         bodies.push(tseitin.introduce_forall_atomic_key(role, k));
                     }
+                    // `≥n R.B` (`n ≥ 2`) as its `MinKey`, like a `≥n R.B` that is the whole
+                    // left side (#297). The key holds only where `≥n R.B` itself is told or
+                    // counted, so the trigger waits for the conjunct as written.
+                    ConceptExpr::Min(n, _, _) if *n >= 2 && sat_distinct_min_enabled() => {
+                        let Some(key) = top_level_min_key(
+                            op,
+                            pool,
+                            rules,
+                            tseitin,
+                            effective_ranges,
+                            chain_ranges,
+                        ) else {
+                            note("lhs-and-unsalvageable", op);
+                            salvageable = false;
+                            break;
+                        };
+                        bodies.push(key);
+                    }
                     _ => {
                         note("lhs-and-unsalvageable", op);
                         salvageable = false;

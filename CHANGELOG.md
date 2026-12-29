@@ -16,6 +16,14 @@ All notable changes to rustdl are documented here. Format is based on
   found stays. It does not change `completeness_guaranteed`. A command without a time limit can
   take minutes longer on an ontology made of many independent choices; `consistent` without one
   uses a sixteenth of the bounds, so that it takes some seconds there, not minutes.
+- Experimental, off by default: `RUSTDL_SAT_UNION=1` makes the saturation engine rule out members of
+  a union (`C ⊑ D₁ ⊔ D₂`, also from domains, ranges and covering axioms), by a clash or by trying the case.
+  It turns on what `RUSTDL_SAT_INVERSE=1` does as well, and also helps ontologies without inverse roles.
+  On full Uberon, `classify --saturation-only` then finds 165 of the 169 subsumptions and 486 of the
+  495 empty classes it misses, for about 8 minutes of CPU and 3.1 GB. It keeps to the same
+  time limit and bounds. If it stops early, or if the ontology is so large that it splits
+  unions only for the classes and not for their successors, a note and the new `saturation_union_cuts` of the
+  JSON outputs say so. It does not change `completeness_guaranteed`.
 - SWRL rules are applied, by every command and in every input syntax, as DL-safe rules: their
   variables range over the named individuals. Class, object property, `sameAs`,
   `differentFrom` and data property atoms are supported. A rule with a built-in atom, or
@@ -75,9 +83,19 @@ All notable changes to rustdl are documented here. Format is based on
   The main tableau decides instead, and a cut is reported as `incomplete`. This finds
   subsumptions and empty classes that are otherwise missed without a sign (#896). `=2`
   also checks models the block check cannot judge (#892), which can be slow. Ontologies
-  with nominals can still lose answers at either level.
+  with nominals can still lose answers at either level. Before the main tableau is asked,
+  the hypertableau searches once more, with a limit, without the blocks that broke its
+  model. That answer is used only if it is a contradiction, or a model that passes the
+  check of an ontology that its clauses state in full (`RUSTDL_WEDGE_INVALID_REPAIR=0`
+  turns this off). `repaired` in `wedge_block_validation` counts those. The check itself no longer
+  matches the domain and range axioms of every property at every node. The text output of
+  `classify` now also says how many models the check could not judge.
 
 ### Fixed
+- `classify` no longer misses superclasses of a class that needs several values of a data
+  property, where they follow from counting the values of a data range. It asked the main
+  tableau for the class but went on to discard candidate superclasses by the hypertableau's
+  model, which does not count data values.
 - `property-values`, `realize --properties` and Python's `materialize_*` no longer list edges of the
   internal helper roles (`urn:rustdl-aux-role:…`) that a chain of three or more properties is split into.
 - `consistent` and `classify` find inconsistencies, and `realize` finds types, that travel

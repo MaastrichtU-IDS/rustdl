@@ -254,6 +254,11 @@ fn expected() -> Vec<FlagRow> {
             false,
         ),
         (
+            "RUSTDL_SAT_UNION",
+            owl_dl_saturation::sat_union_enabled,
+            false,
+        ),
+        (
             "RUSTDL_SAT_INVERSE_FORALL_NOMINAL",
             owl_dl_saturation::sat_inverse_forall_nominal_enabled,
             true,
@@ -393,6 +398,12 @@ fn expected() -> Vec<FlagRow> {
             "RUSTDL_WEDGE_DISTRUST_INVALID",
             owl_dl_tableau::wedge_distrust_invalid_enabled,
             false,
+        ),
+        // Under it only: look for a model before the main tableau is asked.
+        (
+            "RUSTDL_WEDGE_INVALID_REPAIR",
+            owl_dl_tableau::wedge_invalid_repair_enabled,
+            true,
         ),
         // Its level 2.
         (

@@ -10,7 +10,8 @@
 //! false unsat or subsumption at a small budget (about 2,000 work units).
 //!
 //! The ontologies are Fable's review canaries `c02`, `c20` and `c22`, with their `HermiT`
-//! answers (`~/rustdl/sweeps/assurance/722/pr2a/fable`).
+//! answers (`~/rustdl/sweeps/assurance/722/pr2a/fable`), and `no_count`, where a cut loses an
+//! answer that nothing else finds.
 // The budget is set through the environment; this file has one test, so nothing races.
 #![allow(unsafe_code)]
 use std::collections::BTreeSet;
@@ -209,5 +210,27 @@ SubClassOf(:D ObjectIntersectionOf(DataMaxCardinality(1 :p DatatypeRestriction(x
         unsat: &["A", "D"],
         subs: &[],
         exact: false,
+    },
+    // No class counts data values here. In the other cases some do, and `classify` then
+    // decides them on the main tableau, which finds the answers a cut hides.
+    Case {
+        name: "no_count",
+        src: r#"Prefix(:=<http://example.org/>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Ontology(<http://example.org/no_count>
+Declaration(DataProperty(:p))
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(Class(:C))
+SubClassOf(:A DataSomeValuesFrom(:p DatatypeRestriction(xsd:string xsd:pattern "[ab]*" xsd:minLength "2"^^xsd:nonNegativeInteger xsd:maxLength "30"^^xsd:nonNegativeInteger)))
+SubClassOf(DataSomeValuesFrom(:p DatatypeRestriction(xsd:string xsd:pattern "[ab]{2,30}")) :B)
+SubClassOf(:C DataSomeValuesFrom(:p DatatypeRestriction(xsd:string xsd:pattern "[ab]{2,31}")))
+)
+"#,
+        classes: &["A", "B", "C"],
+        unsat: &[],
+        subs: &[("A", "B")],
+        exact: true,
     },
 ];

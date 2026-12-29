@@ -41,7 +41,7 @@ A decision-depth cut in that check is plain `consistency_undetermined`.
 
 ## `saturation_inverse_cuts`
 
-With `RUSTDL_SAT_INVERSE=1`, and only then, the output of every command below except
+With `RUSTDL_SAT_INVERSE=1` or `RUSTDL_SAT_UNION=1`, and only then, the output of every command below except
 `verify-el --json` has this field:
 
 ```
@@ -55,6 +55,24 @@ that needs an inverse role may be missing, unless another engine found it. `boun
 `incomplete`, because more time changes nothing. A deadline cut of the saturation that `classify`
 answers from sets `incomplete`. The same counts are written to stderr as a note, and Python has
 them as `saturation_inverse_cuts()`. Added without a `schema_version` bump.
+
+## `saturation_union_cuts`
+
+With `RUSTDL_SAT_UNION=1`, and only then, the same outputs have this field:
+
+```
+"saturation_union_cuts": { "bound": u64, "deadline": u64, "classes_only": u64 }
+```
+
+It counts the saturations of the run that did less with unions than the flag allows: stopped at a
+bound (the ones above, or the size of what is written for unions), stopped at a deadline, or split
+unions only for the classes and not for their successors, because there are too many contexts
+(`RUSTDL_SAT_UNION_EVERYWHERE`, 100,000). All that was derived is entailed. An entailment that needs
+a member of a union ruled out may be missing, unless another engine found it. A saturation that
+was cut before it split anything counts at a deadline here and in `saturation_inverse_cuts`. `bound` and `classes_only`
+are not part of `incomplete`; a deadline is, as above. Zeros do not mean that all unions are decided: the
+rules have limits of their own. The same counts are written to stderr as a note, and Python has
+them as `saturation_union_cuts()`. Added without a `schema_version` bump.
 
 ## `classify --json`
 

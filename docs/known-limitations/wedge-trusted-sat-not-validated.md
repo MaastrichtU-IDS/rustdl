@@ -270,7 +270,8 @@ The cases and HermiT's answers are on branch `fixtures/codex-754`, in
 ## Not using an invalid model: `RUSTDL_WEDGE_DISTRUST_INVALID=1` (#896, default off)
 
 The diagnostic below only counts. This flag also acts: a wedge `Sat` found *invalid* is
-not used as evidence, and the main tableau decides instead. *Unvalidatable* exits stay
+not used as evidence. The wedge searches once more without the blocks at fault, and where
+that gives no checked answer the main tableau decides. *Unvalidatable* exits stay
 trusted; `=2` judges most of them on the unravelled model, at a high cost on some inputs.
 [Blocking obligations](../assurance/blocking-obligations.md#not-using-an-invalid-model)
 lists the places and what a cut reports.
@@ -298,7 +299,8 @@ half. The check is in
   found invalid) some head puts an `∃`/`≥`/`≤` on a variable other than the centre (`x1`, `x2`:
   `P ⊑ ∀R.∃R⁻.K` read at the parent), in a pool with nominal
   classes, or under single blocking; and per block: different parent-edge role sets, a merged-away or
-  pruned blocker or parent, an edge outside the tree, a `≤` the copy may push onto the parent (`im1`),
+  pruned blocker, a pruned parent (one merged away is read as the node it was merged into),
+  an edge outside the tree, a `≤` the copy may push onto the parent (`im1`),
   or the check's step budget running out (`truncated`).
 - **validated**: every block passed, and every clause holds at every node of the unravelling. The
   claim holds only as far as the local check does.

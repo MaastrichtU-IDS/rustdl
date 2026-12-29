@@ -82,6 +82,14 @@ All notable changes to rustdl are documented here. Format is based on
   with nominals can still lose answers at either level.
 
 ### Fixed
+- `classify --saturation-only` could leave out a subsumption that follows from a union, and which one
+  changed from run to run. If several unions rule out the same pair of classes (`A ⊑ B ⊔ C`,
+  `B ⊑ A ⊔ D`, with `A ⊓ B` empty), the saturation engine took that into account for only one of
+  them. `classify` without that option normally found the subsumption with its other engines.
+- The saturation engine reads `DisjointUnion(A B C)`: `B ⊑ A`, `C ⊑ A`, that `B` and `C` are disjoint, and
+  that all of `A` is in one of them. Before, only the other engines did, so
+  `--saturation-only` left these out. Members that are not named classes are still left to the others.
+- With `RUSTDL_SAT_INVERSE=1`, `E ⊓ F ⊑ ∀R.D` is used as `E ⊑ ∀R.D` is.
 - `property-values`, `realize --properties` and Python's `materialize_*` no longer list edges of the
   internal helper roles (`urn:rustdl-aux-role:…`) that a chain of three or more properties is split into.
 - `consistent` and `classify` find inconsistencies, and `realize` finds types, that travel

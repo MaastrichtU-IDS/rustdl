@@ -11590,7 +11590,7 @@ Ontology(<http://rustdl.test/test>\n\
         for body in [body, &reversed] {
             let mut src = format!("{HEADER}Ontology(<http://rustdl.test/test>\n");
             for c in ["A", "B", "C", "D", "E", "F", "X", "Y"] {
-                src.push_str(&format!("Declaration(Class(:{c}))\n"));
+                src.extend(["Declaration(Class(:", c, "))\n"]);
             }
             let internal = parse_internal(&format!("{src}{}\n)\n", body.join("\n")));
             let subs = saturate(&internal);
@@ -11633,6 +11633,24 @@ Ontology(<http://rustdl.test/test>\n\
         both_orders(&[&CLASH[..], &unions].concat(), |has| {
             assert!(has("A", "C") && has("A", "D"));
             assert!(!has("A", "E") && !has("A", "F") && !has("A", "B") && !has("A", ""));
+        });
+    }
+
+    /// The union of `A` is decided by `D` before `A ⊓ B` is empty. The one of `B` still has to be.
+    #[test]
+    fn b2_a_decided_union_does_not_hide_the_next() {
+        let body = [
+            "SubClassOf(:A ObjectUnionOf(:B :D))",
+            "SubClassOf(:B ObjectUnionOf(:A :C))",
+            "SubClassOf(:A :X)",
+            "SubClassOf(:D :Y)",
+            "SubClassOf(ObjectIntersectionOf(:X :Y) owl:Nothing)",
+            "SubClassOf(:B ObjectIntersectionOf(:E :F))",
+            "SubClassOf(ObjectIntersectionOf(:E :F) :Z)",
+            "SubClassOf(ObjectIntersectionOf(:X :Z) owl:Nothing)",
+        ];
+        both_orders(&body, |has| {
+            assert!(has("A", "") && has("B", "C") && !has("B", "") && !has("D", ""));
         });
     }
 

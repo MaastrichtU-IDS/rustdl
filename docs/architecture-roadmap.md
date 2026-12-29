@@ -109,7 +109,8 @@ seconds on a busy machine; rustdl's come from other runs, so read them as rough.
 `ore_ont_1066` (measured on 2026-12-29) has definitions by exact cardinalities. The shared model
 now decides them, and with inverse roles in saturation the answer is KM's pair by pair, with nothing
 cut. Without the inverse roles it takes 51 CPU seconds and misses 66 pairs, with `incomplete` set.
-The two flags work well together, but neither turns the other on.
+The two flags work well together, but neither turns the other on. Of a union, the model tries the
+first and the last member and up to four between them, not every member of a longer one.
 
 On full Uberon without its three `ObjectOneOf` axioms, the `shared-model` command now takes 6,535 CPU
 seconds instead of 7,356 (one run each) and certifies 25,975 of 26,739 classes instead of 25,916. It

@@ -1147,18 +1147,161 @@ fn an_alternative_in_the_middle_of_a_union_is_tried() {
     assert_eq!(passes, [2, 2, 3], "and not one pass more than that takes");
 }
 
-/// `:X` is a `:W` by every alternative, so no pass can refute it. The first one that brings
-/// nothing new is the last.
-#[test]
-fn passes_for_the_middle_alternatives_end_when_one_brings_nothing() {
+/// `n` classes `:Xi` that are a `:W` by every one of `members` alternatives, so that no pass
+/// can refute it.
+fn never_refuted(n: usize, members: usize) -> String {
     let below = |i: usize| format!("SubClassOf(ObjectSomeValuesFrom(:r :B{i}) :W)\n");
-    let r = report(&format!(
-        "SubClassOf(:X ObjectSomeValuesFrom(:r ObjectUnionOf(:B1 :B2 :B3 :B4 :B5 :B6)))\n{}",
-        (1..=6).map(below).collect::<String>()
-    ));
-    assert_eq!(r.supers("X"), Some(BTreeSet::from(["W", "X"])));
-    assert!(r.open.values().any(|open| !open.is_empty()), "not known");
-    assert_eq!(r.attempts, [Attempt::Checked; 3]);
+    let member = |i: usize| format!(" :B{i}");
+    let union = (0..members).map(member).collect::<String>();
+    let class =
+        |i: usize| format!("SubClassOf(:X{i} ObjectSomeValuesFrom(:r ObjectUnionOf({union})))\n");
+    (0..members).map(below).collect::<String>() + &(0..n).map(class).collect::<String>()
+}
+
+/// Two orders, and one pass for each alternative between, but not more than four.
+#[test]
+fn passes_for_the_middle_alternatives_are_bounded_by_number() {
+    for (members, passes) in [(2, 2), (3, 3), (5, 5), (6, 6), (7, 6), (12, 6)] {
+        let r = report(&never_refuted(1, members));
+        assert_eq!(r.supers("X0"), Some(BTreeSet::from(["W", "X0"])));
+        assert!(r.open.values().any(|open| !open.is_empty()), "not known");
+        assert_eq!(r.attempts.len(), passes, "{members} members");
+    }
+}
+
+/// They are for at most 1,000 undecided classes.
+#[test]
+fn passes_for_the_middle_alternatives_are_for_few_classes() {
+    assert_eq!(report(&never_refuted(1_000, 4)).attempts.len(), 4);
+    assert_eq!(report(&never_refuted(1_001, 4)).attempts.len(), 2);
+}
+
+/// The third alternative refutes the pair, though the second brings nothing.
+#[test]
+fn a_pass_that_brings_nothing_does_not_end_the_passes() {
+    for refuting in 0..5 {
+        let below = |i: usize| {
+            let above = if i == refuting {
+                String::new()
+            } else {
+                format!("SubClassOf(:U{i} :W)")
+            };
+            format!("SubClassOf(:B{i} :U{i}) {above}\n")
+        };
+        let r = report(&format!(
+            "EquivalentClasses(:A ObjectUnionOf(:B0 :B1 :B2 :B3 :B4)) SubClassOf(:X :A)\n{}",
+            (0..5).map(below).collect::<String>()
+        ));
+        assert_eq!(
+            r.supers("X"),
+            Some(BTreeSet::from(["A", "X"])),
+            "{refuting}"
+        );
+    }
+}
+
+/// `:A` is empty, which shows only once a choice is made. In batches it gets each of the two
+/// orders, and without a look at bounds each of them again if there is a bound at all.
+#[test]
+fn batches_try_both_orders_without_a_look_at_bounds() {
+    let body = "SubClassOf(:A ObjectUnionOf(:B :D)) DisjointClasses(:X :Y)
+         SubClassOf(:B ObjectSomeValuesFrom(:r ObjectIntersectionOf(:X :Y1)))
+         SubClassOf(:D ObjectSomeValuesFrom(:r ObjectIntersectionOf(:X :Y2)))
+         SubClassOf(:A ObjectAllValuesFrom(:r ObjectComplementOf(:Y1)))
+         SubClassOf(:A ObjectAllValuesFrom(:r ObjectComplementOf(:Y2)))";
+    let limits = Limits {
+        batch: 100,
+        ..Limits::default()
+    };
+    let attempts = |body: &str| {
+        let r = run(&parse(body), &limits).unwrap();
+        assert!(!r.certifies("A") && r.certifies("B"));
+        r.attempts.len()
+    };
+    let bound = "SubClassOf(:Q ObjectMaxCardinality(2 :c :P))";
+    assert_eq!(attempts(&format!("{body} {bound}")), 2 * attempts(body));
+}
+
+/// The same as [`a_run_is_not_worse_than_without_a_look_at_bounds`], for what is certified in
+/// batches.
+#[test]
+fn batches_are_not_worse_than_without_a_look_at_bounds() {
+    let mut rng = Rng(0x5eed_0009);
+    let limits = Limits {
+        batch: 3,
+        ..Limits::default()
+    };
+    let mut certified = 0;
+    for _ in 0..3_000 {
+        let body = random_ontology(&mut rng);
+        let onto = parse(&body);
+        let internal = convert_ontology(&onto).unwrap();
+        let closure = saturate(&internal);
+        let go = |change: fn(&mut Rules)| {
+            let checker = Checker::new(&onto).ok()?;
+            let made = run_with(checker, &internal, &closure, &limits, change);
+            made.ok().map(|r| r.certificate)
+        };
+        let Some(without) = go(|rules| rules.bounds.clear()) else {
+            continue;
+        };
+        let with = go(|_| {}).unwrap_or_else(|| panic!("no certificate\n{body}"));
+        certified += 1;
+        for i in 0..6 {
+            assert!(
+                without.supers(i).is_none() || with.supers(i).is_some(),
+                "{i}\n{body}"
+            );
+        }
+    }
+    assert!(certified > 1_000);
+}
+
+/// `:T` asks for `requests` times `n` successors where `n` are allowed.
+fn crowded(requests: usize, n: usize) -> String {
+    let ask = |k: usize| format!("SubClassOf(:T ObjectMinCardinality({n} :c :P{k}))\n");
+    (0..requests).map(ask).collect::<String>()
+        + &format!("SubClassOf(:T ObjectMaxCardinality({n} :c owl:Thing))")
+}
+
+/// Beyond a size nothing is shared. That costs the certificate of `:T` and no other.
+#[test]
+fn successors_are_not_shared_beyond_a_size() {
+    assert!(report(&crowded(10, 30)).certifies("T"));
+    let r = report(&crowded(20, 300));
+    assert!(!r.certifies("T"));
+    assert_eq!(r.certificate.certified(), 20);
+}
+
+/// The steps to share successors count: the deadline is seen between them.
+#[test]
+fn sharing_successors_is_counted_work() {
+    let others = (0..600).map(|i| format!("SubClassOf(:A{i} :B{i})\n"));
+    let onto = parse(&(others.collect::<String>() + &crowded(3, 900)));
+    let internal = convert_ontology(&onto).unwrap();
+    let closure = saturate(&internal);
+    let checker = Checker::new(&onto).unwrap();
+    let roles = internal.vocabulary.roles().map(|(_, iri)| iri);
+    let rules = Rules::new(&internal, &closure, checker.automata(roles), false).unwrap();
+    let classes: Vec<u32> = (0..internal.vocabulary.num_classes() as u32).collect();
+    let (limits, mut cost) = (Limits::default(), Cost::default());
+    let made = Constructor::new(&internal, &rules, &classes, &[], &limits, &mut cost).unwrap();
+    let t = checker
+        .classes()
+        .iter()
+        .position(|c| c == "urn:t#T")
+        .unwrap();
+    let t = internal
+        .vocabulary
+        .classes()
+        .find(|c| c.1 == checker.classes()[t])
+        .unwrap();
+    let past = Limits {
+        deadline: Some(std::time::Instant::now()),
+        ..Limits::default()
+    };
+    assert_eq!(made.serve(t.0.index(), &limits), Ok(()));
+    assert_eq!(made.serve(t.0.index(), &past), Err(GaveUp::Deadline));
 }
 
 /// An alternative that breaks an at-most bound, or is one that is broken already, is passed

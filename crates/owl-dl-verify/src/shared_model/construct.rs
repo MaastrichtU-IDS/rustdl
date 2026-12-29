@@ -47,6 +47,10 @@ const MAX_ELEMENTS: usize = (1 << 26) - 1;
 /// Private copies below an inverse-functional role: how deep, and copies of `≥n`.
 const MAX_PRIVATE: u8 = 3;
 const MAX_COPIES: u32 = 1_000;
+/// Steps to share successors under one at-most bound, and in one round of choices. Beyond
+/// these nothing is shared: what comes of it is one certificate, and others need the time.
+const MAX_SHARING: usize = 100_000;
+const MAX_SHARING_PER_ROUND: usize = 20_000_000;
 
 fn fact(e: u32, p: u32) -> u64 {
     u64::from(e) << 32 | u64::from(p)
@@ -610,6 +614,8 @@ struct Build<'a> {
     choices: Vec<(u32, u32)>,
     /// Steps since the last look at the limits.
     steps: usize,
+    /// Steps spent on sharing successors.
+    sharing: usize,
     roots: u32,
     /// Whether children are made without anything told: what they say then holds in every
     /// context, and creators that know it change their minds less often.
@@ -669,6 +675,7 @@ impl<'a> Build<'a> {
             clashes: Vec::new(),
             choices: Vec::new(),
             steps: 0,
+            sharing: 0,
             roots: 0,
             alone: false,
             done: 0,
@@ -1055,6 +1062,11 @@ impl<'a> Build<'a> {
                 self.fillers[e as usize] | LETTER
             };
             let wanted = self.way.order(rules, options);
+            if self.way.bounds && !rules.bounds.is_empty() {
+                // `breaks_bound` reads the children.
+                let asked = self.requests[e as usize].iter();
+                self.steps += asked.map(|r| 1 + r.children.len()).sum::<usize>();
+            }
             let choice = |picked| Choice {
                 rule: i,
                 place,
@@ -1304,7 +1316,7 @@ impl<'a> Build<'a> {
             }
             all_children.push(self.own_children(x, i, &requests, &letters)?);
         }
-        self.merge_to_bounds(x, &requests, &letters, &mut all_children);
+        self.merge_to_bounds(x, &requests, &letters, &mut all_children)?;
         for (request, children) in requests.iter_mut().zip(all_children) {
             request.children = children;
         }
@@ -1360,11 +1372,11 @@ impl<'a> Build<'a> {
         requests: &[Request],
         letters: &[u32],
         children: &mut [Vec<u32>],
-    ) {
+    ) -> Result<(), GaveUp> {
         let rules = self.rules;
         // Which successors to share is a choice: before those, a clash here would be none.
         if !self.choosing || !self.way.bounds || rules.bounds.is_empty() {
-            return;
+            return Ok(());
         }
         let bounds: Vec<(u32, u32, u32)> = self.props[x as usize]
             .iter()
@@ -1373,6 +1385,7 @@ impl<'a> Build<'a> {
             .copied()
             .collect();
         for (n, letter, filler) in bounds {
+            self.look(requests.len() + children.iter().map(Vec::len).sum::<usize>())?;
             let members: Vec<usize> = (0..requests.len())
                 .filter(|&i| {
                     rules.role_below(letters[i], letter)
@@ -1390,6 +1403,13 @@ impl<'a> Build<'a> {
             if found.len() <= n as usize || most.is_none_or(|m| m > n as usize) {
                 continue;
             }
+            let asked: usize = members.iter().map(|&i| children[i].len()).sum();
+            let work = asked.saturating_mul(members.len());
+            if work > MAX_SHARING || self.sharing + work > MAX_SHARING_PER_ROUND {
+                continue;
+            }
+            self.sharing += work;
+            self.look(work)?;
             // Requests take the slots in turn, those for the most successors first.
             let n = n as usize;
             let mut order: Vec<usize> = (0..members.len()).collect();
@@ -1397,19 +1417,29 @@ impl<'a> Build<'a> {
             let mut slots: Vec<Vec<usize>> = vec![Vec::new(); n];
             // Apart from requests with a comparable filler: `own_children` counts a more
             // specific one towards `≥n`, and one successor must not serve both.
-            let near = |m: usize, o: usize| {
-                let (a, b) = (requests[members[m]].filler, requests[members[o]].filler);
-                rules.below(a, b) || rules.below(b, a)
-            };
             for m in order {
-                for _ in 0..children[members[m]].len() {
-                    let free = (0..n).filter(|&k| !slots[k].contains(&m));
-                    let near = |k: &usize| slots[*k].iter().filter(|&&o| near(m, o)).count();
-                    if let Some(k) = free.min_by_key(|k| (near(k), slots[*k].len())) {
-                        slots[k].push(m);
-                    }
+                let near: Vec<bool> = members
+                    .iter()
+                    .map(|&o| {
+                        let (a, b) = (requests[members[m]].filler, requests[o].filler);
+                        rules.below(a, b) || rules.below(b, a)
+                    })
+                    .collect();
+                let mut best: Vec<(usize, usize, usize)> = (0..n)
+                    .map(|k| {
+                        let slot = &slots[k];
+                        (slot.iter().filter(|&&o| near[o]).count(), slot.len(), k)
+                    })
+                    .collect();
+                best.sort_unstable();
+                for &(_, _, k) in &best[..children[members[m]].len()] {
+                    slots[k].push(m);
                 }
             }
+            let before: Vec<HashSet<u32>> = members
+                .iter()
+                .map(|&i| requests[i].children.iter().copied().collect())
+                .collect();
             let mut shared = vec![Vec::new(); members.len()];
             for (k, slot) in slots.iter().enumerate().filter(|z| !z.1.is_empty()) {
                 let these: Vec<usize> = slot.iter().map(|&m| members[m]).collect();
@@ -1417,7 +1447,7 @@ impl<'a> Build<'a> {
                 for &m in slot {
                     let i = members[m];
                     self.asked(x, y, Reason::Rule(requests[i].rule));
-                    if !requests[i].children.contains(&y) {
+                    if !before[m].contains(&y) {
                         self.tell_causes(x, letters[i]);
                         self.link(letters[i], x, y);
                     }
@@ -1428,6 +1458,7 @@ impl<'a> Build<'a> {
                 children[i] = new;
             }
         }
+        Ok(())
     }
 
     fn own_children(
@@ -1751,6 +1782,15 @@ impl<'a> Constructor<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Give the `root`th element its children, within `limits` from now on.
+    #[cfg(test)]
+    pub(super) fn serve(&self, root: u32, limits: &Limits) -> Result<(), GaveUp> {
+        let mut b = self.start.clone();
+        b.limits = limits;
+        b.steps = 0;
+        b.serve(root)
     }
 
     /// Classes whose element clashed before any choice (converted class ids). Leads only.

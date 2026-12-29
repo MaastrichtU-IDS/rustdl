@@ -18,6 +18,12 @@
 //! either order, choices revised after clashes), each checked by itself. A class certified by
 //! one of them is certified; a possible superclass remains only if no candidate refutes it.
 //!
+//! *Alternatives* that are classes. The two orders begin with the first and the last. If all
+//! classes are built for together and at most 1,000 stay undecided, up to four passes begin with
+//! the second to the fifth, whatever the passes before them brought. The others are taken only
+//! where those before them clash. In batches there are no such passes. Successors are shared
+//! under an at-most bound up to a size only.
+//!
 //! *Batches.* If all classes together are too many, the construction starts from some of them
 //! at a time. Each batch gives interpretations that are checked against all axioms by
 //! themselves, so their certificates are united like those of several candidates.
@@ -356,15 +362,14 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Further passes for the `roots` that both orders leave undecided. Their number is fixed,
-    /// and those with a shift end when one certifies nothing new.
+    /// Further passes for the `roots` that both orders leave undecided. Their number is fixed.
+    /// One that certifies nothing new does not end them: the next begins with another
+    /// alternative.
     fn further(&mut self, roots: &[(u32, u32)]) {
         // The first and the last alternative had their turn.
         let between = self.rules.widest.saturating_sub(2).min(MAX_SHIFTS);
         for shift in 1..=between {
-            if !self.pass(roots, &[Way { shift, ..FORWARD }], MAX_LEFT) {
-                break;
-            }
+            self.pass(roots, &[Way { shift, ..FORWARD }], MAX_LEFT);
         }
         if !self.rules.bounds.is_empty() {
             self.pass(roots, &UNBOUNDED, usize::MAX);
@@ -372,22 +377,15 @@ impl Run<'_> {
     }
 
     /// Try these ways for the undecided ones of `roots`, unless there are more than `most`.
-    /// Whether that certified anything new.
-    fn pass(&mut self, roots: &[(u32, u32)], ways: &[Way], most: usize) -> bool {
+    fn pass(&mut self, roots: &[(u32, u32)], ways: &[Way], most: usize) {
         let left = |r: &(u32, u32)| !self.clashing.contains_key(&r.1) && !self.decided(*r);
         let left: Vec<(u32, u32)> = roots.iter().copied().filter(left).collect();
         if self.over || left.is_empty() || left.len() > most {
-            return false;
+            return;
         }
-        let known = |run: &Self| {
-            let c = run.certificate.as_ref();
-            c.map(|c| (c.certified(), c.unrefuted()))
-        };
-        let before = known(self);
         if let Err(reason) = self.batch(&left, ways) {
             self.attempts.push(Attempt::GaveUp(reason));
         }
-        known(self) != before
     }
 
     /// Whether a structure for the individuals alone stays within the bounds.

@@ -595,6 +595,27 @@ fn a_class_that_counts_data_values_is_pruned_on_the_main_tableaus_labels() {
     }
 }
 
+/// The main tableau's labels only add to the wedge's. Without its parent-equality blocking the
+/// main tableau's model of `C6` is wrong and lacks `C0`, which the wedge's model has.
+#[test]
+fn a_superclass_only_the_wedge_saw_is_still_asked_for() {
+    let count = "DataMinCardinality(2 :dd DatatypeRestriction(xsd:integer xsd:minInclusive \"0\"^^xsd:integer xsd:maxInclusive \"5\"^^xsd:integer))";
+    let body = format!(
+        "SubClassOf(:C0 ObjectSomeValuesFrom(ObjectInverseOf(:s) :C0))
+         SubClassOf(:C0 ObjectAllValuesFrom(:s :C5)) SubObjectPropertyOf(:t :r)
+         SubClassOf(:C6 ObjectSomeValuesFrom(ObjectInverseOf(:t) :C6))
+         SubClassOf(:C6 ObjectAllValuesFrom(:r :C3))
+         SubClassOf(:C3 ObjectSomeValuesFrom(:r ObjectIntersectionOf(:C5 ObjectSomeValuesFrom(:r :C0))))
+         SubClassOf(:C3 ObjectMaxCardinality(1 :r))
+         SubClassOf(:C0 {count}) SubClassOf(:C6 {count})"
+    );
+    for block in ["0", "1"] {
+        let env = [("RUSTDL_TABLEAU_PARENT_EQ_BLOCK", block)];
+        let v = classify("wedge_only", &body, &env);
+        assert!(has(&v, "C6", "C0"), "{block}: {v}");
+    }
+}
+
 /// A trusted model that the check cannot judge shows in the text output too: its body reads
 /// two steps.
 #[test]

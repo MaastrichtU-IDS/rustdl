@@ -6945,9 +6945,15 @@ fn classify_top_down_internal_impl(
         // labels instead (collected by the per-class unsat probe). #584: under
         // `RUSTDL_CLASSIFY_VERIFY_REFUTATIONS` a class whose wedge `Sat` was verified
         // has both; its tableau labels supersede the unverified wedge label.
-        let tableau_labels = tableau_labels
+        let mut tableau_labels = tableau_labels
             .into_inner()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Not for a class that counts data values: its entry in `label_cache` holds both
+        // sets by now, and a superclass that only the wedge saw must be asked too.
+        tableau_labels.retain(|(cand, _)| {
+            !counts_data(reported.class_id(*cand))
+                || !matches!(label_cache.get(*cand), Some(crate::LabelOracle::Sat { .. }))
+        });
         let has_tableau_labels: std::collections::HashSet<usize> =
             tableau_labels.iter().map(|(cand, _)| *cand).collect();
         for cand in 0..n {

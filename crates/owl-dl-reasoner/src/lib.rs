@@ -2406,12 +2406,14 @@ pub(crate) fn iterative_deepening_enabled() -> bool {
 /// milliseconds separates the population the shallow level rescues from the one
 /// it merely taxes.
 ///
-/// **Bounding the shallow phase cannot change any verdict** when the final level
-/// runs: by the monotonicity argument in
-/// [`HyperCache::decide_iterative_deepening`], a shallow level that is cut short
-/// returns `Stalled`, and the unbounded final level (depth `>= HYPER_WEDGE_DEPTH`)
-/// then reproduces whatever the shallow level would have concluded. The shallow
-/// levels are pure accelerators; their budget is a wall knob, not a semantic one.
+/// **Bounding the shallow phase can change an answer** (#896). An `Unsat` is safe: by the
+/// argument in [`HyperCache::decide_iterative_deepening`] the final level (depth
+/// `>= HYPER_WEDGE_DEPTH`) finds it again. A `Sat` is evidence only if its graph is a
+/// model, and another level can return another graph: branches it stops at the cap of 8
+/// it finishes at 512. While `Sat`s that nobody checked are trusted, one may be wrong
+/// where the other is not, so on such an input the answer depends on whether 5 ms were
+/// enough, that is on the machine's load. `RUSTDL_ID_SHALLOW_MATCHES`
+/// ([`id_shallow_matches`]) puts a count in place of the time.
 const ID_SHALLOW_BUDGET_MS: u64 = 5;
 
 /// Fraction of the caller's remaining per-pair budget that the shallow phase may
@@ -2463,6 +2465,20 @@ fn id_shallow_budget_ms() -> u64 {
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
         .unwrap_or(ID_SHALLOW_BUDGET_MS)
+}
+
+/// #896 `RUSTDL_ID_SHALLOW_MATCHES=N` (default OFF; `0` and garbage leave it off): the
+/// shallow phase of one pair ends after `N` clause matches instead of
+/// [`ID_SHALLOW_BUDGET_MS`], so the same pair takes the same path on every run. The waste
+/// budget then counts matches too, at the rate of `N` for that time. The caller's own
+/// deadline still ends the phase after its share ([`ID_SHALLOW_BUDGET_DIVISOR`]).
+fn id_shallow_matches() -> Option<u64> {
+    std::env::var("RUSTDL_ID_SHALLOW_MATCHES")
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+        .filter(|&n| n > 0)
 }
 
 /// How much wall, in milliseconds, one classify may WASTE on iterative-deepening
@@ -2551,9 +2567,10 @@ fn id_shallow_budget_ms() -> u64 {
 ///
 /// **Determinism note.** The accumulator is shared across rayon workers, so
 /// *which* pairs get a shallow phase can vary run to run. That cannot vary the
-/// ANSWERS on an unbounded run: by the soundness note below, both paths return a
-/// verdict `>=` the flag-OFF verdict for that pair, and the flag-OFF verdict does
-/// not depend on the accumulator. Under a truncating `--pair-timeout-ms` the
+/// answers on an unbounded run as far as every `Sat` is right: by the soundness note
+/// below, both paths return a verdict `>=` the flag-OFF verdict for that pair, and the
+/// flag-OFF verdict does not depend on the accumulator. A trusted `Sat` that is wrong
+/// breaks that (see [`ID_SHALLOW_BUDGET_MS`]). Under a truncating `--pair-timeout-ms` the
 /// hierarchy is already documented as run-to-run nondeterministic on hard
 /// ontologies, independently of this.
 ///
@@ -7903,6 +7920,9 @@ impl HyperCache {
     ///   so the outcome is still `Sat`;
     /// * only `Stalled` can change, and only into a definite verdict.
     ///
+    /// This is about the verdict, not the graph: a `Sat` at `k'` may rest on another graph.
+    /// Where one of the two is not a model, the answers built on them can differ (#896).
+    ///
     /// The adaptive-budget divergence cut does not break this: `is_diverging`
     /// requires depth saturation, so a larger `init_depth` makes it fire *less*,
     /// which only lets a search run longer.
@@ -7956,7 +7976,16 @@ impl HyperCache {
         // The final level always gets the caller's own deadline, so it is
         // exactly today's search at a deeper cap.
         let started = std::time::Instant::now();
-        let shallow = crate::id_shallow_deadline(started, deadline, crate::id_shallow_budget_ms());
+        let most_matches = crate::id_shallow_matches();
+        let shallow = if most_matches.is_some() {
+            deadline.map(|end| {
+                let left = end.saturating_duration_since(started);
+                started + left / crate::ID_SHALLOW_BUDGET_DIVISOR
+            })
+        } else {
+            crate::id_shallow_deadline(started, deadline, crate::id_shallow_budget_ms())
+        };
+        let mut matches = 0u64;
         let last = schedule.len() - 1;
         // ADAPTIVE SHUTOFF. The per-pair shallow budget bounds the tax on ONE
         // pair; nothing bounded it across a quadratic pair count, which is the
@@ -7982,9 +8011,12 @@ impl HyperCache {
         // the deeper levels (#836). A level drops at most two attempts, each
         // within its slice, so this stays bounded, and it never passes `hard`.
         let mut credit = std::time::Duration::ZERO;
-        let run_level =
-            |i, credit| self.decide_level(sub, sup, &schedule[i..], level_deadline(i, credit));
-        let (result, stats, dropped) = run_level(start, credit);
+        let run_level = |i, credit, matches: u64| {
+            let most = most_matches.filter(|_| i < last);
+            let most = most.map_or(u64::MAX, |n| n.saturating_sub(matches));
+            self.decide_level(sub, sup, &schedule[i..], level_deadline(i, credit), most)
+        };
+        let (result, stats, dropped) = run_level(start, credit, matches);
         let mut level = (result, stats);
         credit += dropped;
         let mut trace = DeepeningTrace {
@@ -7999,7 +8031,9 @@ impl HyperCache {
                 break;
             }
             // Was this level cut by the SHALLOW budget rather than by its own cap?
-            let shallow_spent = owl_dl_tableau::hyper::past(credited(shallow, credit, hard));
+            matches += level.1.match_attempts;
+            let shallow_spent = owl_dl_tableau::hyper::past(credited(shallow, credit, hard))
+                || most_matches.is_some_and(|n| matches >= n);
             if crate::id_cap_was_not_binding(
                 shallow_spent,
                 level.1.diverged,
@@ -8021,7 +8055,7 @@ impl HyperCache {
             // first deadline check anyway, after paying a full per-pair engine
             // build for nothing.
             i = if shallow_spent { last } else { i + 1 };
-            let (result, stats, dropped) = run_level(i, credit);
+            let (result, stats, dropped) = run_level(i, credit, matches);
             level = (result, stats);
             credit += dropped;
             trace.levels_run += 1;
@@ -8045,12 +8079,17 @@ impl HyperCache {
                 // miss the shallow phase ran until `shallow` (or until it fell
                 // through earlier), and the final level's own wall is work the
                 // flag-OFF path would have done anyway.
-                let spent = shallow
-                    .map_or_else(
-                        || started.elapsed(),
-                        |d| d.saturating_duration_since(started).min(started.elapsed()),
-                    )
-                    .as_micros();
+                let spent = if let Some(n) = most_matches {
+                    u128::from(matches) * u128::from(crate::ID_SHALLOW_BUDGET_MS * 1000)
+                        / u128::from(n)
+                } else {
+                    shallow
+                        .map_or_else(
+                            || started.elapsed(),
+                            |d| d.saturating_duration_since(started).min(started.elapsed()),
+                        )
+                        .as_micros()
+                };
                 self.id_shallow_waste_us
                     .fetch_add(u64::try_from(spent).unwrap_or(u64::MAX), Relaxed);
             }
@@ -8076,7 +8115,7 @@ impl HyperCache {
         owl_dl_tableau::hyper::HyperResult,
         owl_dl_tableau::hyper::SearchStats,
     ) {
-        let (result, stats, _) = self.decide_level(sub, sup, &[depth], deadline);
+        let (result, stats, _) = self.decide_level(sub, sup, &[depth], deadline, u64::MAX);
         (result, stats)
     }
 
@@ -8092,6 +8131,7 @@ impl HyperCache {
         sup: owl_dl_core::ir::ClassId,
         remaining: &[usize],
         deadline: Option<std::time::Instant>,
+        most_matches: u64,
     ) -> (
         owl_dl_tableau::hyper::HyperResult,
         owl_dl_tableau::hyper::SearchStats,
@@ -8240,6 +8280,7 @@ impl HyperCache {
                 if crate::hyper_shadow_dep_probe_enabled() {
                     engine = engine.with_shadow_dep_probe(true);
                 }
+                engine.stop_after_matches(most_matches);
                 self.check_model(&mut engine);
                 engine
             },
@@ -24764,6 +24805,51 @@ Prefix(owl:=<http://www.w3.org/2002/07/owl#>)\n";
         }
         assert_eq!(res.0, HyperResult::Unsat);
         assert!(res.2.levels_run >= 2, "depth 8 cannot decide this pair");
+    }
+
+    /// #896 `RUSTDL_ID_SHALLOW_MATCHES`: the count ends the phase, jumps to the last level
+    /// and is charged as waste at its own rate, with no clock involved.
+    #[test]
+    #[allow(unsafe_code)]
+    fn a_match_count_ends_the_shallow_phase() {
+        let internal = build_disjunction_chain(12);
+        let (a0, y) = (class_id(&internal, "A0"), class_id(&internal, "Y"));
+        let _lock = test_env_lock();
+        let names = [
+            "RUSTDL_ID_SHALLOW_MATCHES",
+            "RUSTDL_ID_SHALLOW_MS",
+            "RUSTDL_ID_SCHEDULE",
+        ];
+        let prev = names.map(|k| (k, std::env::var_os(k)));
+        // SAFETY: serialised by `test_env_lock`; restored below.
+        unsafe { std::env::set_var("RUSTDL_ID_SHALLOW_MS", "0") };
+        unsafe { std::env::set_var("RUSTDL_ID_SCHEDULE", "4,8,256") };
+        let run = |most: &str| {
+            unsafe { std::env::set_var("RUSTDL_ID_SHALLOW_MATCHES", most) };
+            let cache = HyperCache::build(&wedge_input(&internal));
+            let (result, _, trace) = cache.decide_iterative_deepening_traced(a0, y, None);
+            let waste = cache.id_shallow_waste_us_for_test();
+            (result, trace.levels_run, trace.final_depth, waste)
+        };
+        let off = ["", "0", "-1", "x"].map(|v| {
+            unsafe { std::env::set_var("RUSTDL_ID_SHALLOW_MATCHES", v) };
+            id_shallow_matches()
+        });
+        let (ample, one) = (run("5000"), run("1"));
+        for (k, v) in prev {
+            match v {
+                Some(v) => unsafe { std::env::set_var(k, v) },
+                None => unsafe { std::env::remove_var(k) },
+            }
+        }
+        assert_eq!(off, [None; 4]);
+        assert_eq!(ample.0, HyperResult::Unsat);
+        assert_eq!((ample.1, ample.2), (3, 256), "4 and 8 stall by their caps");
+        assert_eq!(one.0, HyperResult::Unsat, "the last level has no count");
+        assert_eq!((one.1, one.2), (2, 256), "level 8 is skipped");
+        // With 5,000 matches for 5 ms, one match is one microsecond.
+        assert!((1..5000).contains(&ample.3), "{ample:?}");
+        assert!(one.3 >= 5000, "{one:?}");
     }
 
     /// Flag-OFF, `decide` takes the single fixed-cap path and agrees with a

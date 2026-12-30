@@ -377,9 +377,17 @@ fn note_oracle_trust(not_entailed: bool, stats: &crate::QueryStats) {
 /// on a trusted wedge `Sat` (#429). Scopes nest: an inner scope's mark also
 /// reaches the enclosing one.
 pub(crate) fn with_oracle_trust<T>(f: impl FnOnce() -> T) -> (T, bool) {
-    let prior = ORACLE_TRUSTED.with(|c| c.replace(false));
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ORACLE_TRUSTED.with(|c| c.set(self.0));
+        }
+    }
+    // Also after a panic, as in `with_trusted_cases`.
+    let restore = Restore(ORACLE_TRUSTED.with(|c| c.replace(false)));
     let r = f();
-    let inner = ORACLE_TRUSTED.with(|c| c.replace(prior));
+    let inner = ORACLE_TRUSTED.with(std::cell::Cell::get);
+    drop(restore);
     if inner {
         ORACLE_TRUSTED.with(|c| c.set(true));
     }
@@ -405,6 +413,9 @@ pub(crate) struct OracleCuts {
     /// #918: a "consistent" that needs reasoning by cases over data values was not checked
     /// to the end ([`crate::case_split_limit`]).
     pub(crate) cases: bool,
+    /// A "not entailed" is that of an ontology which, with the axioms that ask the query, has a
+    /// data range that may need reasoning by cases. No give-up: only `repair` reads it.
+    pub(crate) case_risk: bool,
     /// The axioms that conversion dropped only because of a check's own probe axioms
     /// (see `without_probe_drops`), by kind.
     pub(crate) probe_dropped: BTreeMap<String, u64>,
@@ -426,6 +437,7 @@ impl OracleCuts {
             depth_capped: self.depth_capped || other.depth_capped,
             data_values: self.data_values || other.data_values,
             cases: self.cases || other.cases,
+            case_risk: self.case_risk || other.case_risk,
             probe_dropped: self.probe_dropped,
         }
     }
@@ -443,6 +455,7 @@ thread_local! {
                 depth_capped: false,
                 data_values: false,
                 cases: false,
+                case_risk: false,
                 probe_dropped: BTreeMap::new(),
             })
         };
@@ -537,9 +550,17 @@ fn cases_undecided() -> Verdict {
 /// Run `f` and report why oracle calls inside it gave up ([`OracleCuts`]: #462's
 /// `NoVerdict`, #510's depth cut). Scopes nest like [`with_oracle_trust`].
 pub(crate) fn with_oracle_cuts<T>(f: impl FnOnce() -> T) -> (T, OracleCuts) {
-    let prior = ORACLE_CUTS.with(|c| c.replace(OracleCuts::default()));
+    struct Restore(OracleCuts);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ORACLE_CUTS.with(|c| c.replace(std::mem::take(&mut self.0)));
+        }
+    }
+    // Also after a panic, as in `with_trusted_cases`.
+    let restore = Restore(ORACLE_CUTS.with(std::cell::RefCell::take));
     let r = f();
-    let inner = ORACLE_CUTS.with(|c| c.replace(prior));
+    let inner = ORACLE_CUTS.with(std::cell::RefCell::take);
+    drop(restore);
     mark_oracle_cut(&inner);
     (r, inner)
 }
@@ -883,7 +904,16 @@ fn inconsistent_with<A: ForIRI>(
     onto: &SetOntology<A>,
     extra: Vec<Component<A>>,
 ) -> Result<Verdict, ReasonError> {
-    settled(|| Ok(inconsistent_with_doubt(onto, extra)?.0))
+    settled(|| {
+        let (verdict, doubt) = inconsistent_with_doubt(onto, extra)?;
+        if verdict == Verdict::NotEntailed && doubt.cases {
+            mark_oracle_cut(&OracleCuts {
+                case_risk: true,
+                ..OracleCuts::default()
+            });
+        }
+        Ok(verdict)
+    })
 }
 
 /// Why a "no" of [`inconsistent_with_doubt`] may be wrong.
@@ -2490,7 +2520,10 @@ fn qx<A: ForIRI>(
 
 #[cfg(test)]
 mod trusted_cases_tests {
-    use super::{Verdict, cases_undecided, with_trusted_cases};
+    use super::{
+        ORACLE_TRUSTED, OracleCuts, Verdict, cases_undecided, with_oracle_cuts, with_oracle_trust,
+        with_trusted_cases,
+    };
 
     /// A pool's thread that caught a panic goes on with other searches.
     #[test]
@@ -2502,6 +2535,28 @@ mod trusted_cases_tests {
             })
         });
         assert_eq!(cases_undecided(), Verdict::Unknown);
+    }
+
+    #[test]
+    fn a_panic_inside_does_not_leave_its_marks() {
+        let ((), cuts) = with_oracle_cuts(|| {
+            let _ = std::panic::catch_unwind(|| {
+                with_oracle_cuts(|| {
+                    cases_undecided();
+                    panic!("inside");
+                })
+            });
+        });
+        assert_eq!(cuts, OracleCuts::default());
+        let ((), trusted) = with_oracle_trust(|| {
+            let _ = std::panic::catch_unwind(|| {
+                with_oracle_trust(|| {
+                    ORACLE_TRUSTED.with(|c| c.set(true));
+                    panic!("inside");
+                })
+            });
+        });
+        assert!(!trusted);
     }
 }
 

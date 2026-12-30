@@ -6,6 +6,14 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
+## [0.9.0] — 2026-12-30
+
+SWRL rules are now applied, and `classify` checks the models it relies on by default. Fixes wrong
+"inconsistent", "unsatisfiable" and subsumption answers of 0.8.3 and earlier (#915), and wrong
+explanations by `justify` and `repair` (#917). `justify` and `repair` can now answer `unknown` (exit
+code 3), and a cut-off RDF/XML file is an error. For Rust callers: several result types have
+new public fields, so code that builds them field by field needs a small change.
+
 ### Added
 - SWRL rules are now applied, by every command and in every input syntax, to the named individuals
   (DL-safe rules). `justify`, `repair` and `prove` take them into account too. Class, object

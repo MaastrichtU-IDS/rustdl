@@ -832,8 +832,9 @@ def is_consistent(path):
                 f"cannot match and {deferred} deferral(s) by its clausifier (#558)."
             )
         _warnings.warn(
-            "is_consistent: consistent on the consistency wedge's model alone; the "
-            "wedge is not proven complete and no main-tableau model was built "
+            "is_consistent: consistent on the consistency wedge's model alone, or on a "
+            "main-tableau model where data values may need reasoning by cases; neither "
+            "is proven "
             f"(see TrustedConsistencyWarning).{gaps}",
             TrustedConsistencyWarning,
             stacklevel=2,
@@ -849,6 +850,8 @@ class TrustedConsistencyWarning(UserWarning):
     - `is_consistent` (#392): the `True` IS that verdict.
       `RUSTDL_WEDGE_CONSISTENCY=0` decides on the main tableau instead, with no
       deadline: on a hard ontology it may not finish (#497; wine does not, #490).
+      Where `data_case_split_risk` holds and the ontology has individuals, a
+      main-tableau model is trusted too: it does not split data values by cases (#918).
     - `is_class_satisfiable`, `is_subclass_of`, `class_expression_satisfiable` and
       `class_expression_entailed_subclass` (#401): the answer was computed without
       the ABox, which is exact when the KB is consistent and has no nominals. If
@@ -892,7 +895,8 @@ def _warn_if_trusted_wedge_consistency(name: str, trusted: bool, stacklevel: int
     if trusted:
         _warnings.warn(
             f"{name} took the ontology as consistent on the consistency wedge's "
-            "model alone, which is not proven complete; if that model is wrong the "
+            "model alone, or on a main-tableau model where data values may need "
+            "reasoning by cases; neither is proven. If that model is wrong the "
             "ontology is inconsistent (see TrustedConsistencyWarning).",
             TrustedConsistencyWarning,
             stacklevel=stacklevel,

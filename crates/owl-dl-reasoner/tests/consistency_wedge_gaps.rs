@@ -103,11 +103,8 @@ fn verified_consistency_masks_the_gaps() {
     let _l = lock();
     // #600 encodes the covering; the deferral these signals report needs the fix off.
     let _fix = SetEnvGuard::set("RUSTDL_CLAUSIFY_COMPLEX_DISJOINT", "0");
-    let c = owl_dl_reasoner::classify(&onto(
-        "SubClassOf(:A DataMaxCardinality(2 :p DataOneOf(\"1\"^^xsd:integer \"2\"^^xsd:integer)))\n\
-         DataPropertyAssertion(:p :a \"1\"^^xsd:integer)",
-    ))
-    .unwrap();
+    let c = owl_dl_reasoner::classify(&onto("SubClassOf(:A DataMinCardinality(2 :p xsd:integer))"))
+        .unwrap();
     let s = c.stats();
     assert!(s.consistency_probe_admitted, "precondition: the probe ran");
     assert!(

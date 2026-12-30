@@ -218,13 +218,15 @@ pub(crate) struct ClassifyJson {
     /// #429: `consistent: true` rests on a consistency-wedge `Sat` that no
     /// main-tableau run verified (the #392 name, as on `consistent --json`). Not a
     /// give-up, and never set with `consistent: false`. The wedge's model is not
-    /// validated (#661): see the same field on `consistent --json`.
+    /// validated (#661): see the same field on `consistent --json`. #918: also set after a
+    /// main-tableau model where `data_case_split_risk` is set and the ontology has individuals.
     pub(crate) relies_on_trusted_consistency: bool,
     /// #661: consistency-wedge models this run did not trust because their graph held a
     /// non-equality block (subset pair-blocking can leave a graph that is not a model),
     /// or because the scan for one ran out of `RUSTDL_WEDGE_BLOCK_VERIFY_MS` (counted as
     /// holding one). Each was decided on the main tableau within the same budget: a
-    /// clash makes the KB inconsistent, a model makes `consistent: true` verified, and a
+    /// clash makes the KB inconsistent, a model makes `consistent: true` verified (not where
+    /// `data_case_split_risk` is set, #918), and a
     /// give-up keeps the wedge's `consistent: true` with `relies_on_trusted_consistency`
     /// set. Diagnostic; 0 when none, or with `RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS=0`.
     /// Added without a `schema_version` bump.
@@ -625,6 +627,9 @@ pub(crate) struct ConsistentJson {
     /// `wedge_clauses_refused`. The same flag as `sat-expr`/`subclass-expr`/`prove`
     /// `--json` (#401). Never set with `consistent: false`.
     ///
+    /// #918: also set after a main-tableau model where `data_case_split_risk` is set and the
+    /// ontology has individuals: the main tableau does not split data values by cases either.
+    ///
     /// #661: the wedge's model is not validated. #708 re-decides it on the main
     /// tableau only when the graph holds a non-equality block
     /// (`consistency_wedge_blocks_reverified`). An *equality* block can still leave a
@@ -636,7 +641,8 @@ pub(crate) struct ConsistentJson {
     /// non-equality block (subset pair-blocking can leave a graph that is not a model),
     /// or because the scan for one ran out of `RUSTDL_WEDGE_BLOCK_VERIFY_MS` (counted as
     /// holding one). Each was decided on the main tableau within the same budget: a
-    /// clash makes the KB inconsistent, a model makes `consistent: true` verified, and a
+    /// clash makes the KB inconsistent, a model makes `consistent: true` verified (not where
+    /// `data_case_split_risk` is set, #918), and a
     /// give-up keeps the wedge's `consistent: true` with `relies_on_trusted_consistency`
     /// set. Diagnostic; 0 when none, or with `RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS=0`.
     /// Added without a `schema_version` bump.
@@ -849,7 +855,8 @@ pub(crate) struct RealizeJson {
     /// non-equality block (subset pair-blocking can leave a graph that is not a model),
     /// or because the scan for one ran out of `RUSTDL_WEDGE_BLOCK_VERIFY_MS` (counted as
     /// holding one). Each was decided on the main tableau within the same budget: a
-    /// clash makes the KB inconsistent, a model makes `consistent: true` verified, and a
+    /// clash makes the KB inconsistent, a model makes `consistent: true` verified (not where
+    /// `data_case_split_risk` is set, #918), and a
     /// give-up keeps the wedge's `consistent: true` with `relies_on_trusted_consistency`
     /// set. Diagnostic; 0 when none, or with `RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS=0`.
     /// Added without a `schema_version` bump.
@@ -2114,8 +2121,10 @@ pub(crate) struct JustifyJson {
     /// give-up. Only instance checks set it; another check's depth limit is `no_verdict`.
     pub(crate) depth_capped: bool,
     /// #917: a data property query stayed open because its values may need reasoning by
-    /// cases (`JustifyOutcome::data_values_undecided`). Implies `incomplete`; a larger
-    /// budget does not help. Added without a `schema_version` bump.
+    /// cases (`JustifyOutcome::data_values_undecided`); a larger budget does not help.
+    /// #918: or a check whether some of the axioms are consistent did, within
+    /// `RUSTDL_CONSISTENCY_DATA_COUNTING_VERIFY_MS`. Implies `incomplete`. Added without a
+    /// `schema_version` bump.
     pub(crate) data_values_undecided: bool,
     pub(crate) enumeration_complete: bool,
     pub(crate) minimal: bool, // all justifications minimal_guaranteed

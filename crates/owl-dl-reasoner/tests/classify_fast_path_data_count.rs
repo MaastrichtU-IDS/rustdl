@@ -203,6 +203,12 @@ fn negatives() -> Vec<(String, bool)> {
                 .to_string(),
             false,
         ),
+        // Two values of a datatype that has them: no reasoning by cases (#918).
+        (
+            "ClassAssertion(:A :i) ClassAssertion(DataMinCardinality(2 :p xsd:integer) :i)"
+                .to_string(),
+            true,
+        ),
         // Fable's negatives.
         (
             format!(
@@ -289,13 +295,23 @@ fn inconsistencies_other_checks_catch_stay_caught() {
 #[test]
 fn consistent_counting_aboxes_stay_consistent_and_are_verified() {
     let _g = lock();
+    // #918: with `data_case_split_risk` the main tableau's model proves nothing, so the
+    // answer stays trusted, never undetermined. Without it the model ends the trust.
+    let mut risks = std::collections::BTreeSet::new();
     for (body, checked) in negatives() {
+        let risk = classify(&onto(&body))
+            .expect("classify")
+            .stats()
+            .data_case_split_risk;
+        if checked {
+            risks.insert(risk);
+        }
         let (s, fast) = classify_said(&body);
         assert!(fast, "not on the fast path: {body}");
         assert_eq!(
             s,
             Said::Consistent {
-                trusted: !checked,
+                trusted: !checked || risk,
                 undetermined: false
             },
             "{body}"
@@ -307,6 +323,7 @@ fn consistent_counting_aboxes_stay_consistent_and_are_verified() {
         assert!(!fast, "the full-path control took the fast path: {body}");
         assert!(matches!(s, Said::Consistent { .. }), "full path: {body}");
     }
+    assert_eq!(risks.len(), 2, "checked cases with and without the risk");
 }
 
 /// A give-up keeps the wedge's answer and says so; it never makes the ontology

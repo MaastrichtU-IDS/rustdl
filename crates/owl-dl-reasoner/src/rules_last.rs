@@ -1145,6 +1145,21 @@ mod tests {
         assert!(matches!(rules_last(&o, None, None), RulesLast::Open));
     }
 
+    /// #918: a data range that may need reasoning by cases leaves this route in place (the
+    /// lowered rules have no limit); a count that the wedge skips does not (#344).
+    #[test]
+    fn data_values_are_left_to_the_usual_route_only_where_the_wedge_skips_a_count() {
+        let rule = "ClassAssertion(:A :a) DLSafeRule(Body(ClassAtom(:A ?x) ClassAtom(:A ?y))
+            Head(ObjectPropertyAtom(:r ?x ?y)))";
+        let cases = "SubClassOf(:A DataSomeValuesFrom(:d DataOneOf(\"0\" \"1\")))
+            SubClassOf(DataSomeValuesFrom(:d DataOneOf(\"1\" \"5\")) :B)";
+        let o = read(&format!("{cases} {rule}"));
+        assert!(crate::wedge_sat_only_case_split(&o));
+        assert_eq!(verdict(&format!("{cases} {rule}")), "consistent");
+        let count = "SubClassOf(:A DataMaxCardinality(1 :d DataOneOf(\"0\" \"1\")))";
+        assert_eq!(verdict(&format!("{count} {rule}")), "not checked");
+    }
+
     /// Their wedge runs in two tiers, and the usual route reports which of them decided.
     #[test]
     fn complex_disjointness_is_left_to_the_usual_route() {

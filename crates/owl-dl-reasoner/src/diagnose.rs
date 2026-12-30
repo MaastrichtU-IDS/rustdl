@@ -143,6 +143,7 @@ fn inconsistent_diagnosis() -> Diagnosis {
 /// itself fails to flag inconsistent gets a partition — honest, since `classify`
 /// would surface those same classes.
 pub fn diagnose<A: ForIRI>(onto: &SetOntology<A>) -> Result<Diagnosis, ReasonError> {
+    let _limit = crate::case_split_limit::search();
     // #699: diagnosis justifies and rebuilds the input's axioms; sized, or refused.
     crate::on_input_stack(owl_dl_core::nesting::nesting_depth(onto), || {
         // #752: the #712 count over this diagnosis (process-wide, read before and after).

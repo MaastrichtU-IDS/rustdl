@@ -281,7 +281,9 @@ fn laconic_outcome<A: ForIRI>(
         relies_on_trusted_consistency: regular.relies_on_trusted_consistency || weakening_trusted,
         no_verdict: regular.no_verdict || weakening_cuts.no_verdict,
         depth_capped: (regular.depth_capped || weakening_cuts.depth_capped) && incomplete,
-        data_values_undecided: (regular.data_values_undecided || weakening_cuts.data_values)
+        data_values_undecided: (regular.data_values_undecided
+            || weakening_cuts.data_values
+            || weakening_cuts.cases)
             && incomplete,
         probe_dropped,
         saturation_oracle: regular.saturation_oracle,

@@ -815,7 +815,8 @@ pub struct ClassificationStats {
     /// #429: "consistent" rests on a consistency-wedge `Sat` that no main-tableau
     /// run verified: the pre-check's wedge route, or the consistency probe's
     /// wedge layer, decided it (the probe's main-tableau layer finding a model
-    /// clears it). The wedge is not proven complete (it missed clashes in #290 and
+    /// clears it, unless `data_case_split_risk` is set and the ontology has individuals:
+    /// that model does not split data values by cases either, #918). The wedge is not proven complete (it missed clashes in #290 and
     /// #376), so if that `Sat` is wrong the KB is inconsistent and every class is
     /// unsatisfiable. A trust decision, not a give-up: separate from
     /// `consistency_undetermined` (a route gave up) and from
@@ -2406,6 +2407,7 @@ fn with_classify_stats(
         report: crate::take_consistency_wedge_report(),
         gaps: crate::take_consistency_trusted_gaps(),
     };
+    let _limit = crate::case_split_limit::run();
     let (c, sci) = crate::with_string_check_scope(classify);
     let mut c = c?;
     c.stats.dropped = internal.dropped.clone();
@@ -2421,8 +2423,12 @@ fn with_classify_stats(
     c.stats.consistency_undetermined = (crate::take_consistency_undetermined()
         || c.stats.consistency_probe_gave_up)
         && !c.stats.inconsistent;
-    c.stats.relies_on_trusted_consistency =
-        crate::take_consistency_trusted_wedge() && !c.stats.inconsistent;
+    // #918: where data values may need reasoning by cases, the main tableau's model proves
+    // no more than the wedge's.
+    let needs_cases = c.stats.data_case_split_risk && crate::consistent_needs_cases(internal);
+    c.stats.relies_on_trusted_consistency = (crate::take_consistency_trusted_wedge()
+        || (needs_cases && !c.stats.consistency_undetermined))
+        && !c.stats.inconsistent;
     c.stats.string_check_incomplete = sci;
     let wedge = crate::take_consistency_wedge_report();
     c.stats.wedge_refire_cut |= wedge.refire_cut && !c.stats.inconsistent;
@@ -3119,7 +3125,10 @@ fn probe_says_inconsistent(
     // #344: an ontology that counts data values gets the probe whatever the unsat
     // set says, since the wedge's `Sat` (the cheap layer 2) does not count them.
     // A layer-3 give-up keeps the old answer, as everywhere else in this probe.
-    let counting = prepared.wedge_sat_skips_data_counting;
+    // #918: a check for reasoning by cases is needed only while consistency rests on the
+    // wedge's `Sat`.
+    let split = prepared.wedge_sat_only_case_split() && crate::consistency_trusted_wedge_marked();
+    let counting = split || prepared.wedge_data_check == crate::WedgeDataCheck::Count;
     if unsatisfiable_idxs.is_empty() && !incomplete_evidence && !extra_admission && !counting {
         return false;
     }
@@ -3215,7 +3224,13 @@ fn probe_says_inconsistent(
     // Past every admission test: layers 2-3 are about to run.
     stats.consistency_probe_admitted = true;
     // (2) Wedge consistency route — the cheap one `is_consistent` tries first.
-    let mut verdict = prepared.consistency_wedge(Some(std::time::Instant::now() + budget));
+    // #918: not again where the pre-check's `Sat` is all there is to check.
+    let mut verdict =
+        if split && unsatisfiable_idxs.is_empty() && !incomplete_evidence && !extra_admission {
+            Some(owl_dl_tableau::hyper::HyperResult::Sat)
+        } else {
+            prepared.consistency_wedge(Some(std::time::Instant::now() + budget))
+        };
     // A short probe may stall before reproducing the precheck's candidate.
     // Keep the fresh search (a clash wins), then spend the usual layer-3
     // budget on #661. Trusting an earlier candidate cannot settle this probe.
@@ -3284,8 +3299,16 @@ fn probe_says_inconsistent(
     //
     // Sound: `Some(false)` is a real `⊤`-unsatisfiability. A timeout yields `None` ⇒
     // no verdict ⇒ today's behaviour, which is the trusted direction.
-    let dl = std::time::Instant::now() + budget;
-    match prepared.decide_consistency(Some(dl)) {
+    //
+    // #918: the check for reasoning by cases has the limit `consistent` gives it, so that
+    // the two agree.
+    let decided = if split && verdict == Some(owl_dl_tableau::hyper::HyperResult::Sat) {
+        let hard = prepared.consistency.as_ref().and_then(|c| c.hard_deadline);
+        crate::case_split_limit::within(hard, |until| prepared.decide_consistency(Some(until)))
+    } else {
+        prepared.decide_consistency(Some(std::time::Instant::now() + budget))
+    };
+    match decided {
         Ok(Some(false)) => {
             stats.consistency_probe_gave_up = false;
             true
@@ -3294,8 +3317,16 @@ fn probe_says_inconsistent(
         // a wedge `Sat` the pre-check may have trusted. (It does not clear a
         // pre-check route's give-up, which the drivers keep separately: a
         // deliberate asymmetry with the trusted-wedge flag, recorded on #446.)
+        // Unless its `Sat` is no proven model: then a wedge `Sat` stays trusted.
         Ok(Some(true)) => {
-            crate::clear_consistency_trusted_wedge();
+            if verdict != Some(owl_dl_tableau::hyper::HyperResult::Sat)
+                || prepared.main_tableau_sat_is_model()
+            {
+                crate::clear_consistency_trusted_wedge();
+            } else {
+                crate::mark_consistency_trusted_wedge();
+                crate::note_consistency_trusted_gaps(prepared.consistency_wedge_gaps());
+            }
             stats.consistency_probe_gave_up = false;
             false
         }
@@ -3307,6 +3338,17 @@ fn probe_says_inconsistent(
         Ok(None) | Err(_) => {
             if std::env::var_os("RUSTDL_TRACE").is_some() {
                 eprintln!("classify consistency probe: gave up (layer 3 reached no verdict)");
+            }
+            // #918: the wedge's `Sat` is then trusted as without the check for cases (#661
+            // does the same), unless #896 found that it is no model.
+            if split
+                && verdict == Some(owl_dl_tableau::hyper::HyperResult::Sat)
+                && !prepared.consistency_left_open()
+            {
+                crate::mark_consistency_trusted_wedge();
+                crate::note_consistency_trusted_gaps(prepared.consistency_wedge_gaps());
+                stats.consistency_probe_gave_up = false;
+                return false;
             }
             stats.consistency_probe_gave_up = true;
             false
@@ -3322,7 +3364,9 @@ fn apply_fast_path_data_verify(h: &mut Classification, verdict: crate::FastPathD
     match verdict {
         crate::FastPathDataVerify::Consistent => crate::clear_consistency_trusted_wedge(),
         crate::FastPathDataVerify::GaveUp => h.stats.consistency_probe_gave_up = true,
-        crate::FastPathDataVerify::NotRun | crate::FastPathDataVerify::Inconsistent => {}
+        crate::FastPathDataVerify::NotRun
+        | crate::FastPathDataVerify::Trusted
+        | crate::FastPathDataVerify::Inconsistent => {}
     }
 }
 
@@ -5443,7 +5487,15 @@ fn classify_beside_rules(
     // signals. Consistency WITH the rules rests on the pre-check, so its signals are kept.
     let undetermined = crate::take_consistency_undetermined();
     let trusted = crate::take_consistency_trusted_wedge();
-    let mut c = plain()?;
+    // #918: what satisfies the rules too satisfies the rest: one check is enough.
+    let mut c = {
+        let passed = matches!(
+            data,
+            crate::FastPathDataVerify::Consistent | crate::FastPathDataVerify::Trusted
+        );
+        let _passed = passed.then(crate::case_split_limit::passed);
+        plain()?
+    };
     if trusted {
         crate::mark_consistency_trusted_wedge();
     }
@@ -8657,6 +8709,38 @@ EquivalentClasses(:C1 ObjectSomeValuesFrom(:r0 :C4))
             assert!(!inconsistent);
             assert!(stats.consistency_probe_admitted);
             assert_eq!(stats.consistency_probe_gave_up, no_recheck);
+        }
+    }
+
+    /// #918: the check for reasoning by cases ends at the caller's own limit.
+    #[test]
+    fn the_case_split_check_ends_at_the_hard_limit() {
+        let internal = owl_dl_core::convert::convert_ontology(&parse(
+            "Ontology(
+            SubClassOf(<urn:C> DataSomeValuesFrom(<urn:d> DataOneOf(\"0\" \"1\")))
+            SubClassOf(DataSomeValuesFrom(<urn:d> DataOneOf(\"1\" \"5\")) <urn:U>)
+            ClassAssertion(<urn:C> <urn:c>) ClassAssertion(ObjectUnionOf(<urn:V> <urn:W>) <urn:e>))",
+        ))
+        .expect("convert");
+        let reported = ReportedClasses::collect(&internal);
+        for past in [false, true] {
+            let mut prepared = PreparedOntology::from_internal(internal.clone()).expect("prepare");
+            assert!(prepared.wedge_sat_only_case_split());
+            prepared.set_hard_deadline(past.then(std::time::Instant::now));
+            crate::mark_consistency_trusted_wedge();
+            let mut stats = ClassificationStats::default();
+            assert!(!probe_says_inconsistent(
+                &internal,
+                &prepared,
+                &reported,
+                &HashSet::new(),
+                reported.len(),
+                &mut stats,
+                false,
+                std::time::Duration::from_secs(10),
+            ));
+            assert!(stats.consistency_probe_admitted && !stats.consistency_probe_gave_up);
+            assert_eq!(crate::take_consistency_trusted_wedge(), past);
         }
     }
 

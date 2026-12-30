@@ -42,6 +42,7 @@
 
 mod abox_check;
 pub mod abox_saturation;
+mod case_split_limit;
 mod class_expr_query;
 mod classify;
 pub use classify::session;
@@ -2283,7 +2284,10 @@ where
 {
     use rayon::iter::ParallelIterator;
     match loop_place() {
-        LoopPlace::InPlace => items.into_par_iter().map(f).collect(),
+        LoopPlace::InPlace => {
+            let _aside = case_split_limit::aside();
+            items.into_par_iter().map(f).collect()
+        }
         LoopPlace::Install(pool) => pool.install(|| items.into_par_iter().map(f).collect()),
         LoopPlace::Sequential => items.into_iter().map(f).collect(),
     }
@@ -2295,7 +2299,10 @@ where
 /// pool (#775).
 pub(crate) fn in_reasoner_pool<R: Send>(op: impl FnOnce() -> R + Send) -> Option<R> {
     match loop_place() {
-        LoopPlace::InPlace => Some(op()),
+        LoopPlace::InPlace => {
+            let _aside = case_split_limit::aside();
+            Some(op())
+        }
         LoopPlace::Install(pool) => Some(pool.install(op)),
         LoopPlace::Sequential => None,
     }
@@ -4942,13 +4949,101 @@ fn wedge_model_skips_data_counting(internal: &InternalOntology) -> bool {
     }
 }
 
+/// #918: whether a consistency-wedge `Sat` on `internal` is checked on the main tableau
+/// for its data values: it skips a count ([`wedge_model_skips_data_counting`]), or a data
+/// range may need reasoning by cases
+/// ([`owl_dl_core::convert::data_case_split_risk`]).
+fn wedge_sat_needs_data_check(internal: &InternalOntology) -> bool {
+    wedge_model_skips_data_counting(internal) || wedge_sat_only_case_split(internal)
+}
+
+/// The second half of [`wedge_sat_needs_data_check`], under the same flag.
+fn wedge_sat_only_case_split(internal: &InternalOntology) -> bool {
+    consistency_data_counting_verify_enabled()
+        && owl_dl_core::convert::data_case_split_risk(internal)
+}
+
+/// #918: whether "consistent" stays unproven on `internal` whatever engine found a model: a
+/// data range may need reasoning by cases, which the main tableau does not do either.
+/// Without an individual no surface decides consistency on a wedge model; there only
+/// `data_case_split_risk` itself is reported.
+fn consistent_needs_cases(internal: &InternalOntology) -> bool {
+    owl_dl_core::convert::data_case_split_risk(internal) && internal_has_individuals(internal)
+}
+
+/// #918: the rules-last route found `internal` consistent, on a wedge model that may break a
+/// data value ([`wedge_sat_only_case_split`]). Whether the main tableau, with the lowered
+/// rules and within [`case_split_limit`], finds it inconsistent; `false` on a give-up. The
+/// caller has run the `ABox` saturation and the reflexive check.
+fn cases_refute_rules_last(
+    internal: &InternalOntology,
+    deadline: Option<std::time::Instant>,
+    hard_deadline: Option<std::time::Instant>,
+) -> bool {
+    if !wedge_sat_only_case_split(internal) {
+        return false;
+    }
+    let verdict = case_split_limit::within(deadline, |until| {
+        let (closure, cut) = owl_dl_saturation::saturate_with_deadline(internal, Some(until));
+        if cut {
+            return Ok(None);
+        }
+        let route = MainConsistencyRoute {
+            abox_saturation_done: true,
+            wedge_stalled: true,
+            reflexive_checked_by_caller: true,
+            bounded_prep: Some(closure),
+            hard_deadline,
+        };
+        let _full = consistency_full_effort_enabled().then(EarlyAbandonSuppression::new);
+        is_consistent_internal_with(internal.clone(), Some(until), route)
+    });
+    if std::env::var_os("RUSTDL_TRACE").is_some() {
+        eprintln!("rules last: checked on the main tableau for data values: {verdict:?}");
+    }
+    matches!(verdict, Ok(Some(false)))
+}
+
+/// Why the main tableau checks a consistency-wedge `Sat` for data values, on an ontology
+/// for which the wedge route is built and [`consistency_data_counting_verify_enabled`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WedgeDataCheck {
+    /// It does not.
+    NotNeeded,
+    /// #918: only because a data range may need reasoning by cases
+    /// ([`owl_dl_core::convert::data_case_split_risk`]). A give-up keeps the trusted answer.
+    Cases,
+    /// #344: the wedge skips a count ([`pool_has_dkey_counting`]). A give-up leaves
+    /// consistency undetermined.
+    Count,
+}
+
+/// What the main tableau said about a consistency-wedge `Sat`
+/// ([`PreparedOntology::verify_wedge_sat`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WedgeSatCheck {
+    /// A clash: the ontology is inconsistent.
+    Inconsistent,
+    /// A model: `consistent` no longer rests on the wedge.
+    Model,
+    /// `Sat`, but not a proven model ([`PreparedOntology::main_sat_proves_consistency`]):
+    /// `consistent` still rests on a trusted answer.
+    Trusted,
+    /// No verdict within the budget.
+    GaveUp,
+}
+
 /// #730: the outcome of [`fast_path_data_count_verify`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FastPathDataVerify {
-    /// The check did not apply (or runs report-only): the fast path goes on as before.
+    /// The check did not apply, runs report-only, or gave up where only reasoning by
+    /// cases asked for it (#918): the fast path goes on as before.
     NotRun,
     /// A main-tableau model: consistency no longer rests on the wedge.
     Consistent,
+    /// #918: a main-tableau `Sat` that does not prove a model, since a data range may need
+    /// reasoning by cases: consistency stays trusted.
+    Trusted,
     /// A main-tableau clash: the ontology is inconsistent.
     Inconsistent,
     /// No verdict within the budget: the wedge's answer stands, undetermined.
@@ -4958,10 +5053,10 @@ pub(crate) enum FastPathDataVerify {
 /// #730: #344's check for classify's saturation fast path, which returns before
 /// classify's consistency probe (see [`classify_fast_path_data_verify_enabled`]).
 /// Runs only where the pre-check just trusted a wedge `Sat`
-/// ([`consistency_trusted_wedge_marked`]) and a wedge model may break a data-value
-/// count ([`wedge_model_skips_data_counting`]). One main-tableau decision, bounded by
-/// [`consistency_data_counting_verify_ms`] and `global_deadline`, as the #661 arm of
-/// the pre-check runs it: the wedge is skipped (it already said `Sat`), and a `Sat`
+/// ([`consistency_trusted_wedge_marked`]) and its data values need the check
+/// ([`wedge_sat_needs_data_check`]). One main-tableau decision, bounded by
+/// [`consistency_data_counting_verify_ms`] (or what is left of it, [`case_split_limit`])
+/// and `global_deadline`, as the #661 arm of the pre-check runs it: the wedge is skipped (it already said `Sat`), and a `Sat`
 /// that is not a model outside the #664 regime verifies nothing.
 pub(crate) fn fast_path_data_count_verify(
     internal: &InternalOntology,
@@ -4971,13 +5066,11 @@ pub(crate) fn fast_path_data_count_verify(
     let report = classify_fast_path_data_verify_report();
     if !(classify_fast_path_data_verify_enabled() || report)
         || !consistency_trusted_wedge_marked()
-        || !wedge_model_skips_data_counting(internal)
+        || !wedge_sat_needs_data_check(internal)
     {
         return FastPathDataVerify::NotRun;
     }
-    let own = std::time::Instant::now()
-        + std::time::Duration::from_millis(consistency_data_counting_verify_ms());
-    let deadline = global_deadline.map_or(own, |d| d.min(own));
+    let counts = wedge_model_skips_data_counting(internal);
     // `bounded_prep` reuses `closure`: both fast paths reach here only with a complete
     // closure of this `internal` (see the #571 arm of the pre-check).
     let route = MainConsistencyRoute {
@@ -4987,14 +5080,25 @@ pub(crate) fn fast_path_data_count_verify(
         bounded_prep: Some(closure.clone()),
         hard_deadline: global_deadline,
     };
-    let verdict = {
+    let check = |until| {
         let _full = consistency_full_effort_enabled().then(EarlyAbandonSuppression::new);
-        is_consistent_internal_with(internal.clone(), Some(deadline), route)
+        is_consistent_internal_with(internal.clone(), Some(until), route)
+    };
+    let verdict = if counts {
+        let own = std::time::Instant::now()
+            + std::time::Duration::from_millis(consistency_data_counting_verify_ms());
+        check(global_deadline.map_or(own, |d| d.min(own)))
+    } else {
+        case_split_limit::within(global_deadline, check)
     };
     let outcome = match verdict {
         Ok(Some(false)) => FastPathDataVerify::Inconsistent,
         Ok(Some(true)) if LAST_MAIN_CONSISTENCY_SAT_IS_MODEL.with(std::cell::Cell::get) => {
-            FastPathDataVerify::Consistent
+            if consistent_needs_cases(internal) {
+                FastPathDataVerify::Trusted
+            } else {
+                FastPathDataVerify::Consistent
+            }
         }
         Ok(Some(true) | None) | Err(_) => FastPathDataVerify::GaveUp,
     };
@@ -5005,7 +5109,8 @@ pub(crate) fn fast_path_data_count_verify(
             outcome == FastPathDataVerify::GaveUp
         );
     }
-    if report {
+    // #918: with no skipped count, the wedge's `Sat` stays trusted as without the check.
+    if report || (outcome == FastPathDataVerify::GaveUp && !counts) {
         return FastPathDataVerify::NotRun;
     }
     outcome
@@ -8906,6 +9011,10 @@ pub fn consistency_wedge_blocks_reverified() -> u64 {
 /// inconsistency; a give-up keeps the wedge's answer (`consistent`), so the check
 /// can only turn a wrong `consistent` into `inconsistent`, never cost an answer.
 ///
+/// #918: the same check runs where a data range may need reasoning by cases
+/// (`data_case_split_risk`): `⊤ ⊑ ∀d.[0..1]`, `U ⊑ ∃d.{3}`, `≤2 d ⊑ U`, `d(c, 1)` was
+/// reported consistent, since the wedge drops the `≥3 d` that `≤2 d ⊑ U` asks for.
+///
 /// **Default ON** (`=0` reverts).
 #[must_use]
 pub fn consistency_data_counting_verify_enabled() -> bool {
@@ -11672,6 +11781,8 @@ pub struct QueryStats {
     /// two cases:
     /// - [`is_consistent_with_stats`] (#392): the verdict `consistent` IS that
     ///   wedge `Sat`. Never set on `inconsistent`, which is a witnessed clash.
+    ///   #918: with an individual and `data_case_split_risk`, also after a main-tableau
+    ///   run, whose model does not split data values by cases either.
     /// - The single queries (#401): the verdict was reached with the `ABox` seed
     ///   dropped ([`query_tbox_only_enabled`]), which that consistency licensed.
     ///   If the `Sat` were ever wrong, the effect is a miss in the sound direction
@@ -12656,6 +12767,9 @@ fn is_consistent_internal_with(
     if !route.wedge_stalled {
         match rules_last::rules_last(&internal, None, deadline) {
             rules_last::RulesLast::Consistent(_) => {
+                if cases_refute_rules_last(&internal, deadline, route.hard_deadline) {
+                    return Ok(Some(false));
+                }
                 LAST_CONSISTENCY_WEDGE_SAT_TRUSTED.with(|c| c.set(true));
                 return Ok(Some(true));
             }
@@ -12719,15 +12833,25 @@ fn is_consistent_internal_with(
         // give-up is no verdict, which this bounded API reports as `None`.
         Some(owl_dl_tableau::hyper::HyperResult::Sat) => {
             // #896: open, and this bounded API reports that as `None`.
-            if !prepared.wedge_sat_skips_data_counting && prepared.consistency_left_open() {
+            if !prepared.wedge_sat_skips_data_counting() && prepared.consistency_left_open() {
                 return Ok(None);
             }
             // #732: trusted exactly as `consistent` reports it: nothing verified the `Sat`.
-            let trusted =
-                !prepared.wedge_sat_skips_data_counting && !prepared.block_verified_consistent();
+            let (verdict, trusted) = if prepared.wedge_sat_skips_data_counting() {
+                match prepared.verify_wedge_sat(deadline)? {
+                    WedgeSatCheck::Inconsistent => (Some(false), false),
+                    WedgeSatCheck::Model => (Some(true), false),
+                    WedgeSatCheck::Trusted => (Some(true), true),
+                    WedgeSatCheck::GaveUp if prepared.case_split_give_up_is_trusted() => {
+                        (Some(true), true)
+                    }
+                    WedgeSatCheck::GaveUp => (None, false),
+                }
+            } else {
+                (Some(true), !prepared.block_verified_consistent())
+            };
             LAST_CONSISTENCY_WEDGE_SAT_TRUSTED.with(|c| c.set(trusted));
-            let (consistent, gave_up) = prepared.verify_wedge_sat(deadline)?;
-            return Ok((!gave_up).then_some(consistent));
+            return Ok(verdict);
         }
         Some(owl_dl_tableau::hyper::HyperResult::Stalled) | None => {}
     }
@@ -13254,8 +13378,10 @@ fn is_consistent_internal_full(
     let dropped = internal.dropped.total();
     let uro = owl_dl_core::top_bottom_roles::universal_role_ordinary(&internal);
     let dcs = owl_dl_core::convert::data_case_split_risk(&internal);
+    let needs_cases = consistent_needs_cases(&internal);
     let oop = internal.nonsimple_out_of_profile;
     let chain_sats = owl_dl_tableau::unencoded_chain_block_sats();
+    let _limit = case_split_limit::run();
     let (r, sci) = with_string_check_scope(|| match complex_disjoint::tiers(&internal) {
         None => is_consistent_internal_full_inner(internal),
         Some((weak, full)) => consistent_two_tier(weak, full),
@@ -13267,6 +13393,10 @@ fn is_consistent_internal_full(
     // role chains is not a proven model, so the answer is flagged as a trusted one. The count is
     // process-wide: a concurrent query's such `Sat` flags this answer too (conservative).
     if consistent && owl_dl_tableau::unencoded_chain_block_sats() > chain_sats {
+        stats.relies_on_trusted_consistency = true;
+    }
+    // #918: no engine splits data values by cases, so no model proves it here.
+    if consistent && needs_cases && !stats.incomplete {
         stats.relies_on_trusted_consistency = true;
     }
     stats.dropped_axioms = dropped;
@@ -13358,6 +13488,9 @@ fn is_consistent_internal_full_inner(
     }
     match rules_last::rules_last(&internal, None, None) {
         rules_last::RulesLast::Consistent(m) => {
+            if cases_refute_rules_last(&internal, None, None) {
+                return Ok((false, QueryStats::default()));
+            }
             return Ok((
                 true,
                 QueryStats {
@@ -13511,25 +13644,32 @@ fn is_consistent_internal_full_inner(
         // #344: when the ontology counts data values, verify the wedge's `Sat` (it
         // counts none) on the main tableau. A give-up keeps the wedge's answer and is
         // reported as `incomplete`, not as a verified `consistent` (#363 A2).
-        Some(owl_dl_tableau::hyper::HyperResult::Sat) if prepared.wedge_sat_skips_data_counting => {
-            let (consistent, gave_up) = prepared.verify_wedge_sat(None)?;
+        Some(owl_dl_tableau::hyper::HyperResult::Sat)
+            if prepared.wedge_sat_skips_data_counting() =>
+        {
+            let check = prepared.verify_wedge_sat(None)?;
+            let consistent = check != WedgeSatCheck::Inconsistent;
+            let gave_up = check == WedgeSatCheck::GaveUp;
             if trace {
                 eprintln!(
                     "consistency: wedge Sat, data counting verified: consistent={consistent} \
                      gave_up={gave_up}"
                 );
             }
+            // #918: as after #661's check, a give-up keeps the trusted answer.
+            let kept = gave_up && prepared.case_split_give_up_is_trusted();
+            let trusted = check == WedgeSatCheck::Trusted || kept;
             return Ok((
                 consistent,
                 QueryStats {
                     unencoded_chain_block_sats: 0,
                     answered_by_saturation: false,
                     pure_el_mode: false,
-                    incomplete: gave_up,
+                    incomplete: gave_up && !kept,
                     wedge_clauses_refused: refused,
                     wedge_clauses_deferred: deferred,
                     complex_disjoint_unverified: 0,
-                    relies_on_trusted_consistency: false,
+                    relies_on_trusted_consistency: trusted,
                     rules_checked_on_model: false,
                     consistency_undetermined: false,
                     no_verdict: false,
@@ -14240,7 +14380,12 @@ fn is_subclass_of_keeping_inner(
             let probe = add_builtin_probe(&mut internal, true)?;
             // The probe changed the ontology, so the guard's closure is stale
             // (and `⊤ ⊑ C` saturates twice: once in the guard, once here).
-            return is_subclass_of_keeping(internal, probe, super_iri, None);
+            let needs_cases = consistent_needs_cases(&internal);
+            let (holds, mut stats, left) =
+                is_subclass_of_keeping(internal, probe, super_iri, None)?;
+            // #918: `⊤` is asked of the whole ontology, as `consistent` is.
+            stats.relies_on_trusted_consistency |= needs_cases && !holds && !stats.incomplete;
+            return Ok((holds, stats, left));
         }
         (QueryClass::Named(sub_id), QueryClass::Named(super_id)) => (sub_id, super_id),
         (QueryClass::Named(_) | QueryClass::Bottom, QueryClass::Top)
@@ -15468,11 +15613,10 @@ pub(crate) struct PreparedOntology {
     /// as `data_counting_classes`. Empty unless the ontology authors `Min`/`Max` over a
     /// nominal-bounded class.
     pub(crate) nominal_counting_classes: std::collections::HashSet<owl_dl_core::ir::ClassId>,
-    /// #344: a wedge consistency `Sat` must not be trusted, because the ontology
-    /// counts data values the wedge does not count. `true` iff the wedge route is
-    /// built, [`consistency_data_counting_verify_enabled`], and
-    /// [`pool_has_dkey_counting`].
-    pub(crate) wedge_sat_skips_data_counting: bool,
+    /// #344, #918: whether and why a wedge consistency `Sat` is checked on the main tableau.
+    wedge_data_check: WedgeDataCheck,
+    /// #918: [`consistent_needs_cases`], where the wedge route is built.
+    consistent_needs_cases: bool,
     /// `ABox`-seeded wedge consistency state. `Some` iff
     /// [`wedge_consistency_enabled`] and the ontology names an individual
     /// ([`internal_has_individuals`]: an `ABox` axiom or a `TBox` nominal);
@@ -16358,13 +16502,21 @@ impl PreparedOntology {
             .filter(|_| hyper_wedge)
             .and_then(|_| complex_disjoint::tiers(&internal))
             .map(|(weak, _)| ConsistencyCache::build(&wedge_input(&weak)));
-        let wedge_sat_skips_data_counting = consistency.is_some()
+        let counts = consistency.is_some()
             && consistency_data_counting_verify_enabled()
             && pool_has_dkey_counting(
                 &internal.concepts,
                 &dkey_ranges,
                 &DataCountRoles::of(&internal, &dkey_ranges),
             );
+        let wedge_data_check = if counts {
+            WedgeDataCheck::Count
+        } else if consistency.is_some() && wedge_sat_only_case_split(&internal) {
+            WedgeDataCheck::Cases
+        } else {
+            WedgeDataCheck::NotNeeded
+        };
+        let consistent_needs_cases = consistency.is_some() && consistent_needs_cases(&internal);
         // Phase 1b: build the snapshot cache from the same un-mutated
         // ontology, iff `RUSTDL_SNAPSHOT_CAPTURE` is ON. The cache's
         // `clausify_with_stats` + `BackPropRisk::classify_ontology`
@@ -16477,7 +16629,8 @@ impl PreparedOntology {
             data_counting_classes,
             nominal_counting_classes,
             complex_qualifier_counting_classes,
-            wedge_sat_skips_data_counting,
+            wedge_data_check,
+            consistent_needs_cases,
             consistency,
             weak_consistency,
             query_cd_unverified: std::sync::atomic::AtomicBool::new(false),
@@ -16543,35 +16696,48 @@ impl PreparedOntology {
 
     /// The consistency answer after a wedge `Sat` (#344). When the ontology counts
     /// data values the wedge does not, one main-tableau run bounded by
-    /// [`consistency_data_counting_verify_ms`] (and `deadline`) checks it: a clash
+    /// [`consistency_data_counting_verify_ms`] (and `deadline`; #918: for reasoning by
+    /// cases, by what is left of it, [`case_split_limit`]) checks it: a clash
     /// is `false`. Otherwise the wedge's `true` stands.
     ///
-    /// Returns `(consistent, gave_up)`. `gave_up` is set when the verification ran
-    /// and reached no verdict (deadline, node cap, or the search-depth bail-out the
-    /// tableau reports as `NoVerdict`): the answer is then the wedge's `true` in its
-    /// sound direction, not a verified one, and callers report it as incomplete
-    /// (#363 A2). It used to be returned as a plain `true`.
+    /// [`WedgeSatCheck::GaveUp`]: the verification ran and reached no verdict (deadline,
+    /// node cap, or the search-depth bail-out the tableau reports as `NoVerdict`). The
+    /// answer is then the wedge's `true` in its sound direction, not a verified one, and
+    /// callers report it as incomplete (#363 A2). It used to be returned as a plain
+    /// `true`.
     pub(crate) fn verify_wedge_sat(
         &self,
         deadline: Option<std::time::Instant>,
-    ) -> Result<(bool, bool), ReasonError> {
+    ) -> Result<WedgeSatCheck, ReasonError> {
+        let sat = || {
+            if self.main_sat_proves_consistency() {
+                WedgeSatCheck::Model
+            } else {
+                WedgeSatCheck::Trusted
+            }
+        };
         // #661: the main tableau already decided this `Sat` (it counts data values).
-        if !self.wedge_sat_skips_data_counting || self.block_verified_consistent() {
-            return Ok((true, false));
+        if matches!(self.block_verify.get(), Some(Some(true))) {
+            return Ok(sat());
         }
-        let own = std::time::Instant::now()
-            + std::time::Duration::from_millis(consistency_data_counting_verify_ms());
-        let dl = deadline.map_or(own, |d| d.min(own));
         let _guard = consistency_full_effort_enabled().then(EarlyAbandonSuppression::new);
-        match self.decide_consistency(Some(dl)) {
-            Ok(Some(consistent)) => Ok((consistent, false)),
+        let verdict = if self.wedge_sat_only_case_split() {
+            case_split_limit::within(deadline, |until| self.decide_consistency(Some(until)))
+        } else {
+            let own = std::time::Instant::now()
+                + std::time::Duration::from_millis(consistency_data_counting_verify_ms());
+            self.decide_consistency(Some(deadline.map_or(own, |d| d.min(own))))
+        };
+        match verdict {
+            Ok(Some(true)) => Ok(sat()),
+            Ok(Some(false)) => Ok(WedgeSatCheck::Inconsistent),
             // #475: a stalled saturation is the #462 signal, not a give-up: it
             // escapes, so `consistent --json` sets `no_verdict` (the deadline here is
             // always `Some`, so `no_verdict_is_a_bug` reduces to the stall).
             Err(ReasonError::NoVerdict) if last_probe_stalled() => Err(ReasonError::NoVerdict),
             // A give-up (deadline, node cap, or the search-depth bail-out the tableau
             // reports as `NoVerdict`) keeps the wedge's answer and says so.
-            Ok(None) | Err(ReasonError::NoVerdict) => Ok((true, true)),
+            Ok(None) | Err(ReasonError::NoVerdict) => Ok(WedgeSatCheck::GaveUp),
             Err(e) => Err(e),
         }
     }
@@ -16633,10 +16799,26 @@ impl PreparedOntology {
 
     /// #661: whether [`Self::block_verify`] ran and found a model, so that a
     /// consistency-wedge `Sat` no longer rests on the wedge alone. Only where the main
-    /// tableau's `Sat` is itself a model ([`Self::main_tableau_sat_is_model`]); elsewhere
+    /// tableau's `Sat` is itself a model ([`Self::main_sat_proves_consistency`]); elsewhere
     /// its `Sat` verifies nothing and the answer stays trusted (Fable's #708 review, F2).
     pub(crate) fn block_verified_consistent(&self) -> bool {
-        matches!(self.block_verify.get(), Some(Some(true))) && self.main_tableau_sat_is_model()
+        matches!(self.block_verify.get(), Some(Some(true))) && self.main_sat_proves_consistency()
+    }
+
+    /// #344: a wedge consistency `Sat` is checked on the main tableau ([`WedgeDataCheck`]).
+    pub(crate) fn wedge_sat_skips_data_counting(&self) -> bool {
+        self.wedge_data_check != WedgeDataCheck::NotNeeded
+    }
+
+    /// #918: it is checked only for reasoning by cases.
+    pub(crate) fn wedge_sat_only_case_split(&self) -> bool {
+        self.wedge_data_check == WedgeDataCheck::Cases
+    }
+
+    /// #918: a check that ran only for reasoning by cases gave up: the wedge's `Sat` is
+    /// trusted as without the check, unless #896 found that it is no model.
+    fn case_split_give_up_is_trusted(&self) -> bool {
+        self.wedge_sat_only_case_split() && !self.consistency_left_open()
     }
 
     /// #896: the consistency wedge's `Sat` was found not to be a model and the main tableau
@@ -16667,6 +16849,13 @@ impl PreparedOntology {
             .is_some_and(|ns| ns.roles.lift_gate());
         !inverse_reading
             || (owl_dl_tableau::tableau_parent_eq_block_enabled() && (!chains || lifted))
+    }
+
+    /// Whether a main-tableau `Sat` proves the ontology consistent: it is a model
+    /// ([`Self::main_tableau_sat_is_model`]), and its data values need no reasoning by
+    /// cases (#918), which the main tableau does not do.
+    fn main_sat_proves_consistency(&self) -> bool {
+        !self.consistent_needs_cases && self.main_tableau_sat_is_model()
     }
 
     /// #558: [`ConsistencyCache::weaker_kb_gaps`] of this ontology's consistency
@@ -17082,7 +17271,7 @@ impl PreparedOntology {
     /// The single queries' verdict after a consistency-wedge `Sat`: the #344
     /// data-counting verification where it applies, else a trusted `consistent`.
     fn query_consistency_after_sat(&self) -> Result<QueryConsistency, ReasonError> {
-        if !self.wedge_sat_skips_data_counting {
+        if !self.wedge_sat_skips_data_counting() {
             if self.consistency_left_open() {
                 return Ok(QueryConsistency::Undetermined);
             }
@@ -17092,10 +17281,14 @@ impl PreparedOntology {
             });
         }
         Ok(match self.verify_wedge_sat(None)? {
-            (false, _) => QueryConsistency::Inconsistent,
+            WedgeSatCheck::Inconsistent => QueryConsistency::Inconsistent,
             // The main tableau confirmed the wedge's model.
-            (true, false) => QueryConsistency::Consistent { trusted: false },
-            (true, true) => QueryConsistency::Undetermined,
+            WedgeSatCheck::Model => QueryConsistency::Consistent { trusted: false },
+            WedgeSatCheck::Trusted => QueryConsistency::Consistent { trusted: true },
+            WedgeSatCheck::GaveUp if self.case_split_give_up_is_trusted() => {
+                QueryConsistency::Consistent { trusted: true }
+            }
+            WedgeSatCheck::GaveUp => QueryConsistency::Undetermined,
         })
     }
 

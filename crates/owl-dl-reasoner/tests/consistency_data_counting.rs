@@ -205,10 +205,11 @@ fn values_the_limit_does_not_count_are_consistent() {
         ),
     ] {
         assert!(consistent(&body), "{body}");
-        // #392: the main tableau verified the wedge's `Sat`, so it is not trusted.
+        // #392: the main tableau verified the wedge's `Sat`, so it is not trusted. #918:
+        // unless data values may need reasoning by cases, which it does not do.
         let (_, stats) = is_consistent_with_stats(&onto(&body)).expect("consistent");
-        assert!(
-            !stats.relies_on_trusted_consistency,
+        assert_eq!(
+            stats.relies_on_trusted_consistency, stats.data_case_split_risk,
             "a verified Sat is not trusted: {body}"
         );
     }
@@ -279,19 +280,17 @@ fn classify_reports_the_inconsistency() {
 
 /// #429: on a counting ontology the pre-check trusts the wedge's (non-counting)
 /// `Sat`, and the consistency probe is admitted for counting, skips its wedge
-/// layer and asks the main tableau, whose model clears the trust. One asserted
-/// value against the one-value limit: consistent, and verified.
+/// layer and asks the main tableau, whose model clears the trust. Two values demanded of
+/// a datatype that has them: consistent, and verified (no `data_case_split_risk`, #918).
 #[test]
 fn classify_clears_the_trust_when_the_main_tableau_finds_a_model() {
     let _g = lock();
-    let body = format!(
-        "SubClassOf(:P {LIMIT}) ClassAssertion(:P :a)\n\
-         DataPropertyAssertion(:p :a \"1\"^^xsd:integer)"
-    );
-    let stats = classify_top_down_with_timeout(&onto(&body), Duration::from_secs(10))
+    let body = "SubClassOf(:P DataMinCardinality(2 :p xsd:integer)) ClassAssertion(:P :a)\n\
+                SubClassOf(:P ObjectUnionOf(:Q :R))";
+    let stats = classify_top_down_with_timeout(&onto(body), Duration::from_secs(10))
         .expect("classify")
         .stats();
-    assert!(!stats.inconsistent);
+    assert!(!stats.inconsistent && !stats.data_case_split_risk);
     assert!(
         stats.consistency_probe_admitted,
         "the counting probe must run for this to test the clear"

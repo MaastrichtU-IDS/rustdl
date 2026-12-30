@@ -104,6 +104,21 @@ All notable changes to rustdl are documented here. Format is based on
   chooses which of these searches answers. The limits per pair and per run still count time.
 
 ### Fixed
+- `consistent`, `classify` and `realize` now find a contradiction that needs a count of data values,
+  such as "at most the values 0 and 1" with a rule for "at most two values" that asks for the
+  value 3 (#918). Where `data_case_split_risk` is set and the ontology has individuals, a
+  "consistent" from the quick check is checked in the main tableau, for at most
+  `RUSTDL_CONSISTENCY_DATA_COUNTING_VERIFY_MS` (1 second). If it is not enough, the answer
+  and its signals stay as before. All the subsets that one search of `justify`, `repair` or
+  `diagnose` tries share one such limit, which only checks that give up use. Once it is used up,
+  `justify` and `repair` say so: `incomplete` and `data_values_undecided` are `true`, `minimal` is
+  `false`, and "not entailed" is `unknown` (exit code 3). The single queries and the property hierarchies use the same
+  check, and so does an answer from a model of the ontology without its SWRL rules.
+  `RUSTDL_CONSISTENCY_DATA_COUNTING_VERIFY=0` turns the check off.
+- `relies_on_trusted_consistency` is now set for every "consistent" where `data_case_split_risk`
+  is set and the ontology has individuals, also after a main-tableau model: the main tableau does
+  not split data values by cases either, so that model proves nothing (#918). An inconsistent
+  ontology could say `false` there.
 - `data_case_split_risk` is now also set where a class condition counts data values, such as
   `SubClassOf(DataMaxCardinality(0 :d K) :T)` or `SubClassOf(DataMinCardinality(1 :d K) :T)`,
   and something else in the ontology limits or demands values of `:d`; also where

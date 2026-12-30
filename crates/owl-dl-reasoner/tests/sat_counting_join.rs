@@ -460,6 +460,31 @@ fn a_proof_cites_the_at_most() {
     }
 }
 
+/// The saturator does not record how it leaves out the empty member of a union, so the step
+/// proof has a premise without a derivation. The answer is then the axioms.
+///
+/// Sabotage: returning the step proof whatever it lacks fails.
+#[test]
+fn a_proof_with_an_unproved_step_becomes_the_axioms() {
+    let onto = parse(
+        "SubClassOf(:X ObjectUnionOf(:A :B)) SubClassOf(:B :Y) SubClassOf(:C :D)
+         SubClassOf(:A ObjectMinCardinality(2 :r :E)) SubClassOf(:A ObjectMaxCardinality(1 :r :E))",
+    );
+    let (proof, flags) =
+        owl_dl_reasoner::prove_entailment_rcstr_reporting(&onto, "http://t/X", "http://t/Y")
+            .unwrap();
+    let ProveEntailmentResult::JustificationFallback(j) = proof else {
+        panic!("{proof:?}");
+    };
+    assert_eq!(j.axioms.len(), 4, "{:?}", j.axioms);
+    assert!(!flags.incomplete);
+    // A proof without a gap stays.
+    let (proof, _) =
+        owl_dl_reasoner::prove_entailment_rcstr_reporting(&onto, "http://t/C", "http://t/D")
+            .unwrap();
+    assert!(matches!(proof, ProveEntailmentResult::SaturatorProof(_)));
+}
+
 // ------------------------------------------- what the members of a union have in common
 
 const UNION: &str = "SubClassOf(:X ObjectUnionOf(:A :B :C))\n";

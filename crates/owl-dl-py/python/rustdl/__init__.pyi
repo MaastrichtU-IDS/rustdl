@@ -682,6 +682,12 @@ def saturation_union_cuts() -> tuple[int, int, int]:
     derived is entailed. Cumulative over the process, and `(0, 0, 0)` without the flag."""
     ...
 
+def saturation_count_cuts() -> int:
+    """How many saturations in this process stopped at a bound while they counted the
+    provably distinct successors of a class (see `saturation_count_cuts` in `rustdl classify
+    --json`). What they derived is entailed. Cumulative over the process."""
+    ...
+
 def dropped_axioms(path: str) -> dict[str, int]:
     """Kinds and counts of axioms conversion could not represent (a sound
     under-approximation)."""

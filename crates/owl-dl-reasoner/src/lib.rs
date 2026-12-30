@@ -1063,8 +1063,9 @@ pub fn clause_deferred_census<A: horned_owl::model::ForIRI>(
 }
 
 pub use owl_dl_saturation::{
-    UnionCuts, inverse_cuts as saturation_inverse_cuts, sat_contexts_enabled, sat_inverse_enabled,
-    sat_union_enabled, union_cuts as saturation_union_cuts,
+    UnionCuts, count_cuts as saturation_count_cuts, inverse_cuts as saturation_inverse_cuts,
+    sat_contexts_enabled, sat_inverse_enabled, sat_union_enabled,
+    union_cuts as saturation_union_cuts,
 };
 pub use owl_dl_tableau::hyper::{HyperResult, SearchStats};
 pub use owl_dl_tableau::unencoded_chain_block_sats;
@@ -19232,6 +19233,27 @@ fn prove_entailment_rcstr_reporting_unwrapped(
         if prove_lazy_check(&internal) {
             return prove_on_inconsistent_kb(ontology);
         }
+        // Not every rule of the saturator records its step. Where such a step is missing the
+        // axioms behind it are not named, so an axiom-level justification says more; the
+        // steps are shown if none is found.
+        if step_is_unproved(&step) {
+            let q = Entailment::SubClassOf {
+                sub: sub_iri.to_string(),
+                sup: sup_iri.to_string(),
+            };
+            let outcome = justify::find_one_justification_reporting(ontology, &q)?;
+            let no_verdict = outcome.no_verdict;
+            let (result, incomplete) = fallback_after_held(outcome);
+            if matches!(&result, ProveEntailmentResult::JustificationFallback(j) if !j.axioms.is_empty())
+            {
+                let flags = ProveFlags {
+                    incomplete: incomplete || no_verdict,
+                    no_verdict,
+                    ..ProveFlags::default()
+                };
+                return Ok((result, flags));
+            }
+        }
         return Ok((step, ProveFlags::default()));
     }
 
@@ -19293,6 +19315,18 @@ fn prove_entailment_rcstr_reporting_unwrapped(
             ..ProveFlags::default()
         },
     ))
+}
+
+/// Whether a step proof has a premise without a recorded derivation. A step that only fails
+/// to name its axiom does not count: it says which rule was applied to what.
+fn step_is_unproved(step: &ProveEntailmentResult) -> bool {
+    let ProveEntailmentResult::SaturatorProof(data) = step else {
+        return false;
+    };
+    let unproved = |g: &owl_dl_saturation::proof::ProofGap| {
+        matches!(g, owl_dl_saturation::proof::ProofGap::UnprovedPremise(_))
+    };
+    proof_gaps(&data.root).iter().any(|(_, _, g)| unproved(g))
 }
 
 /// #428: whether the #369 lazy check (light route) witnesses an inconsistency

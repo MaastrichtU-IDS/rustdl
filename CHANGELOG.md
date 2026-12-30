@@ -128,7 +128,12 @@ All notable changes to rustdl are documented here. Format is based on
   must have more than `k` successors there is empty. It adds up the successors that minimum
   cardinalities and existentials give in classes that are known to be disjoint. This finds nine empty
   classes in Uberon with `RUSTDL_SAT_UNION=1`. `RUSTDL_SAT_DISTINCT_MIN=0` turns it off, with
-  the counting that was there before. Data properties are left out.
+  the counting that was there before. Data properties are left out. If the counting stops at a
+  bound, a note and the new `saturation_count_cuts` of the JSON outputs say so.
+- One cardinality or one functional property anywhere made the saturation engine join role chains
+  the slow way in the whole ontology: with 400 levels, 12 seconds instead of one. It no longer does.
+- `prove` shows the axioms behind an entailment if its step proof has a step that it cannot derive.
+  Before, it showed the proof with the gap, marked `(unproved)`. If the search for them gives up, it still does.
 - The saturation engine gives a class in a union what all members of the union have in common:
   `C ⊑ D₁ ⊔ D₂`, `D₁ ⊑ E`, `D₂ ⊑ E` gives `C ⊑ E`, also for `E` such as `∃R.F` where an axiom asks for
   it. Members that are known to be empty do not count. A union with a member that is not a

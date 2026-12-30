@@ -20,8 +20,8 @@ use std::collections::{HashMap, HashSet};
 /// Retry incomplete RDF/XML reads and isolate list cells carrying assertions.
 /// Preserve partial reads, carrying any remaining uncertainty into conversion.
 pub fn read_rdf_xml(src: &[u8]) -> Result<SetOntology<RcStr>, HornedError> {
-    let (mut ontology, mut rest): (ConcreteRcRDFOntology, _) =
-        reader::read(&mut &src[..], RDFParserConfiguration::default())?;
+    let first: Result<(ConcreteRcRDFOntology, _), _> =
+        reader::read(&mut &src[..], RDFParserConfiguration::default());
     // A failed optional repair must not turn a usable parse into an error.
     let config = RDFParserConfiguration {
         format: Some(RdfFormat::NTriples),
@@ -29,15 +29,34 @@ pub fn read_rdf_xml(src: &[u8]) -> Result<SetOntology<RcStr>, HornedError> {
     };
     // parseType="Collection" creates private cells. Only explicit first/rest
     // names can carry extra statements, regardless of the namespace prefix.
+    let retry = match &first {
+        Ok((_, rest)) => {
+            !rest.is_complete() || src.windows(6).any(|w| matches!(w, b":first" | b"<first"))
+        }
+        Err(_) => true,
+    };
     let mut pending = 0;
-    if (!rest.is_complete() || src.windows(6).any(|w| matches!(w, b":first" | b"<first")))
-        && let Ok(Some(bytes)) = retry_graph(src, &mut pending)
-        && (pending > 0 || !rest.is_complete())
-        && let Ok(repaired) = reader::read(&mut bytes.as_slice(), config)
+    let mut repaired = None;
+    if retry
+        && let Ok(Some(repair)) = retry_graph(src, first.is_err())
+        && match &first {
+            Ok((_, rest)) => repair.pending > 0 || !rest.is_complete(),
+            // Any other error stays one.
+            Err(_) => repair.classes || repair.withheld > 0,
+        }
     {
-        (ontology, rest) = repaired;
-        pending = 0;
+        match reader::read(&mut repair.graph.as_slice(), config) {
+            Ok(read) => {
+                repaired = Some(read);
+                pending = repair.withheld;
+            }
+            Err(_) => pending = repair.pending,
+        }
     }
+    let (ontology, rest) = match repaired {
+        Some(read) => read,
+        None => first?,
+    };
     let mut result: SetOntology<RcStr> = ontology.into();
     let unresolved = header::recover(&mut result);
     // A literal on an annotation/data collision may have disappeared
@@ -346,10 +365,23 @@ fn isolate_cells(graph: &mut [Triple], cells: &mut Cells, pending: &mut usize) {
     }
 }
 
+struct Repair {
+    /// N-Triples.
+    graph: Vec<u8>,
+    /// Statements on list cells, which the first read may have lost without a sign.
+    pending: usize,
+    /// Were names typed as classes?
+    classes: bool,
+    /// Triples left out of the graph because the reader refuses a file with them.
+    withheld: usize,
+}
+
 // horned-owl 7 consumes a collection on first use (retrieve_to_seq).
 // Copy only the first/rest spine for subsequent OWL references. In particular
 // never copy a member: it may be an anonymous individual or a restriction.
-fn retry_graph(src: &[u8], pending: &mut usize) -> Result<Option<Vec<u8>>, HornedError> {
+// `refused`: the reader returned an error for this graph.
+fn retry_graph(src: &[u8], refused: bool) -> Result<Option<Repair>, HornedError> {
+    let mut pending = 0;
     let mut triples = Vec::<Triple>::new();
     let mut cells = HashMap::<BlankNode, Vec<usize>>::new();
     let mut seen = HashSet::new();
@@ -363,7 +395,7 @@ fn retry_graph(src: &[u8], pending: &mut usize) -> Result<Option<Vec<u8>>, Horne
         }
         triples.push(t);
     }
-    isolate_cells(&mut triples, &mut cells, pending);
+    isolate_cells(&mut triples, &mut cells, &mut pending);
     for (index, t) in triples.iter().enumerate() {
         if let Term::BlankNode(id) = &t.object
             && list_predicate(t.predicate.as_str())
@@ -373,8 +405,14 @@ fn retry_graph(src: &[u8], pending: &mut usize) -> Result<Option<Vec<u8>>, Horne
         }
     }
     // First, so that the new classes count as schema subjects.
-    let mut changed = definitions::declare(&mut triples, &cells);
-    changed |= restore_annotation_declarations(&mut triples) || *pending > 0;
+    let classes = definitions::declare(&mut triples, &cells);
+    let withheld = if refused {
+        definitions::refused(&triples)
+    } else {
+        HashSet::new()
+    };
+    let mut changed = classes || !withheld.is_empty() || pending > 0;
+    changed |= restore_annotation_declarations(&mut triples);
     if !repeats.is_empty() {
         let mut targets = annotation_targets(&cells, &triples);
         let mut remaining = triples.len().saturating_mul(4).max(1024);
@@ -412,10 +450,17 @@ fn retry_graph(src: &[u8], pending: &mut usize) -> Result<Option<Vec<u8>>, Horne
         return Ok(None);
     }
     let mut out = RdfSerializer::from_format(RdfFormat::NTriples).for_writer(Vec::new());
-    for triple in &triples {
-        out.serialize_triple(triple)?;
+    for (i, triple) in triples.iter().enumerate() {
+        if !withheld.contains(&i) {
+            out.serialize_triple(triple)?;
+        }
     }
-    Ok(Some(out.finish()?))
+    Ok(Some(Repair {
+        graph: out.finish()?,
+        pending,
+        classes,
+        withheld: withheld.len(),
+    }))
 }
 
 #[cfg(test)]
@@ -439,10 +484,10 @@ mod tests {
                 <rdf:List rdf:nodeID="head"><rdf:first rdf:nodeID="member"/><rdf:rest rdf:resource="http://www.w3.org/1999/02/22-rdf-syntax-ns#nil"/></rdf:List>
                 </rdf:RDF>"#
             );
-            let graph = retry_graph(xml.as_bytes(), &mut 0)?
+            let graph = retry_graph(xml.as_bytes(), false)?
                 .ok_or_else(|| HornedError::invalid(format!("no repair for {name}")))?;
             let triples = RdfParser::from_format(RdfFormat::NTriples)
-                .for_reader(graph.as_slice())
+                .for_reader(graph.graph.as_slice())
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|e| HornedError::invalid(e.to_string()))?;
             let heads: HashSet<_> = triples
@@ -469,7 +514,7 @@ mod tests {
             <swrl:AtomList><rdf:first rdf:nodeID="atom"/>
             <rdf:rest rdf:resource="http://www.w3.org/1999/02/22-rdf-syntax-ns#nil"/></swrl:AtomList>
             </rdf:RDF>"#;
-        assert!(retry_graph(xml, &mut 0)?.is_none());
+        assert!(retry_graph(xml, false)?.is_none());
         Ok(())
     }
 

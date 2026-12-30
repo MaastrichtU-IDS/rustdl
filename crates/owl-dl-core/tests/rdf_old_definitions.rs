@@ -1,6 +1,7 @@
 //! #775: `:P owl:intersectionOf ( … )` where `:P` is an `rdfs:Class` or has no type.
 //! A definition that the graph may mean otherwise must stay unread, and reported.
 #![allow(clippy::unwrap_used)]
+use horned_owl::error::HornedError;
 use horned_owl::model::{Component, RcStr};
 use horned_owl::ontology::set::SetOntology;
 use owl_dl_core::rdf::{diagnostic, read_rdf_xml};
@@ -12,6 +13,10 @@ const OR: &str = "<owl:unionOf rdf:parseType='Collection'><rdf:Description rdf:a
      <rdf:Description rdf:about='urn:B'/></owl:unionOf>";
 
 fn read(body: &str) -> SetOntology<RcStr> {
+    try_read(body).unwrap()
+}
+
+fn try_read(body: &str) -> Result<SetOntology<RcStr>, HornedError> {
     let xml = format!(
         "<rdf:RDF xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#'
            xmlns:rdfs='http://www.w3.org/2000/01/rdf-schema#'
@@ -21,7 +26,7 @@ fn read(body: &str) -> SetOntology<RcStr> {
          <owl:ObjectProperty rdf:about='urn:r'/><owl:DatatypeProperty rdf:about='urn:d'/>
          {body}</rdf:RDF>"
     );
-    read_rdf_xml(xml.as_bytes()).unwrap()
+    read_rdf_xml(xml.as_bytes())
 }
 
 fn about(name: &str, content: &str) -> String {
@@ -71,25 +76,25 @@ fn iris(names: &[&str]) -> String {
     list(&members.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
+fn typed(class: &str) -> String {
+    about("P", &format!("<rdf:type rdf:resource='{class}'/>"))
+}
+
+fn restriction(property: &str, rest: &str) -> String {
+    about(
+        "A",
+        &format!(
+            "<rdfs:subClassOf><owl:Restriction><owl:onProperty rdf:resource='urn:{property}'/>\
+             {rest}</owl:Restriction></rdfs:subClassOf>"
+        ),
+    )
+}
+
 const XSD_INT: &str = "http://www.w3.org/2001/XMLSchema#integer";
 
 #[test]
 fn a_name_with_another_use_is_not_made_a_class() {
     let or = about("P", OR);
-    let typed = |t: &str| {
-        format!(
-            "<rdf:Description rdf:about='urn:P'><rdf:type rdf:resource='{t}'/></rdf:Description>"
-        )
-    };
-    let restriction = |property: &str, rest: &str| {
-        about(
-            "A",
-            &format!(
-                "<rdfs:subClassOf><owl:Restriction><owl:onProperty rdf:resource='urn:{property}'/>\
-                 {rest}</owl:Restriction></rdfs:subClassOf>"
-            ),
-        )
-    };
     let some = "<owl:someValuesFrom rdf:resource='urn:P'/>";
     for (what, other) in [
         // A data range.
@@ -117,30 +122,16 @@ fn a_name_with_another_use_is_not_made_a_class() {
             about("P", "<rdfs:subClassOf rdf:resource='urn:D'/>") + "<rdfs:Datatype rdf:about='urn:D'/>",
         ),
         (
+            "equivalent to a built-in datatype",
+            format!("<rdf:Description rdf:about='{XSD_INT}'><owl:equivalentClass rdf:resource='urn:P'/></rdf:Description>"),
+        ),
+        (
             "equivalent data range",
             "<rdfs:Datatype rdf:about='urn:D'/>".to_owned()
                 + &about("D", "<owl:equivalentClass rdf:resource='urn:P'/>"),
         ),
-        // An individual.
-        ("individual", typed("http://www.w3.org/2002/07/owl#NamedIndividual")),
-        ("instance", typed("urn:A")),
+        // What is said about the ontology is read as an annotation.
         ("ontology", typed("http://www.w3.org/2002/07/owl#Ontology")),
-        ("subject of an assertion", about("P", "<u:r rdf:resource='urn:x'/>")),
-        ("object of an assertion", about("x", "<u:r rdf:resource='urn:P'/>")),
-        ("same individual", about("P", "<owl:sameAs rdf:resource='urn:x'/>")),
-        ("other individual", about("x", "<owl:differentFrom rdf:resource='urn:P'/>")),
-        ("value", restriction("r", "<owl:hasValue rdf:resource='urn:P'/>")),
-        (
-            "member of an enumeration",
-            format!("<owl:Class rdf:about='urn:E'><owl:oneOf>{}</owl:oneOf></owl:Class>", iris(&["urn:P"])),
-        ),
-        (
-            "distinct individual",
-            format!(
-                "<owl:AllDifferent><owl:distinctMembers>{}</owl:distinctMembers></owl:AllDifferent>",
-                iris(&["urn:x", "urn:P"])
-            ),
-        ),
         // A property.
         ("property", typed("http://www.w3.org/2002/07/owl#ObjectProperty")),
         ("RDF property", typed("http://www.w3.org/1999/02/22-rdf-syntax-ns#Property")),
@@ -151,12 +142,284 @@ fn a_name_with_another_use_is_not_made_a_class() {
         ("domain", about("P", "<rdfs:domain rdf:resource='urn:A'/>")),
         ("restricted property", restriction("P", "<owl:someValuesFrom rdf:resource='urn:A'/>")),
         (
+            "disjoint properties",
+            format!(
+                "<owl:AllDisjointProperties><owl:members>{}</owl:members></owl:AllDisjointProperties>",
+                iris(&["urn:r", "urn:P"])
+            ),
+        ),
+        (
             "rule",
             "<swrl:IndividualPropertyAtom><swrl:propertyPredicate rdf:resource='urn:P'/></swrl:IndividualPropertyAtom>".to_owned(),
         ),
     ] {
         for kind in ["", RDFS_CLASS] {
             assert_unread(what, &format!("{kind}{or}{other}"));
+        }
+    }
+}
+
+/// OWL 2 allows a name to be a class and an individual. Being an individual is a reason
+/// against a class only where nothing says that the name is one.
+#[test]
+fn an_individual_is_a_class_only_if_typed_as_one() {
+    let or = about("P", OR);
+    let equivalent = about("P", "<owl:equivalentClass rdf:resource='urn:A'/>");
+    for (what, other) in [
+        (
+            "individual",
+            typed("http://www.w3.org/2002/07/owl#NamedIndividual"),
+        ),
+        ("instance", typed("urn:A")),
+        (
+            "subject of an assertion",
+            about("P", "<u:r rdf:resource='urn:x'/>"),
+        ),
+        (
+            "object of an assertion",
+            about("x", "<u:r rdf:resource='urn:P'/>"),
+        ),
+        (
+            "same individual",
+            about("P", "<owl:sameAs rdf:resource='urn:x'/>"),
+        ),
+        (
+            "other individual",
+            about("x", "<owl:differentFrom rdf:resource='urn:P'/>"),
+        ),
+        (
+            "value",
+            restriction("r", "<owl:hasValue rdf:resource='urn:P'/>"),
+        ),
+        (
+            "member of an enumeration",
+            format!(
+                "<owl:Class rdf:about='urn:E'><owl:oneOf>{}</owl:oneOf></owl:Class>",
+                iris(&["urn:P"])
+            ),
+        ),
+        (
+            "distinct individual",
+            format!(
+                "<owl:AllDifferent><owl:distinctMembers>{}</owl:distinctMembers></owl:AllDifferent>",
+                iris(&["urn:x", "urn:P"])
+            ),
+        ),
+        (
+            "distinct member",
+            format!(
+                "<owl:AllDifferent><owl:members>{}</owl:members></owl:AllDifferent>",
+                iris(&["urn:x", "urn:P"])
+            ),
+        ),
+    ] {
+        for definition in [&or, &equivalent] {
+            assert_unread(what, &format!("{definition}{other}"));
+            let o = read(&format!("{RDFS_CLASS}{definition}{other}"));
+            let declared = read(&format!("{OWL_CLASS}{definition}{other}"));
+            assert_eq!(axioms(&o), axioms(&declared), "{what}");
+            assert_eq!(dropped(&o), dropped(&declared), "{what}");
+        }
+    }
+}
+
+/// horned-owl refuses a file with such an axiom unless the name is declared. Now only the
+/// axiom is left out.
+#[test]
+fn an_equivalence_that_cannot_be_read_does_not_cost_the_file() {
+    let datatype = "<rdfs:Datatype rdf:about='urn:D'/>";
+    let resource = |iri: &str| format!("<owl:equivalentClass rdf:resource='{iri}'/>");
+    let nested = |content: &str| format!("<owl:equivalentClass>{content}</owl:equivalentClass>");
+    let to_a = resource("urn:A");
+    for (what, object, other) in [
+        ("built-in datatype", resource(XSD_INT), ""),
+        (
+            "rdfs:Literal",
+            resource("http://www.w3.org/2000/01/rdf-schema#Literal"),
+            "",
+        ),
+        ("declared datatype", resource("urn:D"), datatype),
+        ("data range", nested("<rdfs:Datatype/>"), ""),
+        ("untyped expression", nested("<rdf:Description/>"), ""),
+        ("literal", nested("1"), ""),
+        (
+            "range",
+            to_a.clone(),
+            "<rdf:Description rdf:about='urn:d'><rdfs:range rdf:resource='urn:P'/></rdf:Description>",
+        ),
+        (
+            "property",
+            to_a.clone(),
+            "<owl:ObjectProperty rdf:about='urn:P'/>",
+        ),
+        (
+            "OWL 1 data range",
+            to_a.clone(),
+            "<owl:DataRange rdf:about='urn:P'/>",
+        ),
+        (
+            "equivalent to a name for a datatype",
+            resource("urn:Q"),
+            "<rdf:Description rdf:about='urn:d'><rdfs:range rdf:resource='urn:Q'/></rdf:Description>",
+        ),
+        // One that can be read does not make up for one that cannot.
+        ("two", format!("{to_a}{}", resource(XSD_INT)), ""),
+    ] {
+        for kind in ["", RDFS_CLASS] {
+            let body = format!("{kind}{}{other}", about("P", &object));
+            assert_unread(what, &body);
+            let kept = about("A", "<rdfs:subClassOf rdf:resource='urn:B'/>");
+            assert!(format!("{:?}", read(&format!("{body}{kept}"))).contains("SubClassOf"));
+        }
+    }
+    // Two names without types: nothing says whether these are classes or datatypes.
+    let untyped = about("P", &resource("urn:Q"));
+    assert_unread("untyped", &untyped);
+    assert_unread(
+        "untyped chain",
+        &format!("{untyped}{}", about("Q", &resource("urn:R"))),
+    );
+    // As for a class, both are counted.
+    let one = dropped(&read(&about("P", &resource(XSD_INT))));
+    let two = about("P", &resource(XSD_INT)) + &about("Q", &resource(XSD_INT));
+    assert_eq!((one, dropped(&read(&two))), (1, 2));
+}
+
+#[test]
+fn other_errors_stay_errors() {
+    let equivalent = about("P", "<owl:equivalentClass rdf:resource='urn:A'/>");
+    let annotation = "<owl:AnnotationProperty rdf:about='urn:n'/>".to_owned()
+        + &restriction("n", "<owl:someValuesFrom rdf:resource='urn:A'/>");
+    for body in [
+        annotation.clone(),
+        format!("{equivalent}{annotation}"),
+        format!("{equivalent}<owl:Class>"),
+        format!("{equivalent}<owl:Class rdf:about='urn:a b'/>"),
+    ] {
+        assert!(try_read(&body).is_err(), "{body}");
+    }
+}
+
+#[test]
+fn an_unambiguous_equivalence_reads_as_for_a_declared_class() {
+    let resource = |iri: &str| format!("<owl:equivalentClass rdf:resource='{iri}'/>");
+    let nested = |content: &str| format!("<owl:equivalentClass>{content}</owl:equivalentClass>");
+    for (what, content) in [
+        ("class", resource("urn:A")),
+        ("owl:Thing", resource("http://www.w3.org/2002/07/owl#Thing")),
+        (
+            "expression",
+            nested(&format!("<owl:Class>{OR}</owl:Class>")),
+        ),
+        ("and a definition", format!("{}{OR}", resource("urn:B"))),
+        ("two", format!("{}{}", resource("urn:A"), resource("urn:B"))),
+    ] {
+        let body = about("P", &content);
+        let declared = read(&format!("{OWL_CLASS}{body}"));
+        assert_eq!(dropped(&declared), 0, "{what}");
+        assert!(
+            format!("{declared:?}").contains("EquivalentClasses"),
+            "{what}"
+        );
+        for kind in ["", RDFS_CLASS] {
+            let o = read(&format!("{kind}{body}"));
+            assert_eq!(axioms(&o), axioms(&declared), "{what} {kind}");
+            assert_eq!(dropped(&o), 0, "{what} {kind}");
+        }
+    }
+}
+
+/// One name that is known to be a class makes the others classes.
+#[test]
+fn an_equivalence_carries_the_class_over() {
+    let equivalent =
+        |a: &str, b: &str| about(a, &format!("<owl:equivalentClass rdf:resource='urn:{b}'/>"));
+    let pq = equivalent("P", "Q");
+    for (what, body, count) in [
+        ("type of the subject", format!("{RDFS_CLASS}{pq}"), 0),
+        // The type of `Q` itself is not mapped.
+        (
+            "type of the object",
+            format!("{pq}<rdfs:Class rdf:about='urn:Q'/>"),
+            1,
+        ),
+        (
+            "definition of the object",
+            format!("{pq}{}", about("Q", OR)),
+            0,
+        ),
+        ("chain", format!("{pq}{}", equivalent("Q", "A")), 0),
+        (
+            "other direction",
+            format!("{pq}{}", equivalent("A", "Q")),
+            0,
+        ),
+    ] {
+        let o = read(&body);
+        let text = format!("{o:?}");
+        assert!(
+            text.contains("DeclareClass(Class(IRI(\"urn:P\")))"),
+            "{what}"
+        );
+        assert!(
+            text.contains("[Class(Class(IRI(\"urn:P\"))), Class(Class(IRI(\"urn:Q\")))]"),
+            "{what}: {text}"
+        );
+        assert_eq!(dropped(&o), count, "{what}");
+    }
+}
+
+/// The reader needs no declaration for these. Only the type itself is reported.
+#[test]
+fn other_axioms_about_an_undeclared_class_are_read() {
+    let to = |s: &str, p: &str| about(s, &format!("<{p} rdf:resource='urn:P'/>"));
+    let from = |p: &str| about("P", &format!("<{p} rdf:resource='urn:A'/>"));
+    for (what, body, axiom) in [
+        ("subclass", from("rdfs:subClassOf"), "SubClassOf"),
+        ("superclass", to("A", "rdfs:subClassOf"), "SubClassOf"),
+        ("disjoint", from("owl:disjointWith"), "DisjointClasses"),
+        (
+            "disjoint object",
+            to("A", "owl:disjointWith"),
+            "DisjointClasses",
+        ),
+        (
+            "equivalent object",
+            to("A", "owl:equivalentClass"),
+            "EquivalentClasses",
+        ),
+        ("domain", to("r", "rdfs:domain"), "ObjectPropertyDomain"),
+        ("range", to("r", "rdfs:range"), "ObjectPropertyRange"),
+        (
+            "disjoint union",
+            about(
+                "P",
+                &format!(
+                    "<owl:disjointUnionOf>{}</owl:disjointUnionOf>",
+                    iris(&["urn:A", "urn:B"])
+                ),
+            ),
+            "DisjointUnion",
+        ),
+        (
+            "filler",
+            restriction("r", "<owl:someValuesFrom rdf:resource='urn:P'/>"),
+            "ObjectSomeValuesFrom",
+        ),
+        (
+            "qualified filler",
+            restriction(
+                "r",
+                "<owl:onClass rdf:resource='urn:P'/><owl:maxQualifiedCardinality rdf:datatype=\
+                     'http://www.w3.org/2001/XMLSchema#nonNegativeInteger'>1</owl:maxQualifiedCardinality>",
+            ),
+            "ObjectMaxCardinality",
+        ),
+    ] {
+        for (kind, count) in [("", 0), (RDFS_CLASS, 1)] {
+            let o = read(&format!("{kind}{body}"));
+            assert!(format!("{o:?}").contains(axiom), "{what} {kind}: {o:?}");
+            assert_eq!(dropped(&o), count, "{what} {kind}");
         }
     }
 }

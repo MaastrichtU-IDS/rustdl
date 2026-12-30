@@ -1,9 +1,11 @@
-//! OWL 1 style definitions, `:P owl:unionOf ( :A :B )`, of a name that the graph does not
-//! type as `owl:Class`: it is an `rdfs:Class`, or has no type (#775). horned-owl 7 maps such a
-//! triple only for a declared class. The OWL API maps it in both cases.
+//! OWL 1 style definitions, `:P owl:unionOf ( :A :B )`, and `:P owl:equivalentClass …`, of a
+//! name that the graph does not type as `owl:Class`: it is an `rdfs:Class`, or has no
+//! type (#775). horned-owl 7 maps such a definition only for a declared class, and refuses the
+//! whole file for such an equivalence. The OWL API maps both.
 //!
-//! The name may also be a data range, an individual or a property. Then the triples stay
-//! as they are, and the reader reports them.
+//! The name may also be a data range or a property, or, if it has no class type, an individual.
+//! Then definitions stay as they are, and the reader reports them. Equivalences are left
+//! out, and counted.
 
 use super::{Cells, spine};
 use oxrdf::vocab::{rdf, rdfs};
@@ -57,6 +59,10 @@ fn node(term: &Term) -> Option<Node<'_>> {
     }
 }
 
+fn equivalence(t: &Triple) -> bool {
+    owl(t.predicate.as_str()) == "equivalentClass"
+}
+
 /// How the graph uses the names, as far as it tells whether one can only be a class.
 #[derive(Default)]
 struct Uses<'a> {
@@ -66,7 +72,13 @@ struct Uses<'a> {
     data: HashSet<Node<'a>>,
     /// If the key is a data range, so are the values.
     implies: HashMap<Node<'a>, Vec<Node<'a>>>,
-    /// Candidates with another reading, or with a definition that cannot be read.
+    /// Typed as a class, in RDFS or OWL.
+    typed: HashSet<&'a NamedNode>,
+    /// Used as an individual. That is no objection to a name typed as a class.
+    individuals: HashSet<&'a NamedNode>,
+    /// `owl:equivalentClass`, in both directions.
+    equivalent: HashMap<Node<'a>, Vec<Node<'a>>>,
+    /// Properties, and candidates with a definition that cannot be read.
     rejected: HashSet<&'a NamedNode>,
 }
 
@@ -83,6 +95,52 @@ impl<'a> Uses<'a> {
         }
     }
 
+    fn individual(&mut self, term: &'a Term) {
+        if let Term::NamedNode(n) = term {
+            self.individuals.insert(n);
+        }
+    }
+
+    fn individual_subject(&mut self, t: &'a Triple) {
+        if let NamedOrBlankNode::NamedNode(n) = &t.subject {
+            self.individuals.insert(n);
+        }
+    }
+
+    /// Both sides of an equivalence without types can as well be datatypes. So start from names
+    /// that something makes a class, and follow the equivalences.
+    fn known_classes(&self, graph: &'a [Triple]) -> HashSet<Node<'a>> {
+        let mut todo: Vec<Node<'a>> = self.typed.iter().map(|n| Node::from(*n)).collect();
+        todo.extend(self.classes.iter().copied());
+        todo.extend(
+            graph
+                .iter()
+                .filter(|t| definition(t))
+                .filter_map(|t| match &t.subject {
+                    NamedOrBlankNode::NamedNode(n) if self.is_class(n) => Some(Node::from(n)),
+                    _ => None,
+                }),
+        );
+        todo.extend(self.equivalent.keys().copied().filter(
+            |n| matches!(n, Node::NamedNode(n) if matches!(owl(n.as_str()), "Thing" | "Nothing")),
+        ));
+        let mut known: HashSet<_> = todo.iter().copied().collect();
+        while let Some(n) = todo.pop() {
+            for &m in self.equivalent.get(&n).into_iter().flatten() {
+                if known.insert(m) {
+                    todo.push(m);
+                }
+            }
+        }
+        known
+    }
+
+    fn is_class(&self, n: &NamedNode) -> bool {
+        !self.rejected.contains(n)
+            && !self.data.contains(&Node::from(n))
+            && (self.typed.contains(n) || !self.individuals.contains(n))
+    }
+
     fn data(&mut self, term: &'a Term) {
         self.data.extend(node(term));
     }
@@ -94,6 +152,7 @@ impl<'a> Uses<'a> {
         self.implies.entry(subject).or_default().push(member);
         self.implies.entry(member).or_default().push(subject);
         self.builtin(member);
+        self.builtin(subject);
     }
 
     fn builtin(&mut self, n: Node<'a>) {
@@ -217,8 +276,8 @@ fn record<'a>(
         }
     }
     if properties.logical.contains(&t.predicate) {
-        uses.reject_subject(t);
-        uses.reject(&t.object);
+        uses.individual_subject(t);
+        uses.individual(&t.object);
         return;
     }
     if t.predicate == rdf::TYPE {
@@ -230,10 +289,24 @@ fn record<'a>(
                 if matches!(owl(n.as_str()), "Class" | "Restriction" | "DeprecatedClass") =>
             {
                 uses.classes.insert(subject);
+                if let NamedOrBlankNode::NamedNode(s) = &t.subject {
+                    uses.typed.insert(s);
+                }
             }
-            Term::NamedNode(n) if *n == rdfs::CLASS || *n == rdfs::RESOURCE => {}
-            // An individual, a property or the ontology.
-            _ => uses.reject_subject(t),
+            Term::NamedNode(n) if *n == rdfs::CLASS => {
+                if let NamedOrBlankNode::NamedNode(s) = &t.subject {
+                    uses.typed.insert(s);
+                }
+            }
+            Term::NamedNode(n) if *n == rdfs::RESOURCE => {}
+            // A property, the ontology or other syntax.
+            Term::NamedNode(n)
+                if reserved(n.as_str())
+                    && !matches!(owl(n.as_str()), "NamedIndividual" | "Thing" | "Nothing") =>
+            {
+                uses.reject_subject(t);
+            }
+            _ => uses.individual_subject(t),
         }
         return;
     }
@@ -261,7 +334,14 @@ fn record<'a>(
         .as_str()
         .strip_prefix("http://www.w3.org/2003/11/swrl#");
     match swrl.unwrap_or_else(|| owl(t.predicate.as_str())) {
-        "equivalentClass" | "complementOf" => uses.same_kind(subject, &t.object),
+        "complementOf" => uses.same_kind(subject, &t.object),
+        "equivalentClass" => {
+            uses.same_kind(subject, &t.object);
+            if let Some(object) = node(&t.object) {
+                uses.equivalent.entry(subject).or_default().push(object);
+                uses.equivalent.entry(object).or_default().push(subject);
+            }
+        }
         "datatypeComplementOf" | "onDatatype" => {
             uses.data.insert(subject);
             uses.data(&t.object);
@@ -284,19 +364,19 @@ fn record<'a>(
                 uses.data(&t.object);
             }
         }
-        "sameAs"
-        | "differentFrom"
-        | "inverseOf"
-        | "equivalentProperty"
-        | "propertyDisjointWith" => {
+        "sameAs" | "differentFrom" => {
+            uses.individual_subject(t);
+            uses.individual(&t.object);
+        }
+        "inverseOf" | "equivalentProperty" | "propertyDisjointWith" => {
             uses.reject_subject(t);
             uses.reject(&t.object);
         }
         "propertyChainAxiom" => uses.reject_subject(t),
-        "hasValue" | "onProperty" | "sourceIndividual" | "targetIndividual"
-        | "assertionProperty" | "propertyPredicate" | "argument1" | "argument2" => {
-            uses.reject(&t.object);
+        "hasValue" | "sourceIndividual" | "targetIndividual" | "argument1" | "argument2" => {
+            uses.individual(&t.object);
         }
+        "onProperty" | "assertionProperty" | "propertyPredicate" => uses.reject(&t.object),
         _ => {}
     }
 }
@@ -307,6 +387,7 @@ fn record_list<'a>(
     t: &'a Triple,
     cells: &Cells,
     graph: &'a [Triple],
+    different: &HashSet<&NamedOrBlankNode>,
     remaining: &mut usize,
     uses: &mut Uses<'a>,
 ) -> Option<()> {
@@ -331,7 +412,7 @@ fn record_list<'a>(
                 }
             }
             "oneOf" => {
-                uses.reject(member);
+                uses.individual(member);
                 if matches!(member, Term::Literal(_)) {
                     uses.data.insert(t.subject.as_ref());
                 }
@@ -339,19 +420,46 @@ fn record_list<'a>(
                     uses.reject_subject(t);
                 }
             }
-            // Individuals or properties.
+            "distinctMembers" => uses.individual(member),
+            "members" if different.contains(&t.subject) => uses.individual(member),
+            // Properties.
             _ => uses.reject(member),
         }
     }
     Some(())
 }
 
-/// Type the names that such a definition can only make a class as `owl:Class`.
+/// The equivalences for which horned-owl refuses the file: those of a name that is declared
+/// neither as a class nor as a datatype.
+pub(super) fn refused(graph: &[Triple]) -> HashSet<usize> {
+    let mut found: HashMap<&NamedNode, Vec<usize>> = HashMap::new();
+    for (i, t) in graph.iter().enumerate() {
+        if let NamedOrBlankNode::NamedNode(n) = &t.subject
+            && equivalence(t)
+            && !matches!(owl(n.as_str()), "Thing" | "Nothing")
+            && !horned_owl::vocab::is_xsd_datatype(n.as_str())
+        {
+            found.entry(n).or_default().push(i);
+        }
+    }
+    for t in graph {
+        if let (NamedOrBlankNode::NamedNode(n), Term::NamedNode(kind)) = (&t.subject, &t.object)
+            && t.predicate == rdf::TYPE
+            // What is said about the ontology is read as an annotation.
+            && (*kind == rdfs::DATATYPE || matches!(owl(kind.as_str()), "Class" | "Ontology"))
+        {
+            found.remove(n);
+        }
+    }
+    found.into_values().flatten().collect()
+}
+
+/// Type the names that such a triple can only make a class as `owl:Class`.
 /// Existing triples keep their index.
 pub(super) fn declare(graph: &mut Vec<Triple>, cells: &Cells) -> bool {
     let mut candidates: HashSet<&NamedNode> = graph
         .iter()
-        .filter(|t| definition(t))
+        .filter(|t| definition(t) || equivalence(t))
         .filter_map(|t| match &t.subject {
             NamedOrBlankNode::NamedNode(n) if !reserved(n.as_str()) => Some(n),
             _ => None,
@@ -373,25 +481,29 @@ pub(super) fn declare(graph: &mut Vec<Triple>, cells: &Cells) -> bool {
     for t in graph.iter() {
         record(t, cells, graph, &properties, &mut uses);
     }
+    let typed = |name: &str| -> HashSet<_> {
+        graph
+            .iter()
+            .filter(|t| {
+                t.predicate == rdf::TYPE
+                    && matches!(&t.object, Term::NamedNode(n) if owl(n.as_str()) == name)
+            })
+            .map(|t| &t.subject)
+            .collect()
+    };
     // Members of these are classes, so they say nothing about a candidate.
-    let disjoint_classes: HashSet<_> = graph
-        .iter()
-        .filter(|t| {
-            t.predicate == rdf::TYPE
-                && matches!(&t.object, Term::NamedNode(n) if owl(n.as_str()) == "AllDisjointClasses")
-        })
-        .map(|t| &t.subject)
-        .collect();
+    let disjoint_classes = typed("AllDisjointClasses");
+    let different = typed("AllDifferent");
     let mut remaining = graph.len().saturating_mul(4).max(1024);
     for t in graph.iter() {
         let known = match owl(t.predicate.as_str()) {
             "intersectionOf" | "unionOf" | "oneOf" | "distinctMembers" | "propertyChainAxiom" => {
-                record_list(t, cells, graph, &mut remaining, &mut uses)
+                record_list(t, cells, graph, &different, &mut remaining, &mut uses)
             }
             "members" if !disjoint_classes.contains(&t.subject) => {
-                record_list(t, cells, graph, &mut remaining, &mut uses)
+                record_list(t, cells, graph, &different, &mut remaining, &mut uses)
             }
-            "complementOf" => {
+            "complementOf" | "equivalentClass" => {
                 if !uses.class_operand(&t.object) {
                     uses.reject_subject(t);
                 }
@@ -404,9 +516,10 @@ pub(super) fn declare(graph: &mut Vec<Triple>, cells: &Cells) -> bool {
         }
     }
     uses.spread();
+    let known = uses.known_classes(graph);
     let accepted: HashSet<NamedNode> = candidates
         .into_iter()
-        .filter(|n| !uses.rejected.contains(n) && !uses.data.contains(&Node::from(*n)))
+        .filter(|n| uses.is_class(n) && known.contains(&Node::from(*n)))
         .cloned()
         .collect();
     if accepted.is_empty() {

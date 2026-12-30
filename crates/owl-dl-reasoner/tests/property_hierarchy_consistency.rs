@@ -266,8 +266,7 @@ const TRUST: [(&str, bool); 5] = [
     ),
     // #344: the wedge's `Sat` is verified on the main tableau, so nothing is trusted.
     (
-        "ClassAssertion(DataMaxCardinality(1 :p DataOneOf(\"1\"^^xsd:integer \"2\"^^xsd:integer)) :i)\n\
-         DataPropertyAssertion(:q :i \"1\"^^xsd:integer)",
+        "ClassAssertion(DataMinCardinality(2 :p xsd:integer) :i)",
         false,
     ),
     // No individual: the closure decides, no wedge.
@@ -279,14 +278,17 @@ const TRUST: [(&str, bool); 5] = [
 
 /// The trusted-`Sat` signal means the same on `consistent`, `classify` and
 /// `property-hierarchy`: the same KBs raise it, and with the consistency wedge off
-/// (decided on the main tableau) none does.
+/// (decided on the main tableau) none does without `data_case_split_risk`.
 #[test]
 fn trusted_consistency_matches_consistent_and_classify() {
     let _g = lock();
     for wedge_off in [false, true] {
         let _w = wedge_off.then(|| SetEnvGuard::set("RUSTDL_WEDGE_CONSISTENCY", "0"));
-        for (body, trusted) in TRUST {
-            let want = trusted && !wedge_off;
+        // #918: no engine splits data values by cases, so this one is trusted either way.
+        let cases = "ClassAssertion(DataMaxCardinality(1 :p DataOneOf(\"1\"^^xsd:integer \
+             \"2\"^^xsd:integer)) :i) DataPropertyAssertion(:q :i \"1\"^^xsd:integer)";
+        let wanted = TRUST.map(|(body, trusted)| (body, trusted && !wedge_off));
+        for (body, want) in wanted.into_iter().chain([(cases, true)]) {
             let o = onto(body);
             let (ok, cs) = owl_dl_reasoner::is_consistent_with_stats(&o).expect("consistent");
             assert!(ok, "{body}");

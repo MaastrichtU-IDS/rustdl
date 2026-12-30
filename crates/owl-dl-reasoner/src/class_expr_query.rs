@@ -470,6 +470,12 @@ pub fn class_expression_satisfiable<A: ForIRI>(
     r.map(|v| v.with_chain_block_sats(n))
 }
 
+/// #918: an element of `owl:Thing` is asked of the whole ontology, as `consistent` is, so a
+/// "there is one" rests on the same ([`crate::consistent_needs_cases`]).
+fn is_thing<A: ForIRI>(ce: &ClassExpression<A>) -> bool {
+    matches!(ce, ClassExpression::Class(c) if c.0.as_ref() == owl_dl_core::OWL_THING_IRI)
+}
+
 fn class_expression_satisfiable_unwrapped<A: ForIRI>(
     onto: &SetOntology<A>,
     ce: &ClassExpression<A>,
@@ -493,6 +499,7 @@ fn class_expression_satisfiable_unwrapped<A: ForIRI>(
         let dropped = internal.dropped.clone();
         let uro = owl_dl_core::top_bottom_roles::universal_role_ordinary(&internal);
         let dcs = owl_dl_core::convert::data_case_split_risk(&internal);
+        let whole = is_thing(ce) && crate::consistent_needs_cases(&internal);
         // Where they can, first look for a model without them that satisfies them.
         let found = crate::rules_last::rules_last_query(
             &internal,
@@ -536,7 +543,8 @@ fn class_expression_satisfiable_unwrapped<A: ForIRI>(
             holds,
             incomplete,
             completeness_guaranteed,
-            relies_on_trusted_consistency: stats.relies_on_trusted_consistency,
+            relies_on_trusted_consistency: stats.relies_on_trusted_consistency
+                || (whole && holds && !incomplete),
             rules_checked_on_model: stats.rules_checked_on_model,
             consistency_undetermined: lazy.undetermined,
             // #493: the lazy check's own probe stalled (a likely bug); the answer stands.
@@ -591,6 +599,7 @@ fn class_expression_entailed_subclass_unwrapped<A: ForIRI>(
         let dropped = internal.dropped.clone();
         let uro = owl_dl_core::top_bottom_roles::universal_role_ordinary(&internal);
         let dcs = owl_dl_core::convert::data_case_split_risk(&internal);
+        let whole = is_thing(sub_ce) && crate::consistent_needs_cases(&internal);
         // Where they can, first look for a model without them that satisfies them.
         let found = crate::rules_last::rules_last_query(
             &internal,
@@ -638,7 +647,8 @@ fn class_expression_entailed_subclass_unwrapped<A: ForIRI>(
             holds,
             incomplete,
             completeness_guaranteed,
-            relies_on_trusted_consistency: stats.relies_on_trusted_consistency,
+            relies_on_trusted_consistency: stats.relies_on_trusted_consistency
+                || (whole && !holds && !incomplete),
             rules_checked_on_model: stats.rules_checked_on_model,
             consistency_undetermined: lazy.undetermined,
             // #493: as in `class_expression_satisfiable`.

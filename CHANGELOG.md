@@ -29,7 +29,11 @@ All notable changes to rustdl are documented here. Format is based on
 - `justify` and `repair` can now answer `unknown`, with exit code 3, where they would have guessed:
   data property queries that need reasoning by cases over values (`data_values_undecided`), and
   checks that cannot use an axiom because of how the question is asked (`dropped`; in Python
-  `probe_dropped`).
+  `probe_dropped`). Also when the data count check below runs out of its time, which one search of
+  `justify`, `repair` or `diagnose` shares: `incomplete` and `data_values_undecided` are then
+  `true` and `minimal` is `false`.
+- `relies_on_trusted_consistency` is now set on every "consistent" where `data_case_split_risk` is
+  set and the ontology has individuals, also after the main tableau found a model (#918).
 - RDF/XML: a file that was cut off, or has no root element, is now an error. Before, a file cut
   between two elements was read as a complete, smaller ontology, with nothing in `dropped` (#775).
 - `individuals` (Python: `same_individuals`, `different_individuals`) now reports an inconsistent
@@ -50,6 +54,10 @@ All notable changes to rustdl are documented here. Format is based on
   domains, ranges and `∀d`. `subclass`, `sat` and `classify` missed what follows, and `consistent`
   and `sat` could accept a value from an empty range.
 - `classify` missed superclasses that follow from counting the values of a data range.
+- `consistent`, `classify`, `realize`, the single queries and the property hierarchies missed
+  contradictions that need a count of data values (#918). The new check runs for at most 1 s
+  (`RUSTDL_CONSISTENCY_DATA_COUNTING_VERIFY_MS`;
+  `RUSTDL_CONSISTENCY_DATA_COUNTING_VERIFY=0` turns it off).
 - `consistent`, `classify` and `realize` missed inconsistencies and types that travel between
   individuals through an inverse or symmetric property (#902).
 - Missed subsumptions, empty classes and inconsistencies when a property is reflexive or functional

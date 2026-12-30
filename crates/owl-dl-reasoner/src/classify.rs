@@ -3336,6 +3336,17 @@ fn probe_says_inconsistent(
             if std::env::var_os("RUSTDL_TRACE").is_some() {
                 eprintln!("classify consistency probe: gave up (layer 3 reached no verdict)");
             }
+            // #918: the wedge's `Sat` is then trusted as without the check for cases (#661
+            // does the same), unless #896 found that it is no model.
+            if split
+                && verdict == Some(owl_dl_tableau::hyper::HyperResult::Sat)
+                && !prepared.consistency_left_open()
+            {
+                crate::mark_consistency_trusted_wedge();
+                crate::note_consistency_trusted_gaps(prepared.consistency_wedge_gaps());
+                stats.consistency_probe_gave_up = false;
+                return false;
+            }
             stats.consistency_probe_gave_up = true;
             false
         }
@@ -8685,6 +8696,38 @@ EquivalentClasses(:C1 ObjectSomeValuesFrom(:r0 :C4))
             assert!(!inconsistent);
             assert!(stats.consistency_probe_admitted);
             assert_eq!(stats.consistency_probe_gave_up, no_recheck);
+        }
+    }
+
+    /// #918: the check for reasoning by cases ends at the caller's own limit.
+    #[test]
+    fn the_case_split_check_ends_at_the_hard_limit() {
+        let internal = owl_dl_core::convert::convert_ontology(&parse(
+            "Ontology(
+            SubClassOf(<urn:C> DataSomeValuesFrom(<urn:d> DataOneOf(\"0\" \"1\")))
+            SubClassOf(DataSomeValuesFrom(<urn:d> DataOneOf(\"1\" \"5\")) <urn:U>)
+            ClassAssertion(<urn:C> <urn:c>) ClassAssertion(ObjectUnionOf(<urn:V> <urn:W>) <urn:e>))",
+        ))
+        .expect("convert");
+        let reported = ReportedClasses::collect(&internal);
+        for past in [false, true] {
+            let mut prepared = PreparedOntology::from_internal(internal.clone()).expect("prepare");
+            assert!(prepared.wedge_sat_only_case_split);
+            prepared.set_hard_deadline(past.then(std::time::Instant::now));
+            crate::mark_consistency_trusted_wedge();
+            let mut stats = ClassificationStats::default();
+            assert!(!probe_says_inconsistent(
+                &internal,
+                &prepared,
+                &reported,
+                &HashSet::new(),
+                reported.len(),
+                &mut stats,
+                false,
+                std::time::Duration::from_secs(10),
+            ));
+            assert!(stats.consistency_probe_admitted && !stats.consistency_probe_gave_up);
+            assert_eq!(crate::take_consistency_trusted_wedge(), past);
         }
     }
 

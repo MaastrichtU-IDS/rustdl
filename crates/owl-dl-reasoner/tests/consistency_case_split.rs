@@ -16,7 +16,8 @@ use horned_owl::model::RcStr;
 use horned_owl::ontology::set::SetOntology;
 use owl_dl_reasoner::{
     ClassificationStats, QueryStats, ReasonError, classify, classify_n2,
-    is_class_satisfiable_with_stats, is_consistent_with_stats, is_consistent_with_timeout, realize,
+    classify_property_hierarchies, is_class_satisfiable_with_stats, is_consistent_with_stats,
+    is_consistent_with_timeout, realize,
 };
 use std::io::Cursor;
 use std::time::Duration;
@@ -58,6 +59,7 @@ impl Drop for Env {
 
 const COUNT_MS: &str = "RUSTDL_CONSISTENCY_DATA_COUNTING_VERIFY_MS";
 const PROBE_MS: &str = "RUSTDL_CLASSIFY_CONSISTENCY_PROBE_MS";
+const SEEDED_MS: &str = "RUSTDL_QUERY_SEEDED_FIRST_MS";
 const PARENT_EQ: &str = "RUSTDL_TABLEAU_PARENT_EQ_BLOCK";
 const VERIFY: &str = "RUSTDL_CONSISTENCY_DATA_COUNTING_VERIFY";
 
@@ -79,6 +81,12 @@ fn onto(body: &str) -> SetOntology<RcStr> {
 
 /// The disjunction that sends classify down the full path.
 const FULL_PATH: &str = "SubClassOf(:V ObjectUnionOf(:W :U))";
+
+/// `classify` decides this in its saturation fast path.
+const FAST_PATH: &str = "SubClassOf(:C DataSomeValuesFrom(:d DatatypeRestriction(xsd:integer \
+     xsd:minInclusive \"0\"^^xsd:integer xsd:maxInclusive \"2\"^^xsd:integer)))
+    SubClassOf(DataSomeValuesFrom(:d DataOneOf(\"1\"^^xsd:integer \"5\"^^xsd:integer)) :U)
+    ClassAssertion(:C :c)";
 
 fn range(lo: u32, hi: u32) -> String {
     format!(
@@ -179,15 +187,13 @@ fn a_rule_beside_the_count_does_not_hide_the_clash() {
 /// The main tableau's model replaces the wedge's; `data_case_split_risk` stays.
 #[test]
 fn a_model_ends_the_trust_but_not_the_risk() {
-    let _env = Env::set(&[]);
-    let o = onto(&issue(2, 2));
-    let (is, stats) = consistent(&o);
-    assert!(is && stats.data_case_split_risk && !stats.relies_on_trusted_consistency);
-    for s in [
-        classify(&o).unwrap().stats(),
-        classify_n2(&o).unwrap().stats(),
-    ] {
-        assert!(s.data_case_split_risk && !s.relies_on_trusted_consistency);
+    let _env = Env::set(&[(SEEDED_MS, "0")]);
+    for body in [issue(2, 2), FAST_PATH.to_string()] {
+        let all = signals(&body);
+        assert!(
+            all.iter().all(|&s| s == [true, false, false, true]),
+            "{all:?}"
+        );
     }
 }
 
@@ -207,8 +213,11 @@ fn a_sat_that_is_no_proven_model_leaves_the_trust() {
             stats.relies_on_trusted_consistency, trusted,
             "{PARENT_EQ}={block}"
         );
-        let bounded = is_consistent_with_timeout(&o, Duration::from_secs(60)).unwrap();
-        assert_eq!(bounded, Some(true));
+        let h = classify_property_hierarchies(&o).unwrap();
+        assert_eq!(
+            h.relies_on_trusted_consistency, trusted,
+            "{PARENT_EQ}={block}"
+        );
         for s in [
             classify(&o).unwrap().stats(),
             classify_n2(&o).unwrap().stats(),
@@ -222,34 +231,91 @@ fn a_sat_that_is_no_proven_model_leaves_the_trust() {
     }
 }
 
-/// At the limit the answer is the one from before the check, trusted, and marked as cut.
-#[test]
-fn at_the_limit_the_trusted_answer_stays() {
-    let _env = Env::set(&[(COUNT_MS, "0"), (PROBE_MS, "0")]);
-    // The union on another individual: the tableau looks at the clock when it branches.
-    let body = format!("{}\nClassAssertion(ObjectUnionOf(:V :W) :e)", issue(2, 2));
-    let o = onto(&body);
-    let (is, stats) = consistent(&o);
-    assert!(is && stats.incomplete, "{stats:?}");
-    assert!(stats.relies_on_trusted_consistency && stats.data_case_split_risk);
-    let bounded = is_consistent_with_timeout(&o, Duration::from_secs(60)).unwrap();
-    assert_eq!(bounded, Some(true), "the bounded call keeps its answer");
-    for body in [body.clone(), format!("{body}\n{FULL_PATH}")] {
+/// What the commands say about the consistency of `body`, with their signals.
+fn signals(body: &str) -> Vec<[bool; 4]> {
+    let mut out = Vec::new();
+    for body in [body.to_string(), format!("{body}\n{FULL_PATH}")] {
         let o = onto(&body);
+        let (is, q) = consistent(&o);
+        let trusted = q.relies_on_trusted_consistency;
+        out.push([is, q.incomplete, trusted, q.data_case_split_risk]);
         for s in [
             classify(&o).unwrap().stats(),
             classify_n2(&o).unwrap().stats(),
         ] {
-            assert!(!s.inconsistent && s.consistency_undetermined, "{body}");
-            assert!(
-                s.data_case_split_risk && s.relies_on_trusted_consistency,
-                "{body}"
-            );
+            let trusted = s.relies_on_trusted_consistency;
+            let open = s.consistency_undetermined;
+            out.push([!s.inconsistent, open, trusted, s.data_case_split_risk]);
         }
+        let bounded = is_consistent_with_timeout(&o, Duration::from_secs(60)).unwrap();
+        let h = classify_property_hierarchies(&o).unwrap();
+        let open = h.consistency_undetermined;
+        let trusted = h.relies_on_trusted_consistency;
+        out.push([bounded == Some(true), open, trusted, true]);
+        let (sat, q) = is_class_satisfiable_with_stats(&o, "http://ex.org/t#V").unwrap();
+        let trusted = q.relies_on_trusted_consistency;
+        out.push([
+            sat,
+            q.consistency_undetermined,
+            trusted,
+            q.data_case_split_risk,
+        ]);
     }
-    // A single query keeps the route it took before the check.
-    let (sat, q) = is_class_satisfiable_with_stats(&o, "http://ex.org/t#W").unwrap();
-    assert!(sat && !q.incomplete, "{q:?}");
+    out
+}
+
+/// At the limit every command gives the answer and the signals it gives without the check:
+/// a trusted `consistent`.
+#[test]
+fn at_the_limit_the_trusted_answer_stays() {
+    // The unions on other individuals: the tableau looks at the clock when it branches.
+    let union = "ClassAssertion(ObjectUnionOf(:V :W) :e)";
+    let direct = (SEEDED_MS, "0");
+    for body in [issue(2, 2), FAST_PATH.to_string()] {
+        let body = format!("{body}\n{union}");
+        let [cut, off] = [
+            vec![(COUNT_MS, "0"), (PROBE_MS, "0"), direct],
+            vec![(VERIFY, "0"), direct],
+        ]
+        .map(|vars| {
+            let _env = Env::set(&vars);
+            signals(&body)
+        });
+        assert_eq!(cut, off, "{body}");
+        assert!(
+            cut.iter().all(|&s| s == [true, false, true, true]),
+            "{cut:?}"
+        );
+    }
+}
+
+/// `classify` gives the check the time that `consistent` gives it, not its probe's own.
+#[test]
+fn classify_has_the_time_of_consistent() {
+    let _env = Env::set(&[(PROBE_MS, "0")]);
+    let body = format!("{}\nClassAssertion(ObjectUnionOf(:V :W) :e)", issue(2, 2));
+    let s = classify(&onto(&body)).unwrap().stats();
+    assert!(!s.relies_on_trusted_consistency && !s.consistency_undetermined);
+}
+
+/// Where the main tableau has already decided (#661: the wedge's graph blocks on a subset),
+/// `classify` does not ask it again.
+#[test]
+fn a_decided_consistency_is_not_checked_again() {
+    let _env = Env::set(&[]);
+    let blocks = "SubClassOf(:Q ObjectSomeValuesFrom(:s :P)) SubClassOf(:Q :P)
+        SubClassOf(:P ObjectSomeValuesFrom(:r :A))
+        SubClassOf(:A ObjectSomeValuesFrom(:t ObjectUnionOf(:D1 :D2)))
+        SubClassOf(ObjectSomeValuesFrom(:t :D1) :B) SubClassOf(ObjectSomeValuesFrom(:t :D2) :B)
+        SubClassOf(ObjectSomeValuesFrom(:r :B) :X) ClassAssertion(:Q :q)";
+    for (body, admitted) in [
+        (issue(2, 2), true),
+        (format!("{}\n{blocks}", issue(2, 2)), false),
+    ] {
+        let s = classify(&onto(&body)).unwrap().stats();
+        assert!(!s.inconsistent && !s.relies_on_trusted_consistency);
+        assert_eq!(s.consistency_probe_admitted, admitted, "{body}");
+    }
 }
 
 /// `RUSTDL_CONSISTENCY_DATA_COUNTING_VERIFY=0` turns the check off, in every command.

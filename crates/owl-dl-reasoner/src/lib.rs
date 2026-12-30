@@ -4972,7 +4972,8 @@ pub(crate) enum WedgeSatCheck {
 /// #730: the outcome of [`fast_path_data_count_verify`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FastPathDataVerify {
-    /// The check did not apply (or runs report-only): the fast path goes on as before.
+    /// The check did not apply, runs report-only, or gave up where only reasoning by
+    /// cases asked for it (#918): the fast path goes on as before.
     NotRun,
     /// A main-tableau model: consistency no longer rests on the wedge.
     Consistent,
@@ -5032,7 +5033,10 @@ pub(crate) fn fast_path_data_count_verify(
             outcome == FastPathDataVerify::GaveUp
         );
     }
-    if report {
+    // #918: with no skipped count, the wedge's `Sat` stays trusted as without the check.
+    if report
+        || (outcome == FastPathDataVerify::GaveUp && !wedge_model_skips_data_counting(internal))
+    {
         return FastPathDataVerify::NotRun;
     }
     outcome
@@ -13562,15 +13566,16 @@ fn is_consistent_internal_full_inner(
                      gave_up={gave_up}"
                 );
             }
-            let trusted = check == WedgeSatCheck::Trusted
-                || (gave_up && prepared.case_split_give_up_is_trusted());
+            // #918: as after #661's check, a give-up keeps the trusted answer.
+            let kept = gave_up && prepared.case_split_give_up_is_trusted();
+            let trusted = check == WedgeSatCheck::Trusted || kept;
             return Ok((
                 consistent,
                 QueryStats {
                     unencoded_chain_block_sats: 0,
                     answered_by_saturation: false,
                     pure_el_mode: false,
-                    incomplete: gave_up,
+                    incomplete: gave_up && !kept,
                     wedge_clauses_refused: refused,
                     wedge_clauses_deferred: deferred,
                     complex_disjoint_unverified: 0,

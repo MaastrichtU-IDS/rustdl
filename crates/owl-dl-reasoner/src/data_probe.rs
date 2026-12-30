@@ -30,6 +30,7 @@ use crate::justify::{
 
 /// The fresh property. Its values are the ones a counterexample needs.
 const PROBE_PROPERTY: &str = "urn:rustdl-justify-probe-dp";
+const TOP_PROPERTY: &str = "http://www.w3.org/2002/07/owl#topDataProperty";
 const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
 const LITERAL: &str = "http://www.w3.org/2000/01/rdf-schema#Literal";
 /// How many literals one query tries, and for how long it starts new ones.
@@ -115,6 +116,10 @@ pub(crate) fn decide<A: ForIRI>(
     q: &Entailment,
     pair: Pair<'_>,
 ) -> Result<Verdict, ReasonError> {
+    // Every value is one of the top property, which no engine reasons about.
+    if matches!(pair, Pair::Sub { sup, .. } if sup == TOP_PROPERTY) {
+        return Ok(Verdict::Entailed);
+    }
     let b: Build<A> = Build::new();
     let (verdict, risk) = inconsistent_with_risk(onto, pair.open_value(&b))?;
     if verdict != Verdict::NotEntailed || !risk {
@@ -131,37 +136,71 @@ pub(crate) fn decide<A: ForIRI>(
     if verdict == Verdict::Entailed || (verdict == Verdict::NotEntailed && !risk) {
         return Ok(verdict);
     }
-    let listed = listed_values(&module, pair, &b);
-    let exhaustive = listed.is_some();
-    let values = listed.unwrap_or_else(|| sample_values(&module_onto, &b));
+    // A list whose values are all refuted is a proof, whatever the other lists gave.
     let start = Instant::now();
-    let mut all_refuted = values.len() <= MAX_LITERALS;
-    for value in values.iter().take(MAX_LITERALS) {
-        if start.elapsed() > LITERAL_BUDGET {
-            all_refuted = false;
-            break;
-        }
-        match inconsistent_with_risk(&module_onto, pair.with_value(&b, value))? {
-            (Verdict::NotEntailed, false) => return Ok(Verdict::NotEntailed),
-            (Verdict::Entailed, _) => {}
-            _ => all_refuted = false,
+    let listed = listed_values(&module, pair, &b);
+    let mut counterexample = false;
+    for values in &listed {
+        match try_values(&module_onto, pair, &b, values, start)? {
+            Tried::AllRefuted => return Ok(Verdict::Entailed),
+            Tried::Counterexample => counterexample = true,
+            Tried::Open => {}
         }
     }
-    Ok(if exhaustive && all_refuted {
-        Verdict::Entailed
+    if listed.is_empty() {
+        let values = sample_values(&module_onto, &b);
+        let tried = try_values(&module_onto, pair, &b, &values, start)?;
+        counterexample = matches!(tried, Tried::Counterexample);
+    }
+    Ok(if counterexample {
+        Verdict::NotEntailed
     } else {
         data_values_undecided()
     })
 }
 
-/// The shortest told list of all the values a counterexample can have: the range of one of
-/// its properties, if that is an enumeration or `xsd:boolean`.
+/// What single values say about a query.
+enum Tried {
+    /// One of them is a counterexample.
+    Counterexample,
+    /// None of them can be one.
+    AllRefuted,
+    Open,
+}
+
+fn try_values<A: ForIRI>(
+    onto: &SetOntology<A>,
+    pair: Pair<'_>,
+    b: &Build<A>,
+    values: &[Literal<A>],
+    start: Instant,
+) -> Result<Tried, ReasonError> {
+    let mut all_refuted = values.len() <= MAX_LITERALS;
+    for value in values.iter().take(MAX_LITERALS) {
+        if start.elapsed() > LITERAL_BUDGET {
+            return Ok(Tried::Open);
+        }
+        match inconsistent_with_risk(onto, pair.with_value(b, value))? {
+            (Verdict::NotEntailed, false) => return Ok(Tried::Counterexample),
+            (Verdict::Entailed, _) => {}
+            _ => all_refuted = false,
+        }
+    }
+    Ok(if all_refuted {
+        Tried::AllRefuted
+    } else {
+        Tried::Open
+    })
+}
+
+/// The told lists of all the values a counterexample can have, the shortest first: the ranges
+/// of its properties that are an enumeration or `xsd:boolean`. In a fixed order, not the set's.
 fn listed_values<A: ForIRI>(
     axioms: &[Component<A>],
     pair: Pair<'_>,
     b: &Build<A>,
-) -> Option<Vec<Literal<A>>> {
-    axioms
+) -> Vec<Vec<Literal<A>>> {
+    let mut lists: Vec<Vec<Literal<A>>> = axioms
         .iter()
         .filter_map(|c| match c {
             Component::DataPropertyRange(r) if pair.has_value_of(property_iri(&r.dp)) => {
@@ -178,7 +217,10 @@ fn listed_values<A: ForIRI>(
             }
             _ => None,
         })
-        .min_by_key(Vec::len)
+        .collect();
+    lists.sort_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
+    lists.dedup();
+    lists
 }
 
 fn property_iri<A: ForIRI>(p: &DataProperty<A>) -> &str {

@@ -267,3 +267,51 @@ fn justification_and_repair() {
     let repairs = owl_dl_reasoner::find_repairs(&o, &sub(), 5).unwrap();
     assert!(!repairs.entailed && !repairs.incomplete && repairs.repairs.is_empty());
 }
+
+/// Every value is a value of the top property, so nothing is needed to show it.
+#[test]
+fn the_top_property_includes_every_other() {
+    const TOP: &str = "http://www.w3.org/2002/07/owl#topDataProperty";
+    let sub = |sub: &str, sup: &str| Entailment::SubDataProperty {
+        sub: sub.into(),
+        sup: sup.into(),
+    };
+    // Not the converse, nor two unrelated properties, nor disjointness.
+    check("", &sub(TOP, "urn:t#p"), Verdict::NotEntailed);
+    check("", &sub("urn:t#p", "urn:t#q"), Verdict::NotEntailed);
+    let apart = Entailment::DisjointDataProperties {
+        a: "urn:t#p".into(),
+        b: TOP.into(),
+    };
+    check("", &apart, Verdict::NotEntailed);
+    for p in ["urn:t#p", TOP] {
+        let o = onto("DataPropertyRange(:p xsd:integer) SubDataPropertyOf(:p :q)");
+        let found = find_one_justification_reporting(&o, &sub(p, TOP)).unwrap();
+        assert_eq!(found.status, Verdict::Entailed);
+        assert!(found.justifications[0].axioms.is_empty(), "{p}");
+        assert!(found.justifications[0].minimal_guaranteed && !found.incomplete);
+    }
+}
+
+/// Two told ranges of `p` list its values, and no value is in both, so `p` is empty. Which
+/// list was tried hung on the set's random order, and the boolean one alone gave "not
+/// entailed": conversion drops an enumeration of several datatypes, so `true` looked allowed.
+#[test]
+fn every_told_list_of_values_is_tried() {
+    let axioms = |more: &str| {
+        format!(
+            "DataPropertyRange(:p DataOneOf(\"2\"^^xsd:integer \"a\"))
+             SubClassOf(DataHasValue(:q \"a\") ObjectComplementOf(DataHasValue(:p \"a\")))
+             SubClassOf(DataHasValue(:q \"2\"^^xsd:integer)
+                 ObjectComplementOf(DataHasValue(:p \"2\"^^xsd:integer)))
+             {more}"
+        )
+    };
+    // With the enumeration alone 2 and "a" are values of `p`, but not of `q`.
+    check(&axioms(""), &sub(), Verdict::NotEntailed);
+    let empty = axioms("DataPropertyRange(:p xsd:boolean)");
+    // Each parse draws a new order.
+    for _ in 0..12 {
+        check(&empty, &sub(), Verdict::Entailed);
+    }
+}

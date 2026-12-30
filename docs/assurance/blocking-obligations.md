@@ -242,6 +242,14 @@ itself. They hold with no time limit too (`--pair-timeout-ms 0` and no global on
 limit of 256 pairs falls away: one retry can take hours. `RUSTDL_MAX_NODES` and the depth limit
 can also cut a retry. That is reported too, whatever `RUSTDL_UNSAT_PROBE_CUT_INCOMPLETE` says.
 
+`realize`, `diagnose` and `report` classify with a longer limit per pair than `classify`, or with
+none. There one limit of 20 s holds for the whole command, and everything the check adds counts:
+second searches and retries, also those that decide (`check_limit.rs`). Past it an invalid model is
+neither repaired nor retried. With several threads the sum can be 20 s per thread. `diagnose` and
+`report` name these cuts and are `incomplete`. In `realize` they can only affect the direct types:
+each type of an individual is probed itself, and the direct ones are checked again
+(`direct_types_unverified`).
+
 Prunes on the main tableau's replacement model are not trusted wedge refutations, so
 `trusted_sat_refutations` does not count them. `RUSTDL_CLASSIFY_VERIFY_REFUTATIONS=1`
 still verifies them.

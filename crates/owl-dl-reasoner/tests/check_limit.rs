@@ -32,13 +32,13 @@ fn set(env: &[(&str, &str)]) {
 }
 
 /// What `run` takes from an open limit.
-fn taken(run: impl Fn(&SetOntology<RcStr>)) -> Duration {
-    let (onto, _) = read(&mut Cursor::new(FRAME), ParserConfiguration::default()).expect("parse");
+fn taken(src: &str, run: impl Fn(&SetOntology<RcStr>)) -> Duration {
+    let (onto, _) = read(&mut Cursor::new(src), ParserConfiguration::default()).expect("parse");
     let limit = owl_dl_reasoner::one_check_limit();
     let before = limit.left();
     assert_eq!(before, Duration::from_secs(20));
     run(&onto);
-    before - limit.left()
+    before.saturating_sub(limit.left())
 }
 
 #[test]
@@ -54,19 +54,25 @@ fn repairs_and_retries_are_charged() {
         ("RUSTDL_LABEL_HEURISTIC", "0"),
         ("RUSTDL_UNSAT_VIA_LABELS", "0"),
     ];
+    // `C10` empty: the retry of the class decides it, and no pair of it is left to ask.
+    let empty = FRAME.replace(
+        "SubObjectPropertyOf",
+        "SubClassOf(:C10 ObjectComplementOf(:C0)) SubObjectPropertyOf",
+    );
     for (n, run) in commands.into_iter().enumerate() {
-        for (what, env, charged) in [
-            ("repairs or retries", &[][..], true),
-            ("a class", &[no_repair][..], true),
-            ("a pair", &pairs_only[..], true),
+        for (what, src, env, charged) in [
+            ("repairs or retries", FRAME, &[][..], true),
+            ("a class", &empty, &[no_repair][..], true),
+            ("a pair", FRAME, &pairs_only[..], true),
             (
                 "nothing",
+                FRAME,
                 &[("RUSTDL_WEDGE_DISTRUST_INVALID", "0")][..],
                 false,
             ),
         ] {
             set(env);
-            assert_eq!(taken(run) > Duration::ZERO, charged, "{n}: {what}");
+            assert_eq!(taken(src, run) > Duration::ZERO, charged, "{n}: {what}");
         }
     }
 }

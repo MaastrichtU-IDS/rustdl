@@ -723,7 +723,8 @@ def diagnose(path):
     _warn_if_complex_disjoint_unverified("diagnose", cd_unverified)
     if incomplete:
         _warnings.warn(
-            "diagnose: a reasoner check gave up (node cap, RUSTDL_MAX_NODES): "
+            "diagnose: a reasoner check gave up (node cap, RUSTDL_MAX_NODES, or a wrong "
+            "hypertableau model that was not decided again within its limits, #896): "
             "unsatisfiable classes may be missing, or, if every class is "
             "unsatisfiable, `consistent` is not witnessed and the ontology may be "
             "inconsistent.",

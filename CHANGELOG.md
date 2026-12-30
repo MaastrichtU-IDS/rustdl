@@ -38,8 +38,8 @@ All notable changes to rustdl are documented here. Format is based on
   missed without a sign (#896). On 1,920 ORE files `classify` gave the same answers for 3.3% more CPU
   time (`consistent` and `realize`: about 1% more); 5 files had such models. Retries that do not
   finish (in `classify`, 20 s of them in all) show as `incomplete`, also with `--pair-timeout-ms 0`.
-  In `realize`, `diagnose` and `report` the 20 s are for all that the check adds, so the few files
-  with many wrong models can take that much longer there.
+  The few files with many wrong models take several times as long (`classify` of one: 5 to 16
+  CPU-s). In `realize`, `diagnose` and `report` the 20 s are for all that the check adds.
   `RUSTDL_WEDGE_DISTRUST_INVALID=0` turns the check off, `RUSTDL_WEDGE_INVALID_REPAIR=0` only the
   repair.
 - `classify --json` and `consistent --json` now always have `wedge_block_validation`: how many models

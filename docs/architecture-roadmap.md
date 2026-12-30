@@ -67,10 +67,10 @@ Three gaps follow from this table:
 | [#919](https://github.com/MaastrichtU-IDS/rustdl/pull/919) | The saturation engine counts successors against an at-most bound and uses what all members of a union have in common. With `RUSTDL_SAT_UNION=1` it is complete on Uberon. | rules: on; unions by cases: `RUSTDL_SAT_UNION=1` |
 | [#920](https://github.com/MaastrichtU-IDS/rustdl/pull/920) | `justify` and `repair` answered data property queries by testing the value 0 only ([#917](https://github.com/MaastrichtU-IDS/rustdl/issues/917)). Smaller fixes to `individuals` and the JSON. | on |
 | [#921](https://github.com/MaastrichtU-IDS/rustdl/pull/921) | RDF/XML: definitions in the OWL 1 style are read when the class is typed only `rdfs:Class` or not typed. A cut-off file is an error. Part of [#775](https://github.com/MaastrichtU-IDS/rustdl/issues/775); the two ontologies of the report were not tested. | on |
+| [#924](https://github.com/MaastrichtU-IDS/rustdl/pull/924) | `justify` and `repair` see an inconsistency that comes from a SWRL rule ([#923](https://github.com/MaastrichtU-IDS/rustdl/issues/923)). Only unreleased code was affected. | on |
 
-Open pull requests, not merged: [#922](https://github.com/MaastrichtU-IDS/rustdl/pull/922) (`consistent` checks the hypertableau's model on the main
-tableau when data ranges may need reasoning by cases, [#918](https://github.com/MaastrichtU-IDS/rustdl/issues/918)) and [#924](https://github.com/MaastrichtU-IDS/rustdl/pull/924) (`justify` and `repair` see
-an inconsistency that comes from a SWRL rule, [#923](https://github.com/MaastrichtU-IDS/rustdl/issues/923)).
+Open pull request, not merged: [#922](https://github.com/MaastrichtU-IDS/rustdl/pull/922) (`consistent` checks the hypertableau's model on the main
+tableau when data ranges may need reasoning by cases, [#918](https://github.com/MaastrichtU-IDS/rustdl/issues/918)).
 
 Shared model, CPU seconds with the flag off and on, as measured in [#903](https://github.com/MaastrichtU-IDS/rustdl/pull/903) on a busy host:
 

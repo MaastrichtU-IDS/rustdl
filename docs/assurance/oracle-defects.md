@@ -947,6 +947,27 @@ ClassAssertion(ObjectOneOf(:a :b) :c)
   `NegativeDataPropertyAssertion(:p :i "-0.0"^^xsd:double)` is consistent, as it should be.
 - **Found.** 2026-12-30. Status: reproduced locally; not reported from here.
 
+### HermiT note: rules over chains and transitive properties (documented limit)
+
+Not listed as a defect, because HermiT does not claim it. Its
+[project page](https://www.cs.ox.ac.uk/isg/tools/HermiT/) says that reasoning with DL-safe rules is
+incomplete if the ontology has property chains or transitivity axioms and such properties are used in
+rule bodies.
+
+- **Example:**
+  ```
+  SubObjectPropertyOf(ObjectPropertyChain(:r :r) :s)
+  ObjectPropertyAssertion(:r :i :i)
+  DLSafeRule(Body(ObjectPropertyAtom(:s Variable(<urn:swrl#x>) Variable(<urn:swrl#x>)))
+    Head(ClassAtom(owl:Nothing Variable(<urn:swrl#x>))))
+  ```
+- HermiT: consistent. Right: inconsistent, because `r(i,i)` and `r(i,i)` give `s(i,i)`, so the body
+  holds for `x = :i`. rustdl says inconsistent. With `SubObjectPropertyOf(:r :s)` in place of the
+  chain, HermiT says inconsistent.
+- The same happens with `TransitiveObjectProperty(:r)`, `r(i,j)`, `r(j,i)` and the body `r(x,x)`.
+- **Guard.** Do not read HermiT's "consistent", or a missing entailment, as an answer where a rule
+  body uses a chain or transitive property, or a property above one.
+
 ## KM
 
 KM `v170`, also written v1.7.0 (commit `b576a3a`, `~/rustdl/peers/km/km-v170-b576a3a/km classify --route auto`).

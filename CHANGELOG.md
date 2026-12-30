@@ -19,8 +19,8 @@ All notable changes to rustdl are documented here. Format is based on
 - Experimental, off by default: `RUSTDL_SAT_UNION=1` makes the saturation engine rule out members of
   a union (`C ⊑ D₁ ⊔ D₂`, also from domains, ranges and covering axioms), by a clash or by trying the case.
   It turns on what `RUSTDL_SAT_INVERSE=1` does as well, and also helps ontologies without inverse roles.
-  On full Uberon, `classify --saturation-only` then finds 165 of the 169 subsumptions and 486 of the
-  495 empty classes it misses, for about 8 minutes of CPU and 3.1 GB. It keeps to the same
+  On full Uberon, `classify --saturation-only` then finds all 169 subsumptions and 495 empty
+  classes it misses without it and the three counting and union rules below, for about 9 minutes of CPU and 3.1 GB. It keeps to the same
   time limit and bounds. If it stops early, or if the ontology is so large that it splits
   unions only for the classes and not for their successors, a note and the new `saturation_union_cuts` of the
   JSON outputs say so. It does not change `completeness_guaranteed`.
@@ -163,6 +163,23 @@ All notable changes to rustdl are documented here. Format is based on
   changed from run to run. If several unions rule out the same pair of classes (`A ⊑ B ⊔ C`,
   `B ⊑ A ⊔ D`, with `A ⊓ B` empty), the saturation engine took that into account for only one of
   them. `classify` without that option normally found the subsumption with its other engines.
+- The saturation engine reads `ObjectMinCardinality(n R B)`, `n ≥ 2`, as one operand of a left side:
+  `SubClassOf(ObjectIntersectionOf(A ObjectMinCardinality(2 R B)) C)`, and definitions. Before, it left
+  out the whole axiom, so `--saturation-only` missed what follows (three subsumptions in Uberon).
+- The saturation engine uses a told `ObjectMaxCardinality(k R E)` (also from an exact cardinality): a class that
+  must have more than `k` successors there is empty. It adds up the successors that minimum
+  cardinalities and existentials give in classes that are known to be disjoint. This finds nine empty
+  classes in Uberon with `RUSTDL_SAT_UNION=1`. `RUSTDL_SAT_DISTINCT_MIN=0` turns it off, with
+  the counting that was there before. Data properties are left out. If the counting stops at a
+  bound, a note and the new `saturation_count_cuts` of the JSON outputs say so.
+- One cardinality or one functional property anywhere made the saturation engine join role chains
+  the slow way in the whole ontology: with 400 levels, 12 seconds instead of one. It no longer does.
+- `prove` shows the axioms behind an entailment if its step proof has a step that it cannot derive.
+  Before, it showed the proof with the gap, marked `(unproved)`. If the search for them gives up, it still does.
+- The saturation engine gives a class in a union what all members of the union have in common:
+  `C ⊑ D₁ ⊔ D₂`, `D₁ ⊑ E`, `D₂ ⊑ E` gives `C ⊑ E`, also for `E` such as `∃R.F` where an axiom asks for
+  it. Members that are known to be empty do not count. A union with a member that is not a
+  named class is still left to the other engines.
 - The saturation engine reads `DisjointUnion(A B C)`: `B ⊑ A`, `C ⊑ A`, that `B` and `C` are disjoint, and
   that all of `A` is in one of them. Before, only the other engines did, so
   `--saturation-only` left these out. Members that are not named classes are still left to the others.
@@ -173,6 +190,17 @@ All notable changes to rustdl are documented here. Format is based on
 - `classify` finds the superclasses of `C ≡ D₁ ⊔ D₂` also if one of the `Dᵢ` is empty: its quick check
   for these asked for a superclass of both. If both are empty, it reports `C` as empty.
 - With `RUSTDL_SAT_INVERSE=1`, `E ⊓ F ⊑ ∀R.D` is used as `E ⊑ ∀R.D` is.
+- RDF/XML: a definition in the OWL 1 style (`:P owl:intersectionOf ( :A :B )`, and `owl:unionOf`,
+  `owl:oneOf`, `owl:complementOf`) is also read if `:P` is an `rdfs:Class` or has no type. Before,
+  it was dropped and counted in `dropped`, as it still is if the file also uses `:P` as a datatype or a
+  property or, if `:P` has no type as a class, as an individual, or if an operand is not a class (for
+  `owl:oneOf`, not an individual) or the list is malformed (#775).
+- RDF/XML: `:P owl:equivalentClass :Q`, where `:P` is an `rdfs:Class` or has no type, no longer
+  makes the file fail to load. It is read under the same conditions, if something says that one of the two is a class, and
+  otherwise counted in `dropped` (#775).
+- RDF/XML: a file cut off between two elements, or without a root element, is now an error. It
+  was read as a complete, smaller ontology, with nothing in `dropped` (#775).
+- RDF/XML: many expressions that share a malformed list no longer take quadratic time (#775).
 - `classify` no longer misses superclasses of a class that needs several values of a data
   property, where they follow from counting the values of a data range. It asked the main
   tableau for the class but went on to discard candidate superclasses by the hypertableau's

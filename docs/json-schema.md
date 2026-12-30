@@ -74,6 +74,22 @@ are not part of `incomplete`; a deadline is, as above. Zeros do not mean that al
 rules have limits of their own. The same counts are written to stderr as a note, and Python has
 them as `saturation_union_cuts()`. Added without a `schema_version` bump.
 
+## `saturation_count_cuts`
+
+The outputs with `saturation_inverse_cuts` have this field, with or without the flags above, but
+only if it is above zero:
+
+```
+"saturation_count_cuts": u64
+```
+
+It counts the saturations of the run that stopped at a bound while they counted the successors of
+a class that are provably distinct: 2,000 comparisons for one count beyond the first try, or
+500 million steps in all. All that was derived is entailed. What follows from a `≥n`, or from a `≤n`
+that is broken, may be missing, unless another engine found it. It is not part of `incomplete`. The
+same is written to stderr as a note, and Python has it as `saturation_count_cuts()`. Added without
+a `schema_version` bump.
+
 ## `classify --json`
 
 ```json

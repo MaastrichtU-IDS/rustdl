@@ -99,7 +99,8 @@ pub enum ElRule {
     UnsatFactSource,
     /// A step true by a synthetic's definition, citing no axiom: `F ⊑ Bᵢ` for a
     /// conjunction `F ≡ B₁ ⊓ … ⊓ Bₙ` the saturator introduced at runtime, a domain step
-    /// to a ⊤-marker `T_R ≡ ∃R.⊤` (#436), and `X ⊑ K⊤` for the ⊤ key (#444/#445).
+    /// to a ⊤-marker `T_R ≡ ∃R.⊤` (#436), `X ⊑ K⊤` for the ⊤ key (#444/#445), and
+    /// `≥n R.B ⊑ ≥m R.B` or `≥n R.B ⊑ ≥m R` for `n ≥ m`.
     SyntheticDefinition,
     /// #180 functional merge across an inverse: `(X,R,T)`, `(T,S,B)`, `R⁻ ⊑ F`,
     /// `S ⊑ F`, `F` functional ⟹ `X ⊑ B`.
@@ -331,6 +332,24 @@ impl ProofTrace {
     /// Record an inference step (first-writer-wins).
     pub(crate) fn record(&mut self, fact: DerivedFact, inf: Inference) {
         self.steps.entry(fact).or_insert(inf);
+    }
+
+    /// Whether `sub ⊑ sup` is `≥n R.B ⊑ ≥m R.B` or `≥n R.B ⊑ ≥m R` with `n ≥ m`.
+    pub(crate) fn is_smaller_count(&self, sub: ClassId, sup: ClassId) -> bool {
+        let def = |c| self.synthetic_defs.get(&c);
+        let (
+            Some(&SyntheticDef::MinKey { n, role, body }),
+            Some(&SyntheticDef::MinKey {
+                n: m,
+                role: of,
+                body: any,
+            }),
+        ) = (def(sub), def(sup))
+        else {
+            return false;
+        };
+        let is_top = matches!(def(any), Some(SyntheticDef::TopWitness { role: r }) if *r == role);
+        role == of && n >= m && (body == any || is_top)
     }
 }
 
@@ -1199,19 +1218,19 @@ fn axiom_could_yield_exist(
             if !concept_contains_atomic(*lhs, sub, internal) {
                 return false;
             }
-            // RHS should be Some(role, body) where body's atomic content includes target.
-            match internal.concepts.get(*rhs) {
-                ConceptExpr::Some(r, body) => {
-                    !r.is_inverse()
-                        && r.role_id() == role
-                        && concept_contains_atomic(*body, target, internal)
-                }
-                ConceptExpr::Min(n, r, body) if *n >= 1 => {
+            // RHS, or an operand of it (`=n r.B` is `≥n r.B ⊓ ≤n r.B`), should be
+            // Some(role, body) where body's atomic content includes target.
+            let gives = |c: owl_dl_core::ConceptId| match internal.concepts.get(c) {
+                ConceptExpr::Some(r, body) | ConceptExpr::Min(1.., r, body) => {
                     !r.is_inverse()
                         && r.role_id() == role
                         && concept_contains_atomic(*body, target, internal)
                 }
                 _ => false,
+            };
+            match internal.concepts.get(*rhs) {
+                ConceptExpr::And(parts) => parts.iter().any(|&p| gives(p)),
+                _ => gives(*rhs),
             }
         }
         // EquivalentClasses and anything else: accept as coarse.

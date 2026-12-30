@@ -184,17 +184,88 @@ fn a_rule_beside_the_count_does_not_hide_the_clash() {
     assert!(!inconsistent(&format!("{}\n{rule}", issue(2, 2))));
 }
 
-/// The main tableau's model replaces the wedge's; `data_case_split_risk` stays.
+/// The clash needs the count and the rule. The model without the rules is checked with them.
 #[test]
-fn a_model_ends_the_trust_but_not_the_risk() {
+fn a_rule_that_takes_part_in_the_clash_is_seen() {
+    let rule = "ClassAssertion(:V :c) DLSafeRule(Body(ClassAtom(:V Variable(<urn:swrl#x>))) \
+                Head(ClassAtom(:C Variable(<urn:swrl#x>))))";
+    let by_rule =
+        |hi, max| issue(hi, max).replace("ClassAssertion(:C :c)", rule) + "\nClassAssertion(:W :e)";
+    {
+        let _env = Env::set(&[]);
+        assert!(inconsistent(&by_rule(1, 2)));
+        assert!(!inconsistent(&by_rule(2, 2)));
+    }
+    // At the limit: the answer from the model, trusted, and nothing undetermined.
+    let _env = Env::set(&[(COUNT_MS, "0")]);
+    for body in [by_rule(1, 2), by_rule(2, 2)] {
+        let o = onto(&body);
+        let (is, q) = consistent(&o);
+        assert!(is && !q.incomplete && q.relies_on_trusted_consistency);
+        let c = classify(&o).unwrap().stats();
+        assert!(!c.inconsistent && !c.consistency_undetermined);
+        assert!(c.relies_on_trusted_consistency);
+        let bounded = is_consistent_with_timeout(&o, Duration::from_secs(60)).unwrap();
+        assert_eq!(bounded, Some(true));
+    }
+}
+
+/// An inconsistent ontology (`HermiT`) whose main-tableau model is wrong: `≤1 d` needs a
+/// split of the values 0 and 1, `d.{1,3}`.
+const NEEDS_CASES: &str = "SubClassOf(ObjectIntersectionOf(:C DataMaxCardinality(1 :d)) :U)
+    SubClassOf(DataSomeValuesFrom(:d DataOneOf(\"1\"^^xsd:integer \"3\"^^xsd:integer)) :U)
+    DisjointClasses(:U :C) ClassAssertion(:C :c)
+    DataPropertyRange(:d DataOneOf(\"0\"^^xsd:integer \"1\"^^xsd:integer))";
+
+/// A qualified count, which #344 checks.
+const COUNTS: &str = "ClassAssertion(DataMaxCardinality(1 :e DataOneOf(\"1\"^^xsd:integer \
+    \"2\"^^xsd:integer)) :c) DataPropertyAssertion(:e :c \"1\"^^xsd:integer)";
+
+/// The main tableau does not split data values by cases either, so its model proves nothing
+/// where that may be needed: every command says that "consistent" is trusted.
+#[test]
+fn a_model_does_not_end_the_trust() {
     let _env = Env::set(&[(SEEDED_MS, "0")]);
-    for body in [issue(2, 2), FAST_PATH.to_string()] {
+    for body in [
+        issue(2, 2),
+        FAST_PATH.to_string(),
+        NEEDS_CASES.to_string(),
+        format!("{}\n{COUNTS}", issue(2, 2)),
+        format!("{NEEDS_CASES}\n{COUNTS}"),
+    ] {
         let all = signals(&body);
         assert!(
-            all.iter().all(|&s| s == [true, false, false, true]),
-            "{all:?}"
+            all.iter().all(|&s| s == [true, false, true, true]),
+            "{body}: {all:?}"
         );
     }
+}
+
+/// Also where no wedge found the first model.
+#[test]
+fn the_main_tableau_alone_is_trusted_too() {
+    let _env = Env::set(&[("RUSTDL_WEDGE_CONSISTENCY", "0")]);
+    let trusted = |body: &str| {
+        let o = onto(body);
+        let (is, q) = consistent(&o);
+        let c = classify(&o).unwrap().stats();
+        let h = classify_property_hierarchies(&o).unwrap();
+        assert!(is && !q.incomplete && !c.inconsistent);
+        assert!(!c.consistency_undetermined && !h.consistency_undetermined);
+        [
+            q.relies_on_trusted_consistency,
+            c.relies_on_trusted_consistency,
+            h.relies_on_trusted_consistency,
+        ]
+    };
+    assert_eq!(trusted(NEEDS_CASES), [true; 3]);
+    // No case to split, or no individual.
+    assert_eq!(
+        trusted("ClassAssertion(ObjectUnionOf(:V :W) :c)"),
+        [false; 3]
+    );
+    let tbox = NEEDS_CASES.replace("ClassAssertion(:C :c)", "");
+    assert_eq!(trusted(&tbox), [false; 3]);
 }
 
 /// Where a main-tableau `Sat` is not a proven model (an axiom reads an inverse edge, and the
@@ -202,13 +273,14 @@ fn a_model_ends_the_trust_but_not_the_risk() {
 #[test]
 fn a_sat_that_is_no_proven_model_leaves_the_trust() {
     let inverse = "SubClassOf(ObjectSomeValuesFrom(ObjectInverseOf(:r) ObjectUnionOf(:V :W)) :W)";
-    let ok = format!("{}\n{inverse}", issue(2, 2));
+    let count = "ClassAssertion(DataMinCardinality(2 :e xsd:integer) :c)";
+    let ok = format!("{count}\n{inverse}");
     let bad = format!("{}\n{inverse}", issue(1, 2));
     for (block, trusted) in [("1", false), ("0", true)] {
         let _env = Env::set(&[(PARENT_EQ, block)]);
         let o = onto(&ok);
         let (is, stats) = consistent(&o);
-        assert!(is && !stats.incomplete);
+        assert!(is && !stats.incomplete && !stats.data_case_split_risk);
         assert_eq!(
             stats.relies_on_trusted_consistency, trusted,
             "{PARENT_EQ}={block}"
@@ -293,9 +365,8 @@ fn at_the_limit_the_trusted_answer_stays() {
 #[test]
 fn classify_has_the_time_of_consistent() {
     let _env = Env::set(&[(PROBE_MS, "0")]);
-    let body = format!("{}\nClassAssertion(ObjectUnionOf(:V :W) :e)", issue(2, 2));
-    let s = classify(&onto(&body)).unwrap().stats();
-    assert!(!s.relies_on_trusted_consistency && !s.consistency_undetermined);
+    let body = format!("{}\nClassAssertion(ObjectUnionOf(:V :W) :e)", issue(1, 2));
+    assert!(classify(&onto(&body)).unwrap().stats().inconsistent);
 }
 
 /// Where the main tableau has already decided (#661: the wedge's graph blocks on a subset),
@@ -313,7 +384,7 @@ fn a_decided_consistency_is_not_checked_again() {
         (format!("{}\n{blocks}", issue(2, 2)), false),
     ] {
         let s = classify(&onto(&body)).unwrap().stats();
-        assert!(!s.inconsistent && !s.relies_on_trusted_consistency);
+        assert!(!s.inconsistent && s.relies_on_trusted_consistency);
         assert_eq!(s.consistency_probe_admitted, admitted, "{body}");
     }
 }

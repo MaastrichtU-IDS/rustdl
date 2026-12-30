@@ -108,11 +108,15 @@ All notable changes to rustdl are documented here. Format is based on
   such as "at most the values 0 and 1" with a rule for "at most two values" that asks for the
   value 3 (#918). Where `data_case_split_risk` is set and the ontology has individuals, a
   "consistent" from the quick check is checked in the main tableau, for at most
-  `RUSTDL_CONSISTENCY_DATA_COUNTING_VERIFY_MS` (1 second). If that is not enough, the answer and
-  its signals stay as before: `relies_on_trusted_consistency` and `data_case_split_risk`. If the
-  main tableau finds a model, `relies_on_trusted_consistency` is no longer set, unless that model
-  is not proven either; `data_case_split_risk` stays. The single queries and the property
-  hierarchies use the same check. `RUSTDL_CONSISTENCY_DATA_COUNTING_VERIFY=0` turns it off.
+  `RUSTDL_CONSISTENCY_DATA_COUNTING_VERIFY_MS` (1 second). One command has one such limit: all the
+  subsets that `justify`, `repair` or `diagnose` tries share it. If it is not enough, the answer
+  and its signals stay as before. The single queries and the property hierarchies use the same
+  check, and so does an answer from a model of the ontology without its SWRL rules.
+  `RUSTDL_CONSISTENCY_DATA_COUNTING_VERIFY=0` turns the check off.
+- `relies_on_trusted_consistency` is now set for every "consistent" where `data_case_split_risk`
+  is set and the ontology has individuals, also after a main-tableau model: the main tableau does
+  not split data values by cases either, so that model proves nothing (#918). An inconsistent
+  ontology could say `false` there.
 - `data_case_split_risk` is now also set where a class condition counts data values, such as
   `SubClassOf(DataMaxCardinality(0 :d K) :T)` or `SubClassOf(DataMinCardinality(1 :d K) :T)`,
   and something else in the ontology limits or demands values of `:d`; also where

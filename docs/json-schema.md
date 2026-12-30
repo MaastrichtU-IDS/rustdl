@@ -331,6 +331,8 @@ rustdl does not reason with, as in `classify --json`.
 `relies_on_trusted_consistency` was added in #392, without a `schema_version`
 bump. It is `true` when `consistent: true` rests only on the consistency wedge's
 `Sat`, which no main-tableau run verified (the wedge is not proven complete).
+It is also `true` after a main-tableau model where `data_case_split_risk` is set and the
+ontology has individuals (#918): the main tableau does not split data values by cases either.
 It is not a give-up: `incomplete` stays `false` and the exit code stays 0. It is
 never `true` with `consistent: false`, which is a witnessed clash. The same name
 and meaning as in `sat-expr`, `subclass-expr` and `prove --json` (#401).

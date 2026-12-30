@@ -1865,11 +1865,12 @@ impl<A: ForIRI> PreparedJustifier<A> {
     }
 
     /// #699: run `f`, which uses the copied axioms, on a stack sized for them; or refuse
-    /// an input that was too deep to copy.
+    /// an input that was too deep to copy. #918: one search, so one [`crate::case_split_limit`].
     pub(crate) fn on_stack<R>(
         &self,
         f: impl FnOnce() -> Result<R, ReasonError>,
     ) -> Result<R, ReasonError> {
+        let _limit = crate::case_split_limit::search();
         crate::on_input_stack(self.depth, f)
     }
 
@@ -2189,6 +2190,7 @@ pub fn find_one_justification_reporting<A: ForIRI>(
     onto: &SetOntology<A>,
     q: &Entailment,
 ) -> Result<JustifyOutcome<A>, ReasonError> {
+    let _limit = crate::case_split_limit::search();
     // #699: the search copies and rebuilds the input's axioms; sized, or refused.
     crate::on_input_stack(nesting_depth(onto), || {
         let (fixed, all_candidates) = logical_axioms(onto);
@@ -2257,6 +2259,7 @@ pub fn find_all_justifications_reporting<A: ForIRI>(
     q: &Entailment,
     max: usize,
 ) -> Result<JustifyOutcome<A>, ReasonError> {
+    let _limit = crate::case_split_limit::search();
     // #699: the search copies and rebuilds the input's axioms; sized, or refused.
     crate::on_input_stack(nesting_depth(onto), || {
         let (fixed, all_candidates) = logical_axioms(onto);

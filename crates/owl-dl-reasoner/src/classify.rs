@@ -815,7 +815,8 @@ pub struct ClassificationStats {
     /// #429: "consistent" rests on a consistency-wedge `Sat` that no main-tableau
     /// run verified: the pre-check's wedge route, or the consistency probe's
     /// wedge layer, decided it (the probe's main-tableau layer finding a model
-    /// clears it). The wedge is not proven complete (it missed clashes in #290 and
+    /// clears it, unless `data_case_split_risk` is set and the ontology has individuals:
+    /// that model does not split data values by cases either, #918). The wedge is not proven complete (it missed clashes in #290 and
     /// #376), so if that `Sat` is wrong the KB is inconsistent and every class is
     /// unsatisfiable. A trust decision, not a give-up: separate from
     /// `consistency_undetermined` (a route gave up) and from
@@ -2406,6 +2407,7 @@ fn with_classify_stats(
         report: crate::take_consistency_wedge_report(),
         gaps: crate::take_consistency_trusted_gaps(),
     };
+    let _limit = crate::case_split_limit::run();
     let (c, sci) = crate::with_string_check_scope(classify);
     let mut c = c?;
     c.stats.dropped = internal.dropped.clone();
@@ -2421,8 +2423,12 @@ fn with_classify_stats(
     c.stats.consistency_undetermined = (crate::take_consistency_undetermined()
         || c.stats.consistency_probe_gave_up)
         && !c.stats.inconsistent;
-    c.stats.relies_on_trusted_consistency =
-        crate::take_consistency_trusted_wedge() && !c.stats.inconsistent;
+    // #918: where data values may need reasoning by cases, the main tableau's model proves
+    // no more than the wedge's.
+    let needs_cases = c.stats.data_case_split_risk && crate::consistent_needs_cases(internal);
+    c.stats.relies_on_trusted_consistency = (crate::take_consistency_trusted_wedge()
+        || (needs_cases && !c.stats.consistency_undetermined))
+        && !c.stats.inconsistent;
     c.stats.string_check_incomplete = sci;
     let wedge = crate::take_consistency_wedge_report();
     c.stats.wedge_refire_cut |= wedge.refire_cut && !c.stats.inconsistent;
@@ -3294,17 +3300,15 @@ fn probe_says_inconsistent(
     // Sound: `Some(false)` is a real `⊤`-unsatisfiability. A timeout yields `None` ⇒
     // no verdict ⇒ today's behaviour, which is the trusted direction.
     //
-    // #918: the check for reasoning by cases has the budget `consistent` gives it, so that
+    // #918: the check for reasoning by cases has the limit `consistent` gives it, so that
     // the two agree.
-    let dl = if split {
-        let ms = crate::consistency_data_counting_verify_ms();
-        let own = std::time::Instant::now() + budget.max(std::time::Duration::from_millis(ms));
+    let decided = if split && verdict == Some(owl_dl_tableau::hyper::HyperResult::Sat) {
         let hard = prepared.consistency.as_ref().and_then(|c| c.hard_deadline);
-        hard.map_or(own, |h| h.min(own))
+        crate::case_split_limit::within(hard, |until| prepared.decide_consistency(Some(until)))
     } else {
-        std::time::Instant::now() + budget
+        prepared.decide_consistency(Some(std::time::Instant::now() + budget))
     };
-    match prepared.decide_consistency(Some(dl)) {
+    match decided {
         Ok(Some(false)) => {
             stats.consistency_probe_gave_up = false;
             true
@@ -3360,7 +3364,9 @@ fn apply_fast_path_data_verify(h: &mut Classification, verdict: crate::FastPathD
     match verdict {
         crate::FastPathDataVerify::Consistent => crate::clear_consistency_trusted_wedge(),
         crate::FastPathDataVerify::GaveUp => h.stats.consistency_probe_gave_up = true,
-        crate::FastPathDataVerify::NotRun | crate::FastPathDataVerify::Inconsistent => {}
+        crate::FastPathDataVerify::NotRun
+        | crate::FastPathDataVerify::Trusted
+        | crate::FastPathDataVerify::Inconsistent => {}
     }
 }
 
@@ -5481,7 +5487,15 @@ fn classify_beside_rules(
     // signals. Consistency WITH the rules rests on the pre-check, so its signals are kept.
     let undetermined = crate::take_consistency_undetermined();
     let trusted = crate::take_consistency_trusted_wedge();
-    let mut c = plain()?;
+    // #918: what satisfies the rules too satisfies the rest: one check is enough.
+    let mut c = {
+        let passed = matches!(
+            data,
+            crate::FastPathDataVerify::Consistent | crate::FastPathDataVerify::Trusted
+        );
+        let _passed = passed.then(crate::case_split_limit::passed);
+        plain()?
+    };
     if trusted {
         crate::mark_consistency_trusted_wedge();
     }

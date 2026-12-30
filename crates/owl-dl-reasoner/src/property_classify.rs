@@ -89,7 +89,7 @@ pub struct ConsistencySignals {
     pub consistency_undetermined: bool,
     /// The KB was taken as consistent on the consistency wedge's model alone, or on a
     /// main-tableau model that rested on a pair block under unencoded role chains
-    /// (#712), neither of them proven: what `consistent` reports as
+    /// (#712) or may need its data values split by cases (#918), neither of them proven: what `consistent` reports as
     /// `relies_on_trusted_consistency`.
     pub relies_on_trusted_consistency: bool,
     /// Main-tableau `Sat`s that rested on a pair block in a context with role chains the
@@ -614,7 +614,8 @@ fn property_hierarchy_consistency(
             Verdict::Trusted
         }
         Ok(Some(true)) if LAST_MAIN_CONSISTENCY_SAT_IS_MODEL.with(std::cell::Cell::get) => {
-            if chain_block {
+            // #918: no engine splits data values by cases.
+            if chain_block || crate::consistent_needs_cases(internal) {
                 Verdict::Trusted
             } else {
                 Verdict::Consistent

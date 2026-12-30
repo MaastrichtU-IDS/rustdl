@@ -56,7 +56,8 @@ pub struct Repairs<A: ForIRI> {
     /// that no main-tableau run verified: the top-level check (`entailed: false`
     /// then rests on it), a justification probe (a justification, so a repair, may
     /// be non-minimal), or a verification (that repair breaks `η` only if the
-    /// wedge is right). A trust decision, not a give-up: separate from `incomplete`.
+    /// wedge is right). A trust decision, not a give-up: separate from `incomplete`, which is
+    /// set too where the check for reasoning by cases over data values gave up (#918).
     pub relies_on_trusted_consistency: bool,
     /// #462: an oracle call's deadline-free probe ended in `NoVerdict` (an internal
     /// limit, likely a reasoner bug, #449): the top-level check, a justification probe
@@ -150,7 +151,10 @@ pub fn find_repairs_prepared<A: ForIRI>(
         let (fixed, logical) = (&*fixed, prepared.logical());
         // Each check runs on a subset of the prepared ontology, so it can inherit
         // the parent's single-query consistency verdict (#401).
-        let _consistency = crate::justify::inherited_query_consistency(fixed, logical, q);
+        let (_consistency, open) = crate::case_split_limit::gives_up(|| {
+            crate::justify::inherited_query_consistency(fixed, logical, q)
+        });
+        incomplete |= open;
         // #369: as in `justify`'s searches.
         let _no_lazy = crate::skip_lazy_query_consistency();
         let mut repairs = Vec::new();
@@ -160,17 +164,31 @@ pub fn find_repairs_prepared<A: ForIRI>(
             if repairs.len() >= max {
                 break;
             }
+            if crate::case_split_limit::stuck() {
+                unverified_gave_up += 1;
+                incomplete = true;
+                continue;
+            }
             let kept: Vec<Component<A>> =
                 logical.iter().filter(|a| !h.contains(a)).cloned().collect();
             let reduced = ontology_from(fixed, &kept);
+            // #918: where no check so far found an inconsistency by reasoning by cases, one
+            // that gives up leaves the trusted answer, as in `consistent`: the repair is
+            // reported, with `incomplete`. Where one did, it is not verified.
+            let check = || {
+                if crate::case_split_limit::refuted() {
+                    entails_reporting(&reduced, q)
+                } else {
+                    crate::justify::with_trusted_cases(|| entails_reporting(&reduced, q))
+                }
+            };
             let ((verdict, verdict_trusted), verdict_cuts) =
-                crate::justify::with_oracle_cuts(|| {
-                    crate::justify::with_oracle_trust(|| entails_reporting(&reduced, q))
-                });
+                crate::justify::with_oracle_cuts(|| crate::justify::with_oracle_trust(check));
+            incomplete |= verdict_cuts.cases;
             trusted |= verdict_trusted;
             no_verdict |= verdict_cuts.no_verdict;
             depth_capped |= verdict_cuts.depth_capped;
-            data_values_undecided |= verdict_cuts.data_values;
+            data_values_undecided |= verdict_cuts.data_values || verdict_cuts.cases;
             crate::justify::merge_drops(&mut probe_dropped, &verdict_cuts.probe_dropped);
             match verdict? {
                 Verdict::Entailed => {

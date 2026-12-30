@@ -388,6 +388,7 @@ pub(crate) fn with_oracle_trust<T>(f: impl FnOnce() -> T) -> (T, bool) {
 
 /// Why oracle calls inside a [`with_oracle_cuts`] scope gave up, beyond the plain
 /// `Unknown` verdict every give-up answers.
+#[allow(clippy::struct_excessive_bools)] // as `JustifyOutcome`
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct OracleCuts {
     /// #462: a deadline-free probe ended in `NoVerdict` (an internal limit, likely a
@@ -401,6 +402,9 @@ pub(crate) struct OracleCuts {
     /// #917: a data property query stayed open because its values may need reasoning by
     /// cases (see `crate::data_probe`).
     pub(crate) data_values: bool,
+    /// #918: a "consistent" that needs reasoning by cases over data values was not checked
+    /// to the end ([`crate::case_split_limit`]).
+    pub(crate) cases: bool,
     /// The axioms that conversion dropped only because of a check's own probe axioms
     /// (see `without_probe_drops`), by kind.
     pub(crate) probe_dropped: BTreeMap<String, u64>,
@@ -421,6 +425,7 @@ impl OracleCuts {
             no_verdict: self.no_verdict || other.no_verdict,
             depth_capped: self.depth_capped || other.depth_capped,
             data_values: self.data_values || other.data_values,
+            cases: self.cases || other.cases,
             probe_dropped: self.probe_dropped,
         }
     }
@@ -437,6 +442,7 @@ thread_local! {
                 no_verdict: false,
                 depth_capped: false,
                 data_values: false,
+                cases: false,
                 probe_dropped: BTreeMap::new(),
             })
         };
@@ -486,6 +492,43 @@ pub(crate) fn data_values_undecided() -> Verdict {
     Verdict::Unknown
 }
 
+thread_local! {
+    /// Set in [`with_trusted_cases`].
+    static TRUST_CASES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f`, whose "not entailed" may rest on a check for reasoning by cases that gave up. It
+/// is marked as every other ([`OracleCuts::cases`]).
+pub(crate) fn with_trusted_cases<T>(f: impl FnOnce() -> T) -> T {
+    let prior = TRUST_CASES.with(|c| c.replace(true));
+    let r = f();
+    TRUST_CASES.with(|c| c.set(prior));
+    r
+}
+
+/// #918: the verdict of `check`, one question about consistency. A "not entailed" for which the
+/// check for reasoning by cases gave up is marked, and no answer.
+fn settled(check: impl FnOnce() -> Result<Verdict, ReasonError>) -> Result<Verdict, ReasonError> {
+    let _limit = crate::case_split_limit::search();
+    let (verdict, gave_up) = crate::case_split_limit::gives_up(check);
+    match verdict? {
+        Verdict::NotEntailed if gave_up => Ok(cases_undecided()),
+        verdict => Ok(verdict),
+    }
+}
+
+fn cases_undecided() -> Verdict {
+    mark_oracle_cut(&OracleCuts {
+        cases: true,
+        ..OracleCuts::default()
+    });
+    if TRUST_CASES.with(std::cell::Cell::get) {
+        Verdict::NotEntailed
+    } else {
+        Verdict::Unknown
+    }
+}
+
 /// Run `f` and report why oracle calls inside it gave up ([`OracleCuts`]: #462's
 /// `NoVerdict`, #510's depth cut). Scopes nest like [`with_oracle_trust`].
 pub(crate) fn with_oracle_cuts<T>(f: impl FnOnce() -> T) -> (T, OracleCuts) {
@@ -516,7 +559,7 @@ pub fn entails_reporting<A: ForIRI>(
     // #428: the class queries error `Inconsistent` on a KB their guard proves
     // inconsistent; there everything is entailed, as for the instance arm below.
     let subclass = |sub: &str, sup: &str| -> Result<Verdict, ReasonError> {
-        match crate::is_subclass_of_with_stats(onto, sub, sup) {
+        settled(|| match crate::is_subclass_of_with_stats(onto, sub, sup) {
             Ok((holds, stats)) => {
                 note_oracle_trust(!holds, &stats);
                 Ok(Verdict::from_check(holds, stats.incomplete))
@@ -524,22 +567,22 @@ pub fn entails_reporting<A: ForIRI>(
             Err(ReasonError::Inconsistent) => Ok(Verdict::Entailed),
             Err(ReasonError::NoVerdict) => Ok(oracle_no_verdict()),
             Err(e) => Err(e),
-        }
+        })
     };
     // With the number of axioms that conversion dropped.
     let unsat = |o: &SetOntology<A>, class: &str| -> Result<(Verdict, u64), ReasonError> {
-        match crate::is_class_satisfiable_with_stats(o, class) {
+        let mut dropped = 0;
+        let verdict = settled(|| match crate::is_class_satisfiable_with_stats(o, class) {
             Ok((sat, stats)) => {
                 note_oracle_trust(sat, &stats);
-                Ok((
-                    Verdict::from_check(!sat, stats.incomplete),
-                    stats.dropped_axioms,
-                ))
+                dropped = stats.dropped_axioms;
+                Ok(Verdict::from_check(!sat, stats.incomplete))
             }
-            Err(ReasonError::Inconsistent) => Ok((Verdict::Entailed, 0)),
-            Err(ReasonError::NoVerdict) => Ok((oracle_no_verdict(), 0)),
+            Err(ReasonError::Inconsistent) => Ok(Verdict::Entailed),
+            Err(ReasonError::NoVerdict) => Ok(oracle_no_verdict()),
             Err(e) => Err(e),
-        }
+        })?;
+        Ok((verdict, dropped))
     };
     match q {
         Entailment::SubClassOf { sub, sup } => subclass(sub, sup),
@@ -564,9 +607,10 @@ pub fn entails_reporting<A: ForIRI>(
             // #510: never the single query's deep retry: this oracle runs once per
             // QuickXplain step, so a retry budget here would multiply. A depth cut stays
             // `Unknown` plus `depth_capped`, as below.
-            match crate::realize::is_instance_of_reporting_no_depth_fallback(
-                onto, class, individual,
-            ) {
+            let ask = || {
+                crate::realize::is_instance_of_reporting_no_depth_fallback(onto, class, individual)
+            };
+            settled(|| match ask() {
                 // Inconsistent ⇒ everything is entailed, as for property assertions above;
                 // QuickXplain then returns the inconsistency core (#313).
                 Err(ReasonError::Inconsistent) => Ok(Verdict::Entailed),
@@ -581,9 +625,9 @@ pub fn entails_reporting<A: ForIRI>(
                     }
                     Verdict::from_check(holds, flags.incomplete)
                 }),
-            }
+            })
         }
-        Entailment::Inconsistent => {
+        Entailment::Inconsistent => settled(|| {
             let sat_mode = SATURATION_ORACLE.with(std::cell::Cell::get);
             if justify_trace_enabled() {
                 let n = JUSTIFY_ORACLE_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
@@ -627,7 +671,7 @@ pub fn entails_reporting<A: ForIRI>(
                 note_oracle_trust(consistent, &stats);
                 Ok(Verdict::from_check(!consistent, stats.incomplete))
             }
-        }
+        }),
         Entailment::SubObjectProperty { sub, sup } => {
             let b: Build<A> = Build::new();
             inconsistent_with(
@@ -801,11 +845,12 @@ fn inconsistent_with<A: ForIRI>(
     onto: &SetOntology<A>,
     extra: Vec<Component<A>>,
 ) -> Result<Verdict, ReasonError> {
-    Ok(inconsistent_with_risk(onto, extra)?.0)
+    settled(|| Ok(inconsistent_with_risk(onto, extra)?.0))
 }
 
 /// [`inconsistent_with`], and whether the probed ontology has a data range that may need
-/// reasoning by cases (`QueryStats::data_case_split_risk`): a "no" may then be wrong.
+/// reasoning by cases (`QueryStats::data_case_split_risk`): a "no" may then be wrong, also
+/// where the check for that gave up, which is not marked.
 pub(crate) fn inconsistent_with_risk<A: ForIRI>(
     onto: &SetOntology<A>,
     extra: Vec<Component<A>>,
@@ -1662,7 +1707,9 @@ pub struct JustifyOutcome<A: ForIRI> {
     pub depth_capped: bool,
     /// #917: whether a data property inclusion or disjointness holds stayed open, because its
     /// values may need reasoning by cases (`data_case_split_risk`) and no single value decided
-    /// it. `incomplete` is set too; a larger budget does not help.
+    /// it: a larger budget does not help. #918: or a check whether some of the axioms are
+    /// consistent did, for the same reason, within
+    /// `RUSTDL_CONSISTENCY_DATA_COUNTING_VERIFY_MS`. `incomplete` is set too.
     pub data_values_undecided: bool,
     /// The axioms, by kind, that conversion dropped only in a check, because of the axioms
     /// that the check adds to ask the query (a `HasKey` is used only beside assertions).
@@ -1703,7 +1750,10 @@ impl GiveUps {
         q: &Entailment,
     ) -> Result<bool, ReasonError> {
         match entails_reporting(onto, q)? {
-            Verdict::Entailed => Ok(true),
+            Verdict::Entailed => {
+                crate::case_split_limit::progress();
+                Ok(true)
+            }
             Verdict::NotEntailed => Ok(false),
             Verdict::Unknown => {
                 self.gave_up = true;
@@ -2015,6 +2065,16 @@ pub(crate) fn inherited_query_consistency<A: ForIRI>(
     }
 }
 
+/// The status of a class query that is not entailed by an ontology whose own consistency was
+/// `open` ([`inherited_query_consistency`]): every class query holds if it is inconsistent.
+fn on_open(status: Verdict, open: bool) -> Verdict {
+    if open && status == Verdict::NotEntailed {
+        cases_undecided()
+    } else {
+        status
+    }
+}
+
 /// The `QuickXplain` search over an already-split ontology: axioms only, no
 /// fragment classification, so callers that don't have one yet can stay lazy.
 fn search_one<A: ForIRI>(
@@ -2028,7 +2088,7 @@ fn search_one<A: ForIRI>(
         trusted,
         no_verdict: cuts.no_verdict,
         depth_capped: cuts.depth_capped,
-        data_values_undecided: cuts.data_values,
+        data_values_undecided: cuts.data_values || cuts.cases,
         probe_dropped: cuts.probe_dropped,
         ..s
     })
@@ -2046,15 +2106,21 @@ fn search_one_inner<A: ForIRI>(
     // so a QuickXplain run on it can keep an axiom a smaller subset does without:
     // its justifications are valid but their minimality is not guaranteed.
     let minimality_unproven = sat_guard.is_some();
-    let _consistency = inherited_query_consistency(fixed, all_candidates, q);
+    let (_consistency, consistency_open) =
+        crate::case_split_limit::gives_up(|| inherited_query_consistency(fixed, all_candidates, q));
     // #369: this oracle maps `Err(Inconsistent)` to the vacuous answer's verdict.
     let _no_lazy = crate::skip_lazy_query_consistency();
     let candidates = match localized_candidates(fixed, all_candidates, q)? {
         Ok(candidates) => candidates,
         // Not entailed (or unknown) — nothing to justify.
-        Err(status) => return Ok(Search::top_level(status)),
+        Err(status) => return Ok(Search::top_level(on_open(status, consistency_open))),
     };
-    let mut give_ups = GiveUps::default();
+    if consistency_open {
+        cases_undecided();
+    }
+    let mut give_ups = GiveUps {
+        gave_up: consistency_open,
+    };
     let j = quickxplain(fixed, &candidates, q, &mut give_ups)?;
     Ok(Search {
         status: Verdict::Entailed,
@@ -2082,7 +2148,7 @@ fn search_all<A: ForIRI>(
         trusted,
         no_verdict: cuts.no_verdict,
         depth_capped: cuts.depth_capped,
-        data_values_undecided: cuts.data_values,
+        data_values_undecided: cuts.data_values || cuts.cases,
         probe_dropped: cuts.probe_dropped,
         ..s
     })
@@ -2101,15 +2167,20 @@ fn search_all_inner<A: ForIRI>(
     // so a QuickXplain run on it can keep an axiom a smaller subset does without:
     // its justifications are valid but their minimality is not guaranteed.
     let minimality_unproven = sat_guard.is_some();
-    let _consistency = inherited_query_consistency(fixed, all_candidates, q);
+    let (_consistency, consistency_open) =
+        crate::case_split_limit::gives_up(|| inherited_query_consistency(fixed, all_candidates, q));
     // #369: this oracle maps `Err(Inconsistent)` to the vacuous answer's verdict.
     let _no_lazy = crate::skip_lazy_query_consistency();
     // Narrow to the query's ⊥-module up front: justification-preserving, so the
     // HST below still discovers *every* justification — over a far smaller set.
     let candidates = match localized_candidates(fixed, all_candidates, q)? {
         Ok(candidates) => candidates,
-        Err(status) => return Ok(Search::top_level(status)), // not entailed (or unknown)
+        // Not entailed (or unknown).
+        Err(status) => return Ok(Search::top_level(on_open(status, consistency_open))),
     };
+    if consistency_open {
+        cases_undecided();
+    }
     // A branch probe that gives up prunes its branch, so a justification may be
     // missing; that is recorded in `branch_give_ups`, separately from each
     // justification's own `QuickXplain`.
@@ -2127,16 +2198,24 @@ fn search_all_inner<A: ForIRI>(
         if !explored.insert(removed.clone()) {
             continue;
         }
+        // Its branch may hold another justification.
+        if crate::case_split_limit::stuck() && !found.is_empty() {
+            branch_give_ups.gave_up = true;
+            break;
+        }
         let subset: Vec<Component<A>> = candidates
             .iter()
             .enumerate()
             .filter(|(i, _)| !removed.contains(i))
             .map(|(_, c)| c.clone())
             .collect();
-        if !branch_give_ups.entails(&ontology_from(fixed, &subset), q)? {
+        // Without anything removed, `candidates` entail `q`: just decided.
+        if !removed.is_empty() && !branch_give_ups.entails(&ontology_from(fixed, &subset), q)? {
             continue; // this branch cannot yield a justification
         }
-        let mut give_ups = GiveUps::default();
+        let mut give_ups = GiveUps {
+            gave_up: consistency_open,
+        };
         let j = quickxplain(fixed, &subset, q, &mut give_ups)?;
         branch_give_ups.gave_up |= give_ups.gave_up;
         // Record if this justification (as an axiom SET) is new.
@@ -2213,13 +2292,17 @@ fn fragment_of<A: ForIRI>(onto: &SetOntology<A>) -> FragmentClassification {
 ///
 /// A subset probe that gives up reads as "not entailed", which only keeps more
 /// axioms: the result still entails, but may not be minimal. Such a give-up is
-/// recorded in `give_ups` (#396).
+/// recorded in `give_ups` (#396). After many in a row ([`crate::case_split_limit::stuck`])
+/// what is left of `candidates` is kept without more probes.
 pub(crate) fn quickxplain<A: ForIRI>(
     fixed: &[Component<A>],
     candidates: &[Component<A>],
     q: &Entailment,
     give_ups: &mut GiveUps,
 ) -> Result<Vec<Component<A>>, ReasonError> {
+    if keep_all(give_ups) {
+        return Ok(candidates.to_vec());
+    }
     if give_ups.entails(&ontology_from(fixed, &[]), q)? {
         return Ok(Vec::new()); // background alone entails ⇒ no candidate needed
     }
@@ -2268,6 +2351,13 @@ pub fn find_all_justifications_reporting<A: ForIRI>(
     })
 }
 
+fn keep_all(give_ups: &mut GiveUps) -> bool {
+    let stuck = crate::case_split_limit::stuck();
+    give_ups.gave_up |= stuck;
+    stuck
+}
+
+/// Precondition: `fixed ∪ candidates ⊨ q`, so that `candidates` is always an answer.
 /// `delta_nonempty`: whether the most recent addition to `fixed` was non-empty
 /// (if empty, skip the redundant entailment check at this node).
 fn qx<A: ForIRI>(
@@ -2277,6 +2367,9 @@ fn qx<A: ForIRI>(
     q: &Entailment,
     give_ups: &mut GiveUps,
 ) -> Result<Vec<Component<A>>, ReasonError> {
+    if keep_all(give_ups) {
+        return Ok(candidates.to_vec());
+    }
     if delta_nonempty && give_ups.entails(&ontology_from(fixed, &[]), q)? {
         return Ok(Vec::new());
     }

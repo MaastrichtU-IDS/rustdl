@@ -401,3 +401,42 @@ fn the_flag_reverts() {
         assert!(realize(&o).is_ok());
     }
 }
+
+/// Whether there is anything at all is what `consistent` answers, so it rests on the same.
+#[test]
+fn owl_thing_rests_on_the_trusted_consistency() {
+    use horned_owl::model::{Build, ClassExpression};
+    use owl_dl_reasoner::{class_expression_entailed_subclass, class_expression_satisfiable};
+    let _env = Env::set(&[]);
+    const THING: &str = "http://www.w3.org/2002/07/owl#Thing";
+    let b = Build::new_rc();
+    let class = |iri: &str| ClassExpression::Class(b.class(iri));
+    let asks = |o: &SetOntology<RcStr>| {
+        let sat = class_expression_satisfiable(o, &class(THING)).unwrap();
+        let sub = class_expression_entailed_subclass(o, &class(THING), &class("http://ex.org/t#U"))
+            .unwrap();
+        let (named, stats) =
+            owl_dl_reasoner::is_subclass_of_with_stats(o, THING, "http://ex.org/t#U").unwrap();
+        assert!(sat.holds() && !sub.holds() && !named);
+        assert!(!sat.incomplete() && !sub.incomplete() && !stats.incomplete);
+        [
+            is_consistent_with_stats(o)
+                .unwrap()
+                .1
+                .relies_on_trusted_consistency,
+            sat.relies_on_trusted_consistency(),
+            sub.relies_on_trusted_consistency(),
+            stats.relies_on_trusted_consistency,
+        ]
+    };
+    // No assertion on `d`; no value of its range is both allowed and without `U`.
+    let text =
+        "ClassAssertion(:C :c) SubClassOf(ObjectIntersectionOf(:C DataMaxCardinality(1 :d)) :U)
+         SubClassOf(DataSomeValuesFrom(:d DataOneOf(\"1\"^^xsd:integer \"3\"^^xsd:integer)) :U)
+         DisjointClasses(:U :C)
+         DataPropertyRange(:d DataOneOf(\"0\"^^xsd:integer \"1\"^^xsd:integer))";
+    assert_eq!(asks(&onto(text)), [true; 4]);
+    // Without a range that may need cases a model of the main tableau proves it.
+    let plain = "ClassAssertion(:C :c) SubClassOf(:C ObjectUnionOf(:U :V)) DisjointClasses(:U :C)";
+    assert_eq!(asks(&onto(plain))[1..], [false; 3]);
+}

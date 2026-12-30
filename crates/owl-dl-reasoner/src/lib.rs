@@ -2284,7 +2284,10 @@ where
 {
     use rayon::iter::ParallelIterator;
     match loop_place() {
-        LoopPlace::InPlace => items.into_par_iter().map(f).collect(),
+        LoopPlace::InPlace => {
+            let _aside = case_split_limit::aside();
+            items.into_par_iter().map(f).collect()
+        }
         LoopPlace::Install(pool) => pool.install(|| items.into_par_iter().map(f).collect()),
         LoopPlace::Sequential => items.into_iter().map(f).collect(),
     }
@@ -2296,7 +2299,10 @@ where
 /// pool (#775).
 pub(crate) fn in_reasoner_pool<R: Send>(op: impl FnOnce() -> R + Send) -> Option<R> {
     match loop_place() {
-        LoopPlace::InPlace => Some(op()),
+        LoopPlace::InPlace => {
+            let _aside = case_split_limit::aside();
+            Some(op())
+        }
         LoopPlace::Install(pool) => Some(pool.install(op)),
         LoopPlace::Sequential => None,
     }
@@ -14374,7 +14380,12 @@ fn is_subclass_of_keeping_inner(
             let probe = add_builtin_probe(&mut internal, true)?;
             // The probe changed the ontology, so the guard's closure is stale
             // (and `⊤ ⊑ C` saturates twice: once in the guard, once here).
-            return is_subclass_of_keeping(internal, probe, super_iri, None);
+            let needs_cases = consistent_needs_cases(&internal);
+            let (holds, mut stats, left) =
+                is_subclass_of_keeping(internal, probe, super_iri, None)?;
+            // #918: `⊤` is asked of the whole ontology, as `consistent` is.
+            stats.relies_on_trusted_consistency |= needs_cases && !holds && !stats.incomplete;
+            return Ok((holds, stats, left));
         }
         (QueryClass::Named(sub_id), QueryClass::Named(super_id)) => (sub_id, super_id),
         (QueryClass::Named(_) | QueryClass::Bottom, QueryClass::Top)

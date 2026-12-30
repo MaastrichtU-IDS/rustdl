@@ -1779,6 +1779,7 @@ where
     F: Fn(&str, &str) -> Result<PairVerdict, ReasonError> + Sync,
 {
     let cut = std::sync::atomic::AtomicBool::new(false);
+    let _aside = crate::case_split_limit::aside();
     pairs
         .par_iter()
         .filter_map(|&(x, y)| decide_one_pair(&cut, &decide, x, y))

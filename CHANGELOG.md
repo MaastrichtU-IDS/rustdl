@@ -108,9 +108,11 @@ All notable changes to rustdl are documented here. Format is based on
   such as "at most the values 0 and 1" with a rule for "at most two values" that asks for the
   value 3 (#918). Where `data_case_split_risk` is set and the ontology has individuals, a
   "consistent" from the quick check is checked in the main tableau, for at most
-  `RUSTDL_CONSISTENCY_DATA_COUNTING_VERIFY_MS` (1 second). All the subsets that one search
-  of `justify`, `repair` or `diagnose` tries share one such limit. If it is not enough, the answer
-  and its signals stay as before. The single queries and the property hierarchies use the same
+  `RUSTDL_CONSISTENCY_DATA_COUNTING_VERIFY_MS` (1 second). If it is not enough, the answer
+  and its signals stay as before. All the subsets that one search of `justify`, `repair` or
+  `diagnose` tries share one such limit, which only checks that give up use. Once it is used up,
+  `justify` and `repair` say so: `incomplete` and `data_values_undecided` are `true`, `minimal` is
+  `false`, and "not entailed" is `unknown` (exit code 3). The single queries and the property hierarchies use the same
   check, and so does an answer from a model of the ontology without its SWRL rules.
   `RUSTDL_CONSISTENCY_DATA_COUNTING_VERIFY=0` turns the check off.
 - `relies_on_trusted_consistency` is now set for every "consistent" where `data_case_split_risk`

@@ -3,8 +3,9 @@
 //!
 //! It is [`crate::consistency_data_counting_verify_ms`] for one question of the caller, not
 //! for one check: `justify` asks about many subsets of an ontology, `classify` about the
-//! ontology with its rules and without them, `consistent` about two tiers. Once it is used
-//! up, the check gives up without starting, and the trusted answer stays with its signals.
+//! ontology with its rules and without them, `consistent` about two tiers. Only a check that
+//! gives up uses it. Once it is used up, the check gives up without starting. The trusted
+//! answer then stays with its signals; for a search it is no answer ([`gives_up`]).
 
 use crate::ReasonError;
 use std::cell::Cell;
@@ -18,9 +19,22 @@ enum Question {
     Search,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct State {
+    question: Question,
+    /// What is left of the limit.
+    left: Duration,
+    /// Checks that gave up, also without starting.
+    gave_up: u32,
+    /// Those since the search last had an "entailed" ([`progress`]).
+    fruitless: u32,
+    /// Some check found an inconsistency.
+    refuted: bool,
+}
+
 thread_local! {
-    /// The question being answered on this thread, and what is left of its limit.
-    static OPEN: Cell<Option<(Question, Duration)>> = const { Cell::new(None) };
+    /// The question being answered on this thread.
+    static OPEN: Cell<Option<State>> = const { Cell::new(None) };
 }
 
 fn full() -> Duration {
@@ -31,7 +45,7 @@ fn full() -> Duration {
 pub(crate) struct Limit {
     /// The question belongs to a search, which goes on.
     shared: bool,
-    outer: Option<(Question, Duration)>,
+    outer: Option<State>,
 }
 
 impl Drop for Limit {
@@ -42,10 +56,8 @@ impl Drop for Limit {
     }
 }
 
-/// Only a search shares its limit: a rayon worker that waits inside a classification can
-/// start an unrelated one on the same thread (#792).
 fn open(question: Question) -> Limit {
-    if matches!(OPEN.get(), Some((Question::Search, _))) {
+    if matches!(OPEN.get(), Some(s) if s.question == Question::Search) {
         return Limit {
             shared: true,
             outer: None,
@@ -55,9 +67,16 @@ fn open(question: Question) -> Limit {
 }
 
 fn replace(question: Question, left: Duration) -> Limit {
+    let state = State {
+        question,
+        left,
+        gave_up: 0,
+        fruitless: 0,
+        refuted: false,
+    };
     Limit {
         shared: false,
-        outer: OPEN.replace(Some((question, left))),
+        outer: OPEN.replace(Some(state)),
     }
 }
 
@@ -74,30 +93,94 @@ pub(crate) fn passed() -> Limit {
     replace(Question::Search, Duration::ZERO)
 }
 
-/// Run `check` in what is left, and not past `cap`; `Ok(None)` when nothing is left.
+/// Hold the guard around a parallel loop: no question is open here. A rayon worker that waits
+/// for its loop can run any other job of the pool on the same stack (#792), and a `justify`
+/// or a classification that starts there is not part of this question.
+pub(crate) fn aside() -> Limit {
+    Limit {
+        shared: false,
+        outer: OPEN.take(),
+    }
+}
+
+/// Run `check` in what is left, and not past `cap`; `Ok(None)` when nothing is left. A check
+/// that decides leaves the limit as it is, so the quick ones of a long search do not use up
+/// the time of the later ones.
 pub(crate) fn within(
     cap: Option<Instant>,
     check: impl FnOnce(Instant) -> Result<Option<bool>, ReasonError>,
 ) -> Result<Option<bool>, ReasonError> {
-    let left = OPEN.get().map_or_else(full, |(_, left)| left);
-    if left.is_zero() {
-        return Ok(None);
-    }
     #[cfg(test)]
-    let left = tests::count(left);
+    tests::asked();
+    let left = OPEN.get().map_or_else(full, |s| s.left);
     let started = Instant::now();
     let own = started + left;
-    let verdict = check(cap.map_or(own, |c| c.min(own)));
-    if let Some((question, _)) = OPEN.get() {
-        OPEN.set(Some((question, left.saturating_sub(started.elapsed()))));
+    let run = || {
+        if left.is_zero() {
+            return Ok(None);
+        }
+        #[cfg(test)]
+        if tests::count() {
+            return Ok(None);
+        }
+        check(cap.map_or(own, |c| c.min(own)))
+    };
+    let verdict = run();
+    if let Some(mut s) = OPEN.get() {
+        if let Ok(Some(consistent)) = verdict {
+            s.refuted |= !consistent;
+        } else {
+            let elapsed = started.elapsed();
+            #[cfg(test)]
+            let elapsed = elapsed + tests::cost();
+            s.left = left.saturating_sub(elapsed);
+            s.gave_up += 1;
+            s.fruitless += 1;
+        }
+        OPEN.set(Some(s));
     }
     verdict
 }
 
+/// Run `f`, a part of the open question, and report whether a check in it gave up: a
+/// "consistent" of `f` is then undecided.
+pub(crate) fn gives_up<T>(f: impl FnOnce() -> T) -> (T, bool) {
+    let count = || OPEN.get().map_or(0, |s| s.gave_up);
+    let before = count();
+    let r = f();
+    (r, count() != before)
+}
+
+/// Whether some check of the open question found an inconsistency.
+pub(crate) fn refuted() -> bool {
+    OPEN.get().is_some_and(|s| s.refuted)
+}
+
+/// The search had an "entailed", so it gets on without the checks that gave up.
+pub(crate) fn progress() {
+    if let Some(mut s) = OPEN.get() {
+        s.fruitless = 0;
+        OPEN.set(Some(s));
+    }
+}
+
+/// Whether the search should end with what it has: this many subsets in a row stayed undecided.
+/// `QuickXplain` over `n` axioms can need a few times log2 `n` of them for its next step.
+const FRUITLESS_MAX: u32 = 64;
+
+pub(crate) fn stuck() -> bool {
+    OPEN.get().is_some_and(|s| s.fruitless >= FRUITLESS_MAX)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Duration, Instant, passed, run, search, within};
-    use crate::justify::{Entailment, PreparedJustifier, find_all_justifications_reporting};
+    use super::{Duration, FRUITLESS_MAX, Instant, passed, run, search, within};
+    use crate::justify::{
+        Entailment, JustifyOutcome, PreparedJustifier, Verdict, entails_reporting,
+        find_all_justifications_reporting, find_one_justification_reporting, ontology_from,
+    };
+    use crate::laconic::find_laconic_justification_reporting;
+    use crate::repair::{Repairs, find_repairs_prepared};
     use crate::{QueryStats, classify, diagnose, is_consistent_with_stats};
     use horned_owl::io::ParserConfiguration;
     use horned_owl::model::RcStr;
@@ -106,24 +189,43 @@ mod tests {
     use std::fmt::Write as _;
 
     thread_local! {
-        /// Checks run on this thread, and what each takes of the limit besides its time.
+        /// Checks wanted and checks run on this thread.
+        static ASKED: Cell<u32> = const { Cell::new(0) };
         static RAN: Cell<usize> = const { Cell::new(0) };
+        /// How many of them may decide; the later ones give up.
+        static DECIDE: Cell<usize> = const { Cell::new(usize::MAX) };
+        /// What each takes besides its time.
         static COST: Cell<Duration> = const { Cell::new(Duration::ZERO) };
     }
 
-    pub(super) fn count(left: Duration) -> Duration {
-        RAN.set(RAN.get() + 1);
-        left.saturating_sub(COST.get())
+    pub(super) fn asked() {
+        ASKED.set(ASKED.get() + 1);
     }
 
-    /// How many checks `f` runs when each takes `cost` ms of the 1000.
-    fn checks<T>(cost: u64, f: impl FnOnce() -> T) -> (usize, T) {
+    /// Whether the check that starts now is to give up.
+    pub(super) fn count() -> bool {
+        RAN.set(RAN.get() + 1);
+        RAN.get() > DECIDE.get()
+    }
+
+    pub(super) fn cost() -> Duration {
+        COST.get()
+    }
+
+    /// How many checks `f` runs when each takes `cost` ms and all after the first `decide`
+    /// give up.
+    fn checks<T>(decide: usize, cost: u64, f: impl FnOnce() -> T) -> (usize, T) {
+        ASKED.set(0);
         RAN.set(0);
+        DECIDE.set(decide);
         COST.set(Duration::from_millis(cost));
         let r = f();
+        DECIDE.set(usize::MAX);
         COST.set(Duration::ZERO);
         (RAN.get(), r)
     }
+
+    const ALL: usize = usize::MAX;
 
     fn onto(body: &str) -> SetOntology<RcStr> {
         let text = format!(
@@ -150,26 +252,169 @@ mod tests {
         )
     }
 
+    fn one(o: &SetOntology<RcStr>, q: &Entailment) -> JustifyOutcome<RcStr> {
+        find_one_justification_reporting(o, q).expect("justify")
+    }
+
+    fn all(o: &SetOntology<RcStr>) -> JustifyOutcome<RcStr> {
+        find_all_justifications_reporting(o, &Entailment::Inconsistent, 5).expect("justify --all")
+    }
+
+    fn laconic(o: &SetOntology<RcStr>) -> JustifyOutcome<RcStr> {
+        find_laconic_justification_reporting(o, &Entailment::Inconsistent).expect("laconic")
+    }
+
+    fn repair(o: &SetOntology<RcStr>) -> Repairs<RcStr> {
+        let prepared = PreparedJustifier::prepare(o);
+        find_repairs_prepared(&prepared, &Entailment::Inconsistent, 9).expect("repair")
+    }
+
+    /// However many checks a search needs and however long they take, those that decide use
+    /// nothing of the limit.
     #[test]
-    fn justify_has_one_limit_for_all_subsets() {
+    fn a_check_that_decides_costs_nothing() {
         let o = onto(&issue(12));
-        let search = || {
-            find_all_justifications_reporting(&o, &Entailment::Inconsistent, 5).expect("justify")
-        };
-        // Time enough: the four axioms and nothing else.
-        let (ran, all) = checks(0, search);
+        let (ran, j) = checks(ALL, 900, || one(&o, &Entailment::Inconsistent));
         assert!(ran > 5, "{ran}");
-        assert_eq!(all.justifications[0].axioms.len(), 4);
-        // Two checks use the limit up. Then a subset is "consistent" on trust, so more
-        // axioms stay, and the search says what it rests on.
-        let (ran, cut) = checks(400, search);
-        assert_eq!(ran, 3);
-        assert!(cut.justifications[0].axioms.len() > 4 && cut.relies_on_trusted_consistency);
-        let prepared = PreparedJustifier::prepare(&o);
-        let (ran, _) = checks(400, || {
-            crate::find_repairs_prepared(&prepared, &Entailment::Inconsistent, 5).expect("repair")
-        });
-        assert_eq!(ran, 3);
+        assert_eq!(j.justifications[0].axioms.len(), 4);
+        assert!(!j.incomplete);
+        let (ran, j) = checks(ALL, 900, || all(&o));
+        assert!(ran > 5, "{ran}");
+        assert_eq!(j.justifications.len(), 1);
+        assert_eq!(j.justifications[0].axioms.len(), 4);
+        assert!(!j.incomplete);
+        let (_, j) = checks(ALL, 900, || laconic(&o));
+        assert!(!j.incomplete && j.justifications[0].axioms.len() == 4);
+        let (_, r) = checks(ALL, 900, || repair(&o));
+        assert!(!r.incomplete && r.repairs.len() == 4 && r.unverified_gave_up == 0);
+    }
+
+    /// After a give-up that uses the limit up no check starts, and what is not known is said.
+    #[test]
+    fn a_search_says_that_the_limit_is_used_up() {
+        let o = onto(&issue(12));
+        // The whole ontology is found inconsistent, and nothing after that.
+        for search in [
+            |o: &_| one(o, &Entailment::Inconsistent),
+            |o: &_| all(o),
+            |o: &_| laconic(o),
+        ] {
+            let (ran, j) = checks(1, 1000, || search(&o));
+            assert_eq!(ran, 2);
+            assert_eq!(j.status, Verdict::Entailed);
+            assert!(j.incomplete && j.data_values_undecided);
+            let (axioms, minimal) = (&j.justifications[0].axioms, &j.justifications[0]);
+            assert!(axioms.len() > 4 && !minimal.minimal_guaranteed);
+            let kept = ontology_from(&[], axioms);
+            assert!(!is_consistent_with_stats(&kept).expect("consistent").0);
+        }
+        // Removing one of the 13 other axioms is no repair, and none is reported. (Without
+        // some of the four no check is needed.)
+        let (ran, r) = checks(1, 1000, || repair(&o));
+        assert_eq!(ran, 2);
+        assert!(r.entailed && r.incomplete && !r.complete && r.data_values_undecided);
+        assert!(r.unverified_gave_up >= 13, "{}", r.unverified_gave_up);
+        let four = &one(&o, &Entailment::Inconsistent).justifications[0].axioms;
+        assert!(r.repairs.iter().all(|x| four.contains(&x.remove[0])));
+    }
+
+    #[test]
+    fn a_whole_ontology_left_open_is_unknown() {
+        let o = onto(&issue(12));
+        let q = Entailment::Inconsistent;
+        let (ran, v) = checks(0, 1000, || entails_reporting(&o, &q).expect("oracle"));
+        assert_eq!((ran, v), (1, Verdict::Unknown));
+        for search in [|o: &_| one(o, &Entailment::Inconsistent), |o: &_| all(o)] {
+            let (ran, j) = checks(0, 1000, || search(&o));
+            assert_eq!((ran, j.status), (1, Verdict::Unknown));
+            assert!(j.incomplete && j.data_values_undecided && j.justifications.is_empty());
+        }
+        let (_, r) = checks(0, 1000, || repair(&o));
+        assert!(!r.entailed && r.incomplete && r.data_values_undecided);
+        // A class query holds if the ontology is inconsistent.
+        let q = Entailment::SubClassOf {
+            sub: "http://e/A1".into(),
+            sup: "http://e/A2".into(),
+        };
+        let (_, j) = checks(0, 1000, || one(&o, &q));
+        assert_eq!(j.status, Verdict::Unknown);
+        let (_, j) = checks(ALL, 0, || one(&o, &q));
+        assert_eq!(j.status, Verdict::Entailed);
+    }
+
+    /// The search does not go through hundreds of subsets that all stay undecided.
+    #[test]
+    fn a_search_that_gets_nowhere_ends() {
+        let o = onto(&issue(300));
+        let most = FRUITLESS_MAX + 2;
+        for search in [
+            |o: &_| one(o, &Entailment::Inconsistent),
+            |o: &_| all(o),
+            |o: &_| laconic(o),
+        ] {
+            let (_, j) = checks(1, 1000, || search(&o));
+            assert!(ASKED.get() <= most, "{}", ASKED.get());
+            assert!(j.incomplete && !j.justifications[0].minimal_guaranteed);
+            let axioms = ontology_from(&[], &j.justifications[0].axioms);
+            assert!(!is_consistent_with_stats(&axioms).expect("consistent").0);
+        }
+        let (_, r) = checks(1, 1000, || repair(&o));
+        assert!(ASKED.get() <= most, "{}", ASKED.get());
+        assert!(r.repairs.is_empty() && r.incomplete);
+    }
+
+    /// The clash is found without the check, which gives up on every consistent subset: the
+    /// search still gets to the clash, and the repairs are those of the trusted answer.
+    #[test]
+    fn a_search_gets_on_without_the_check() {
+        let clash = "SubClassOf(:X ObjectAllValuesFrom(:r :Z)) DisjointClasses(:Y :Z)
+             ClassAssertion(:X :a1) ClassAssertion(:Y :a2) ObjectPropertyAssertion(:r :a1 :a2)";
+        let consistent = issue(90).replace("DataOneOf(\"3\"", "DataOneOf(\"1\"");
+        let o = onto(&format!("{consistent} {clash}"));
+        for search in [|o: &_| one(o, &Entailment::Inconsistent), |o: &_| all(o)] {
+            let (ran, j) = checks(0, 1000, || search(&o));
+            assert_eq!(ran, 1);
+            assert_eq!(j.justifications.len(), 1);
+            assert_eq!(j.justifications[0].axioms.len(), 5);
+            assert!(j.incomplete && !j.justifications[0].minimal_guaranteed);
+        }
+        let (_, r) = checks(0, 1000, || repair(&o));
+        assert_eq!((r.repairs.len(), r.unverified_gave_up), (5, 0));
+        assert!(r.incomplete && !r.complete);
+        assert!(r.relies_on_trusted_consistency && r.data_values_undecided);
+    }
+
+    /// A class query on an ontology whose own consistency stayed open.
+    #[test]
+    fn a_class_query_says_that_consistency_is_open() {
+        let consistent = issue(3).replace("DataOneOf(\"3\"", "DataOneOf(\"1\"");
+        let o = onto(&format!(
+            "{consistent} SubClassOf(:A1 ObjectUnionOf(:P :Q)) SubClassOf(:P :A2) SubClassOf(:Q :A2)"
+        ));
+        let q = |sup: &str| Entailment::SubClassOf {
+            sub: "http://e/A1".into(),
+            sup: format!("http://e/{sup}"),
+        };
+        let (_, j) = checks(ALL, 0, || one(&o, &q("P")));
+        assert_eq!((j.status, j.incomplete), (Verdict::NotEntailed, false));
+        let (_, j) = checks(0, 1000, || one(&o, &q("P")));
+        assert_eq!((j.status, j.incomplete), (Verdict::Unknown, true));
+        for search in [
+            |o: &_, q: &_| one(o, q),
+            |o: &_, q: &_| find_all_justifications_reporting(o, q, 5).expect("justify --all"),
+        ] {
+            let (_, j) = checks(ALL, 0, || search(&o, &q("A2")));
+            assert!(!j.incomplete && j.justifications[0].axioms.len() == 3);
+            let (_, j) = checks(0, 1000, || search(&o, &q("A2")));
+            assert!(j.incomplete && j.justifications[0].axioms.len() == 3);
+            assert!(!j.justifications[0].minimal_guaranteed);
+        }
+        let repair = || {
+            let prepared = PreparedJustifier::prepare(&o);
+            find_repairs_prepared(&prepared, &q("A2"), 9).expect("repair")
+        };
+        let (_, r) = checks(0, 1000, repair);
+        assert!(r.incomplete && r.repairs.len() == 3);
     }
 
     #[test]
@@ -181,9 +426,9 @@ mod tests {
              ClassAssertion(DataSomeValuesFrom(:d DataOneOf(\"0\" \"1\")) :c)",
         );
         let ask = || diagnose::diagnose(&o).expect("diagnose");
-        let (ran, d) = checks(0, ask);
+        let (ran, d) = checks(ALL, 0, ask);
         assert!(d.consistent && ran > 1, "{ran}");
-        let (ran, d) = checks(1000, ask);
+        let (ran, d) = checks(0, 1000, ask);
         assert!(d.consistent && d.relies_on_trusted_consistency);
         assert_eq!(ran, 1);
     }
@@ -193,12 +438,11 @@ mod tests {
         let rule = "DLSafeRule(Body(ClassAtom(:C Variable(<urn:swrl#x>)))
             Head(ObjectPropertyAtom(:r Variable(<urn:swrl#x>) :c)))";
         let consistent = issue(1).replace("DataOneOf(\"3\"", "DataOneOf(\"1\"");
-        // With the union the tableau branches and sees that the time is up.
-        for (more, cost) in [("", 0), ("ClassAssertion(ObjectUnionOf(:V :W) :e)", 1000)] {
-            let o = onto(&format!("{consistent} {rule} {more}"));
-            let (ran, c) = checks(cost, || classify(&o).expect("classify"));
+        let o = onto(&format!("{consistent} {rule}"));
+        for decide in [ALL, 0] {
+            let (ran, c) = checks(decide, 1000, || classify(&o).expect("classify"));
             assert!(!c.stats().inconsistent && c.stats().relies_on_trusted_consistency);
-            assert_eq!(ran, 1, "{cost}");
+            assert_eq!(ran, 1, "{decide}");
         }
     }
 
@@ -216,7 +460,7 @@ mod tests {
                 classify(&o).expect("classify").stats().inconsistent,
             )
         };
-        assert_eq!(checks(1000, ask), (0, (false, true)));
+        assert_eq!(checks(0, 1000, ask), (0, (false, true)));
     }
 
     #[test]
@@ -226,9 +470,9 @@ mod tests {
         let consistent = issue(1).replace("DataOneOf(\"3\"", "DataOneOf(\"1\"");
         let o = onto(&format!("{consistent} {tiers}"));
         let ask = || -> (bool, QueryStats) { is_consistent_with_stats(&o).expect("consistent") };
-        let (ran, (is, _)) = checks(0, ask);
+        let (ran, (is, _)) = checks(ALL, 1000, ask);
         assert!(is && ran == 2, "{ran}");
-        let (ran, (is, _)) = checks(1000, ask);
+        let (ran, (is, _)) = checks(0, 1000, ask);
         assert!(is && ran == 1, "{ran}");
     }
 
@@ -270,6 +514,34 @@ mod tests {
             assert!(spend(0));
         }
         assert!(!spend(0), "the outer one goes on with what it had");
+    }
+
+    /// #792: what runs on this thread while it waits for its parallel loop is another job of
+    /// the pool. With one thread that is every item of the loop itself.
+    #[test]
+    fn a_job_run_while_waiting_has_its_own_limit() {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .stack_size(32 * 1024 * 1024)
+            .build()
+            .expect("one worker");
+        let job = |_| {
+            let o = onto(&issue(12));
+            let (ran, j) = checks(1, 900, || one(&o, &Entailment::Inconsistent));
+            (spend(0), ran, j.status)
+        };
+        let want = (true, 3, Verdict::Entailed);
+        pool.install(|| {
+            for outer in [search, passed] {
+                let _outer = outer();
+                while spend(600) {}
+                let got: Vec<_> = crate::par_map_collect(vec![0, 1], job);
+                assert_eq!(got, [want; 2]);
+                let got = crate::in_reasoner_pool(|| job(0));
+                assert_eq!(got, Some(want));
+                assert!(!spend(0), "the outer question goes on with what it had");
+            }
+        });
     }
 
     #[test]

@@ -2121,8 +2121,9 @@ pub(crate) struct JustifyJson {
     /// give-up. Only instance checks set it; another check's depth limit is `no_verdict`.
     pub(crate) depth_capped: bool,
     /// #917: a data property query stayed open because its values may need reasoning by
-    /// cases (`JustifyOutcome::data_values_undecided`). Implies `incomplete`; a larger
-    /// budget does not help. Added without a `schema_version` bump.
+    /// cases (`JustifyOutcome::data_values_undecided`); a larger budget does not help.
+    /// #918: or a check whether some of the axioms are consistent did, within
+    /// `RUSTDL_CONSISTENCY_DATA_COUNTING_VERIFY_MS`. Implies `incomplete`. Added without a `schema_version` bump.
     pub(crate) data_values_undecided: bool,
     pub(crate) enumeration_complete: bool,
     pub(crate) minimal: bool, // all justifications minimal_guaranteed

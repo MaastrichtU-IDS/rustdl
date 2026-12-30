@@ -1938,11 +1938,13 @@ fn warn_if_justify_gave_up(outcome: &JustifyOutcome<RcStr>) -> bool {
     false
 }
 
-/// #917: a data property query stayed open. Not a budget: no larger one decides it.
-const DATA_VALUES_NOTE: &str = "warning: whether a data property inclusion or disjointness \
-     holds could not be decided: its values may need reasoning by cases, which rustdl does \
-     not do. This is not a non-entailment. A justification or repair that is shown still \
-     holds, but may not be minimal, and some may be missing.";
+/// #917: a data property query stayed open; no larger budget decides it. #918: or a check
+/// whether some of the axioms are consistent did, where a larger one can help.
+const DATA_VALUES_NOTE: &str = "warning: a reasoner check could not be decided: data values \
+     may need reasoning by cases, which rustdl does only in part (where the check is whether \
+     axioms are consistent, a larger RUSTDL_CONSISTENCY_DATA_COUNTING_VERIFY_MS can help). \
+     This is not a non-entailment. A justification that is shown still holds, but it or a \
+     repair may not be minimal, and some may be missing.";
 
 /// A check stayed open because conversion drops an axiom beside the axioms that ask the
 /// query (`JustifyOutcome::probe_dropped`). Not a budget either.

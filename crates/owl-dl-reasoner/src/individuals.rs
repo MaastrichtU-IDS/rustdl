@@ -47,8 +47,9 @@ impl SameIndividuals {
         self.incomplete
     }
 
-    /// #369: a probe merged a pair, and the KB's consistency stayed
-    /// undetermined, so that merge may be the vacuous one of an inconsistent KB.
+    /// #369: the KB's consistency stayed undetermined, so the groups may be those of an
+    /// inconsistent KB, where every pair is the same (and different). Decided for every
+    /// answer, also an empty one.
     /// Not a give-up, so separate from [`Self::incomplete`]. See
     /// [`crate::InstanceFlags::consistency_undetermined`].
     #[must_use]
@@ -92,8 +93,7 @@ impl DifferentIndividuals {
         self.incomplete
     }
 
-    /// #369: a probe (not a told pair) proved a pair different, and the KB's
-    /// consistency stayed undetermined. See
+    /// #369: the KB's consistency stayed undetermined, whatever the answer. See
     /// [`SameIndividuals::consistency_undetermined`].
     #[must_use]
     pub fn consistency_undetermined(&self) -> bool {
@@ -126,6 +126,23 @@ fn named_individuals(vocabulary: &Vocabulary) -> Vec<(IndividualId, String)> {
 fn canon_key(a: IndividualId, b: IndividualId) -> (u32, u32) {
     let (x, y) = (a.index(), b.index());
     if x <= y { (x, y) } else { (y, x) }
+}
+
+/// Whether the KB is inconsistent, where every pair is both same and different: a probe's
+/// answer is then vacuous (#369), and so are the told pairs, the merges that functional
+/// roles and SWRL rules derive, and a list without a pair. After a probe's answer the
+/// check has the time of the single queries, otherwise
+/// [`crate::lazy_query_consistency_ms`] for each of its steps.
+fn consistency(
+    prepared: &PreparedOntology,
+    probe_answered: bool,
+    surface: &str,
+) -> Result<crate::LazyCheck, ReasonError> {
+    if probe_answered {
+        prepared.lazy_inconsistency_check(surface)
+    } else {
+        prepared.lazy_inconsistency_check_brief(surface)
+    }
 }
 
 /// Entailed same-individual equivalence groups. Seeds a union-find from
@@ -208,11 +225,7 @@ pub fn same_individuals<A: ForIRI>(
             }
         }
     }
-    // #369: a probe merge on a KB only the tableau finds inconsistent is vacuous.
-    // Seed merges (told, `derived_same`) are not probe answers and do not count.
-    let lazy = crate::LazyCheck::run_if(probe_merged, || {
-        prepared.lazy_inconsistency_check("same_individuals")
-    })?;
+    let lazy = consistency(&prepared, probe_merged, "same_individuals")?;
     let consistency_undetermined = lazy.undetermined;
 
     // Emit equivalence groups of size ≥ 2, each sorted, outer list sorted.
@@ -321,10 +334,7 @@ pub fn different_individuals<A: ForIRI>(
             }
         }
     }
-    // #369: as in `same_individuals`; told pairs do not count.
-    let lazy = crate::LazyCheck::run_if(probe_different, || {
-        prepared.lazy_inconsistency_check("different_individuals")
-    })?;
+    let lazy = consistency(&prepared, probe_different, "different_individuals")?;
     pairs.sort();
     pairs.dedup();
 

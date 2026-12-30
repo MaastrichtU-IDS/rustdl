@@ -46,6 +46,7 @@ mod class_expr_query;
 mod classify;
 pub use classify::session;
 mod complex_disjoint;
+mod data_probe;
 pub mod diagnose;
 mod disjointness;
 mod individuals;
@@ -17123,9 +17124,8 @@ impl PreparedOntology {
     /// "consistent" is correct by monotonicity, and a lent "undetermined" does not
     /// run the tail, so subset probes never pay it. Both results are cached on
     /// this prepared ontology. A told membership counts as a positive answer
-    /// (an inconsistent KB errors on it, as `realize` does), whereas
-    /// `same_individuals` / `different_individuals` run the check only for a
-    /// probe answer, not for a told or saturation-derived pair.
+    /// (an inconsistent KB errors on it, as `realize` does);
+    /// `same_individuals` / `different_individuals` run the check for every answer.
     ///
     /// Returns [`LazyCheck`]. `undetermined` when consistency stayed UNDETERMINED
     /// (the wedge stalled or was cut and the tail is off, cut or failed; with no
@@ -17141,7 +17141,7 @@ impl PreparedOntology {
     /// [`ReasonError::Inconsistent`] as above, and nothing else: a route that
     /// fails while settling the verdict counts as no verdict.
     pub(crate) fn lazy_inconsistency_check(&self, surface: &str) -> Result<LazyCheck, ReasonError> {
-        self.lazy_inconsistency_check_with(surface, None)
+        self.lazy_inconsistency_check_with(surface, None, consistency_fallback_ms())
     }
 
     /// [`Self::lazy_inconsistency_check`] for the surfaces that hold this prepared
@@ -17156,16 +17156,38 @@ impl PreparedOntology {
         &self,
         surface: &str,
     ) -> Result<LazyCheck, ReasonError> {
-        self.lazy_inconsistency_check_with(surface, Some(lazy_query_consistency_ms()))
+        let ms = lazy_query_consistency_ms();
+        self.lazy_inconsistency_check_with(surface, Some(ms), consistency_fallback_ms())
+    }
+
+    /// [`Self::lazy_inconsistency_check_bounded`] for an answer no probe gave (`individuals`
+    /// without a pair): the no-seed tail has [`lazy_query_consistency_ms`] too, not the
+    /// [`consistency_fallback_ms`] that a query which did find something may spend. The tail
+    /// is cached, so this is for a prepared ontology that serves this one question.
+    ///
+    /// # Errors
+    /// As [`Self::lazy_inconsistency_check`].
+    pub(crate) fn lazy_inconsistency_check_brief(
+        &self,
+        surface: &str,
+    ) -> Result<LazyCheck, ReasonError> {
+        let ms = lazy_query_consistency_ms();
+        let tail_ms = match ms {
+            0 => consistency_fallback_ms(),
+            ms => ms.min(consistency_fallback_ms()),
+        };
+        self.lazy_inconsistency_check_with(surface, Some(ms), tail_ms)
     }
 
     /// `wedge_ms`: `None` settles through [`Self::query_consistency`] (#401's
     /// cached verdict, [`consistency_fallback_ms`]); `Some(ms)` reuses a verdict
-    /// the query already settled, else settles one under `ms`.
+    /// the query already settled, else settles one under `ms`. `tail_ms` is the
+    /// main-tableau tail's budget.
     fn lazy_inconsistency_check_with(
         &self,
         surface: &str,
         wedge_ms: Option<u64>,
+        tail_ms: u64,
     ) -> Result<LazyCheck, ReasonError> {
         let mode = lazy_query_consistency_mode();
         if mode == LazyConsistencyMode::Off
@@ -17222,8 +17244,8 @@ impl PreparedOntology {
             && (lazy_query_consistency_tail_enabled() || (no_seed && query_no_seed_tail_enabled()))
         {
             Some(*self.lazy_consistency_tail.get_or_init(|| {
-                let deadline = std::time::Instant::now()
-                    + std::time::Duration::from_millis(consistency_fallback_ms());
+                let deadline =
+                    std::time::Instant::now() + std::time::Duration::from_millis(tail_ms);
                 let _full = consistency_full_effort_enabled().then(EarlyAbandonSuppression::new);
                 LazyTail::from_probe(&self.decide_consistency(Some(deadline)), deadline)
             }))
@@ -19756,6 +19778,8 @@ mod tests {
             relies_on_trusted_consistency: false,
             no_verdict: false,
             depth_capped: false,
+            data_values_undecided: false,
+            probe_dropped: std::collections::BTreeMap::new(),
             saturation_oracle: false,
         };
         for (status, incomplete) in [(Verdict::NotEntailed, false), (Verdict::Unknown, true)] {
@@ -22829,6 +22853,8 @@ xsd:minInclusive \"0\"^^xsd:integer xsd:maxInclusive \"10\"^^xsd:integer)))\n)\n
             relies_on_trusted_consistency: false,
             no_verdict: false,
             depth_capped: false,
+            data_values_undecided: false,
+            probe_dropped: std::collections::BTreeMap::new(),
             saturation_oracle: false,
         };
         let (result, incomplete) = fallback_after_held(gave_up);
@@ -22849,6 +22875,8 @@ xsd:minInclusive \"0\"^^xsd:integer xsd:maxInclusive \"10\"^^xsd:integer)))\n)\n
             relies_on_trusted_consistency: false,
             no_verdict: false,
             depth_capped: false,
+            data_values_undecided: false,
+            probe_dropped: std::collections::BTreeMap::new(),
             saturation_oracle: false,
         };
         let (result, incomplete) = fallback_after_held(not_minimal);

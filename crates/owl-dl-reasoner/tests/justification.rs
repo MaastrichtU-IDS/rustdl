@@ -999,11 +999,9 @@ fn justify_disjoint_data_properties_range_excludes_probe_not_entailed() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let _g = DataGateGuard::on();
-    // DataPropertyRange(:p, xsd:string) is asserted.  The reduction probe uses
-    // 0^^xsd:integer; asserting p(probe,0^^integer) alone violates the string
-    // range → inconsistent on its own → the c1 guard fires → NOT entailed,
-    // even though there is no DisjointDataProperties axiom.
-    // Without the c1 guard this would incorrectly return Some(...).
+    // `p` has string values only and `q` any value: they can share a string. A probe with
+    // one integer would clash with the range and look like a disjointness (#917: the probe
+    // no longer asserts a literal; `justify_data_properties.rs` has the general cases).
     let src = "Prefix(:=<http://t/>) \
                Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)\n\
                Ontology(<http://t/o>\n\

@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use horned_owl::model::{ClassExpression, Component, ForIRI, SubClassOf};
+use horned_owl::model::{ClassExpression, Component, EquivalentClasses, ForIRI, SubClassOf};
 use horned_owl::ontology::set::SetOntology;
 
 use crate::ReasonError;
@@ -92,6 +92,14 @@ fn weaken<A: ForIRI>(axiom: &Component<A>) -> Vec<Component<A>> {
                 }
             }
             out
+        }
+        // `DisjointUnion(C D D)` has one member and says `C ≡ D`. As a one-member axiom it
+        // is outside the OWL grammar, and horned-owl's OFN writer leaves it out.
+        Component::DisjointUnion(du) if du.1.len() == 1 => {
+            return weaken(&Component::EquivalentClasses(EquivalentClasses(vec![
+                ClassExpression::Class(du.0.clone()),
+                du.1[0].clone(),
+            ])));
         }
         // Everything else passes through unchanged.
         _ => vec![axiom.clone()],
@@ -262,6 +270,10 @@ fn laconic_outcome<A: ForIRI>(
     // #510 review: as in `Search::into_outcome`, a depth cut is reported only on an
     // outcome that is incomplete anyway, and never makes it incomplete.
     let incomplete = regular.incomplete || give_ups.gave_up || weakening_cuts.no_verdict;
+    let mut probe_dropped = regular.probe_dropped;
+    if incomplete {
+        crate::justify::merge_drops(&mut probe_dropped, &weakening_cuts.probe_dropped);
+    }
     Ok(JustifyOutcome {
         status: regular.status,
         justifications: out,
@@ -269,6 +281,9 @@ fn laconic_outcome<A: ForIRI>(
         relies_on_trusted_consistency: regular.relies_on_trusted_consistency || weakening_trusted,
         no_verdict: regular.no_verdict || weakening_cuts.no_verdict,
         depth_capped: (regular.depth_capped || weakening_cuts.depth_capped) && incomplete,
+        data_values_undecided: (regular.data_values_undecided || weakening_cuts.data_values)
+            && incomplete,
+        probe_dropped,
         saturation_oracle: regular.saturation_oracle,
     })
 }
@@ -394,6 +409,28 @@ mod weaken_tests {
         .into_iter()
         .collect();
         assert_eq!(got, want);
+    }
+
+    // DisjointUnion(C, D, D) says C ≡ D → {C⊑D, D⊑C}; with two members it is kept whole.
+    #[test]
+    fn one_member_disjoint_union_is_an_equivalence() {
+        let b = b();
+        let du = |members: &[&str]| {
+            Component::DisjointUnion(horned_owl::model::DisjointUnion(
+                b.class("urn:C"),
+                members.iter().map(|m| cls(&b, m)).collect(),
+            ))
+        };
+        let got: BTreeSet<Component<Rc>> = weaken(&du(&["urn:D", "urn:D"])).into_iter().collect();
+        let want: BTreeSet<Component<Rc>> = [
+            sc(cls(&b, "urn:C"), cls(&b, "urn:D")),
+            sc(cls(&b, "urn:D"), cls(&b, "urn:C")),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(got, want);
+        let two = du(&["urn:D", "urn:E"]);
+        assert_eq!(weaken(&two), vec![two.clone()]);
     }
 
     // NEGATIVE: plain C ⊑ D passes through unchanged.

@@ -348,6 +348,8 @@ class Justifications(Mapping[str, object]):
     incomplete: bool
     relies_on_trusted_consistency: bool
     depth_capped: bool
+    data_values_undecided: bool
+    probe_dropped: tuple[tuple[str, int], ...]
     saturation_oracle: bool
     in_fragment: bool
     def to_dict(self) -> dict: ...
@@ -574,7 +576,7 @@ def class_expression_instances(path: str, ce: str) -> list[str]:
 class ClassExpressionVerdict(Mapping[str, object]):
     """#552: a class-expression satisfiability or subsumption verdict and its
     signals, named as the Rust `CeVerdict` accessors (the CLI's `--json` names the
-    answer `satisfiable` / `entailed` and has no `dropped`). Immutable and hashable:
+    answer `satisfiable` / `entailed`). Immutable and hashable:
     `dropped` is `(kind, count)` pairs sorted by kind; `dict(r.dropped)` maps them."""
     holds: bool
     incomplete: bool

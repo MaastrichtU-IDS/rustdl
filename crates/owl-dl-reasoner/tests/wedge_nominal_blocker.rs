@@ -311,6 +311,8 @@ fn reseed_net_off_is_covered_by_the_675_guard() {
         "#675: inconsistent without the re-seed net"
     );
     let _o675 = SetEnvGuard::set("RUSTDL_WEDGE_NOMINAL_PARENT_GUARD", "0");
+    // #896's check of the wedge's models finds it too.
+    let _o896 = SetEnvGuard::set("RUSTDL_WEDGE_DISTRUST_INVALID", "0");
     assert!(
         consistent(
             "SubClassOf(:A ObjectSomeValuesFrom(ObjectInverseOf(:s) ObjectOneOf(:a)))\n\

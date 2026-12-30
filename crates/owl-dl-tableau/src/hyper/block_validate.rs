@@ -43,14 +43,15 @@
 //! by its count, an `∃`/`≥` over successors and predecessors, `≈` by the union-find.
 //!
 //! **Unvalidatable** (never valid), for the whole exit when it holds any block, equality
-//! blocks included:
+//! blocks included (the last two only if (A), (B) or completeness do not find it invalid):
 //! - a clause body that is not a star, or a clause with no match plan (`gp4a`, `d2`, `tr`:
 //!   a body that reaches past the parent sees a pair that differs higher up);
-//! - a pool with nominal classes (a nominal node is shared, so the graph is not a tree);
 //! - single blocking (`double_blocking` off);
+//! - a pool with nominal classes (a nominal node is shared, so the graph is not a tree, and what
+//!   copies add to it is not read; see "Beside a nominal" in
+//!   `docs/assurance/blocking-obligations.md`);
 //! - an `∃`/`≥`/`≤` head on a variable other than `X` (`x1`, `x2`): a clause centred on the
-//!   parent that constrains the child's own neighbourhood, which neither rule reads. Here
-//!   (A) and (B) still run first, and a block they find invalid makes the exit invalid.
+//!   parent that constrains the child's own neighbourhood, which neither rule reads.
 //!
 //! And per block: different parent-edge role sets (`eb2`), a merged-away or pruned blocker, a
 //! pruned parent or one merged into its own child (another merged parent is read as the
@@ -59,7 +60,8 @@
 //! too).
 //!
 //! Everything here takes `&self` and writes nothing, not even the union-find's path halving
-//! (`resolve_ro`), the matcher's step counters or the search statistics: the engine is equal
+//! (`resolve_ro`; only `nn_counted`, asked in a pool with nominals, does that), the matcher's
+//! step counters or the search statistics: the engine is equal
 //! before and after (`a_validation_leaves_the_engine_unchanged`).
 
 use super::{
@@ -606,8 +608,7 @@ impl HyperEngine<'_> {
 
     /// The blocker the engine would use for `n` now: the cached witness where the scan is
     /// label-pure, else the first candidate of the pair scan (the same predicate as
-    /// `blocked_scan_with` in a pool with no nominal class, where its nominal refusals are
-    /// inert). `Err(())` when the budget runs out.
+    /// `blocked_scan_with`, but for `owes_its_parent`). `Err(())` when the budget runs out.
     pub(super) fn blocker_ro(&self, n: HNode, budget: &mut Budget) -> Result<Option<HNode>, ()> {
         let ln = &self.nodes[n.index()];
         let (Some(np), Some(nr)) = (ln.parent, ln.parent_role) else {
@@ -619,6 +620,20 @@ impl HyperEngine<'_> {
         // The node itself, not `Nodes::hdr`: a header is synced only before the engine's
         // own scans, and this runs under `&self` after the last write (#751 review).
         let order = ln.order;
+        // A pool with nominals has more refusals (`blocked_scan_with`), and a node the engine
+        // expanded must not be read as a copy.
+        let nominals = self.nominals.is_some_and(|(_, c)| c > 0);
+        if nominals && self.nominal_parent_guard && self.node_carries_nominal(np) {
+            return Ok(None);
+        }
+        // Asked last: `nn_counted_possible` walks all nodes unless the search has asked it.
+        let refused = |m: HNode, mp: HNode| {
+            nominals
+                && ((self.nominal_parent_guard
+                    && (self.resolve_ro(m) != m || self.node_carries_nominal(self.resolve_ro(mp))))
+                    || (self.nominal_guard && self.node_has_visible_nominal(m))
+                    || (self.nn_guard && self.nn_counted_possible() && self.nn_counted(m)))
+        };
         let fits = |m: HNode| -> bool {
             if m.index() >= self.nodes.len() {
                 return false;
@@ -642,6 +657,7 @@ impl HyperEngine<'_> {
                             &mut false,
                         )
                         && self.may_block_unequally(n, m)
+                        && !refused(m, mp)
                 })
         };
         if self.block_witness_on
@@ -678,6 +694,26 @@ impl HyperEngine<'_> {
             }
         }
         Ok(None)
+    }
+
+    /// Whether the graph of a pool with nominals holds `t`, but not the unravelling: `t` is
+    /// blocked (its copies have other labels), or hangs below a blocked node. Such a node can
+    /// still be a neighbour of an individual, which no tree edge leads to.
+    fn is_absent(&self, t: HNode, blocked_by: &[u32]) -> bool {
+        let mut at = t;
+        for _ in 0..self.nodes.len() {
+            if self.node_carries_nominal(at) {
+                return false;
+            }
+            if blocked_by[at.index()] != u32::MAX {
+                return true;
+            }
+            let Some(p) = self.nodes[at.index()].parent else {
+                return false;
+            };
+            at = self.resolve_ro(p);
+        }
+        true
     }
 
     /// #896: whether `n` and `m` agree on everything the block check compares: their labels,
@@ -779,8 +815,9 @@ impl HyperEngine<'_> {
         found: &mut Findings,
     ) -> BlockExitVerdict {
         let mut budget = Budget::new(limit);
-        let static_unvalidatable =
-            ix.not_star || !self.double_blocking || self.nominals.is_some_and(|(_, c)| c > 0);
+        // Near a nominal the rules below do not judge all that a copy adds: they can show a
+        // violation, not that there is none.
+        let nominals = self.nominals.is_some_and(|(_, c)| c > 0);
         let mut unvalidatable = false;
         let mut any_block = false;
         let mut blocks: Vec<Block> = Vec::new();
@@ -797,7 +834,7 @@ impl HyperEngine<'_> {
             let Some(np) = self.nodes[i].parent else {
                 continue;
             };
-            if static_unvalidatable && !self.double_blocking {
+            if !self.double_blocking {
                 // Single blocking compares node labels alone; any node may be blocked.
                 return BlockExitVerdict::Unvalidatable { truncated: false };
             }
@@ -808,9 +845,10 @@ impl HyperEngine<'_> {
                 continue;
             };
             any_block = true;
-            if static_unvalidatable {
+            if ix.not_star {
                 return BlockExitVerdict::Unvalidatable { truncated: false };
             }
+            unvalidatable |= nominals;
             // Chase a blocker that is itself blocked: the unravelling uses the last one.
             // `chain` holds the blockers met, the first included; past `hop_limit` of them
             // the chain is cut.
@@ -1024,6 +1062,8 @@ impl HyperEngine<'_> {
         if ix.unplanned {
             return Err(());
         }
+        let any_block = blocked_by.iter().any(|&m| m != u32::MAX);
+        let nominals = self.nominals.is_some_and(|(_, c)| c > 0);
         let mut complete = true;
         let n_nodes = self.nodes.len();
         let live = |i: usize| {
@@ -1135,7 +1175,12 @@ impl HyperEngine<'_> {
                         | Atom::AtMost(_, _, _, v) => copy(v),
                         Atom::Role(_, u, v) | Atom::Equal(u, v) => copy(u) || copy(v),
                         Atom::Class(..) => false,
-                    });
+                    }) || (nominals
+                        && any_block
+                        && b.iter().any(|&(_, t)| {
+                            let t = self.resolve_ro(t);
+                            !ov.iter().any(|(o, _)| *o == t) && self.is_absent(t, blocked_by)
+                        }));
                     if found.collect {
                         // Any copy here can have a part in it, or `n` was never expanded.
                         found.blocked.extend(ov.iter().map(|&(k, _)| k));
@@ -1936,6 +1981,25 @@ mod tests {
         );
     }
 
+    /// Beside a nominal `pair2`'s violation is still found. Without it (`reads_t` false) the exit
+    /// stays unjudged. A deep body keeps it unjudged either way.
+    #[test]
+    fn a_violation_is_found_beside_a_nominal() {
+        let deep = DlClause {
+            body: vec![Atom::Role(role(3), X, Y), Atom::Role(role(3), Y, 2)],
+            head: vec![Atom::Class(cls(8), X)],
+        };
+        for (reads_t, want) in [(true, BlockExitVerdict::Invalid), (false, UNVALIDATABLE)] {
+            for (deep, want) in [(None, want), (Some(deep.clone()), UNVALIDATABLE)] {
+                let mut clauses = pair2(reads_t);
+                clauses.extend(deep);
+                let mut e = engine(&clauses).with_nominals(20, 1);
+                assert_eq!(e.decide(64), HyperResult::Sat);
+                assert_eq!(e.validate_blocks_now(), want);
+            }
+        }
+    }
+
     /// A clause the matcher has no plan for (a head-only atom in its body) never fires, so
     /// the graph may violate it: any block is unvalidatable.
     #[test]
@@ -2032,6 +2096,142 @@ mod tests {
         let scanned = lookup(&e);
         e.label_index = saved;
         assert_eq!(indexed, scanned);
+    }
+
+    /// The check reads a node as a copy only where the search refused to expand it: also with
+    /// nominals, beside which the search refuses more blockers. Random graphs.
+    #[test]
+    fn the_check_finds_the_blockers_of_the_search() {
+        let mut state = 7u32;
+        let mut pick = |n: u32| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) % n
+        };
+        let mut blocked = 0;
+        for round in 0..6_000 {
+            let nominals = round % 2;
+            // Classes 0 to 4, and the nominal 5.
+            let mut clauses = vec![DlClause {
+                body: vec![Atom::Class(cls(0), X)],
+                head: vec![Atom::Exists(role(0), cls(1), X)],
+            }];
+            if round % 100 == 3 {
+                // A chain of nodes that all have the individual as neighbour, which counts them.
+                let c = |c: u32, head: Atom| DlClause {
+                    body: vec![Atom::Class(cls(c), X)],
+                    head: vec![head],
+                };
+                clauses.push(c(1, Atom::Exists(role(0), cls(1), X)));
+                clauses.push(c(1, Atom::Exists(role(1), cls(5), X)));
+                clauses.push(c(5, Atom::AtMost(role(1).flip(), None, 1 + pick(3), X)));
+            }
+            for _ in 0..5 + pick(8) {
+                let (c, d) = (cls(pick(5)), cls(pick(5 + nominals)));
+                let any = |r: Role, flip: u32| if flip == 0 { r.flip() } else { r };
+                let r = any(role(pick(2)), pick(3));
+                let on_x = vec![Atom::Class(c, X)];
+                let (body, head) = match pick(7) {
+                    0..=2 => (on_x, Atom::Exists(r, d, X)),
+                    3 => (vec![Atom::Role(r, X, Y), on_x[0]], Atom::Class(d, Y)),
+                    4 => (on_x, Atom::Class(d, X)),
+                    5 => (on_x, Atom::AtMost(r, None, 1 + pick(2), X)),
+                    _ => (
+                        vec![Atom::Role(r, X, Y), Atom::Class(c, Y)],
+                        Atom::Class(d, X),
+                    ),
+                };
+                let head = vec![head];
+                clauses.push(DlClause { body, head });
+            }
+            let mut e = HyperEngine::new(&clauses, cls(0))
+                .with_double_blocking()
+                .with_nominals(5, nominals);
+            e.inverse_func_merge = round % 200 >= 100;
+            e.most_matches = 2_000;
+            if e.decide(64) != HyperResult::Sat {
+                continue;
+            }
+            // The one refusal the check leaves out, and the parent's labels, which it reads
+            // from the survivor of a merge.
+            e.parent_refused = None;
+            let ids =
+                (0..e.nodes.len()).map(|i| HNode(u32::try_from(i).expect("node index fits u32")));
+            let ids: Vec<HNode> = ids.collect();
+            let whole = |p: HNode| e.resolve_ro(p) == p;
+            if !ids
+                .iter()
+                .all(|n| e.nodes[n.index()].parent.is_none_or(whole))
+            {
+                continue;
+            }
+            e.nodes.sync();
+            for n in ids {
+                if e.resolve_ro(n) != n || e.nodes[n.index()].pruned {
+                    continue;
+                }
+                let order = e.nodes[n.index()].order;
+                let search = e.blocked_scan_with::<false>(n, order, false, &mut false, &mut false);
+                let check = e
+                    .blocker_ro(n, &mut Budget::new(u64::MAX))
+                    .expect("no limit");
+                assert_eq!(
+                    check.is_some(),
+                    search.is_some(),
+                    "{round} {n:?} {clauses:?}"
+                );
+                blocked += usize::from(check.is_some());
+            }
+        }
+        assert!(blocked > 1_000, "{blocked}");
+    }
+
+    /// A failure next to an individual counts only if the unravelling has all its nodes. `N` is
+    /// a neighbour of the nominal from outside its tree.
+    #[test]
+    fn a_neighbour_the_unravelling_lacks_breaks_nothing() {
+        let mut e = engine(&[]).with_nominals(20, 1);
+        let ids: Vec<HNode> = (0..4).map(|_| e.new_node()).collect();
+        for w in ids.windows(2) {
+            e.set_parent(w[1], w[0]);
+        }
+        let mut by = vec![u32::MAX; e.nodes.len()];
+        assert!(ids.iter().all(|&n| !e.is_absent(n, &by)));
+        // Blocked, and below a blocked node.
+        by[ids[1].index()] = 0;
+        let absent: Vec<bool> = ids.iter().map(|&n| e.is_absent(n, &by)).collect();
+        assert_eq!(absent, [false, true, true, true]);
+        // An individual is always there, and so is what hangs below it.
+        e.nodes[ids[2].index()].labels.push(cls(20));
+        let absent: Vec<bool> = ids.iter().map(|&n| e.is_absent(n, &by)).collect();
+        assert_eq!(absent, [false, true, false, false]);
+    }
+
+    /// The same in the whole check: `N ⊓ ∃U ⊑ D` fails at the individual through its edge to the
+    /// root, not through one to a blocked node.
+    #[test]
+    fn a_blocked_neighbour_of_an_individual_breaks_nothing() {
+        let u = role(3);
+        let mut clauses = pair2(false);
+        clauses.push(DlClause {
+            body: vec![Atom::Class(cls(20), X), Atom::Role(u, X, Y)],
+            head: vec![Atom::Class(cls(9), X)],
+        });
+        for (blocked, want) in [(true, UNVALIDATABLE), (false, BlockExitVerdict::Invalid)] {
+            let mut e = engine(&clauses).with_nominals(20, 1);
+            assert_eq!(e.decide(64), HyperResult::Sat);
+            let ids =
+                (0..e.nodes.len()).map(|i| HNode(u32::try_from(i).expect("node index fits u32")));
+            let is_blocked = |&n: &HNode| {
+                let found = e.blocker_ro(n, &mut Budget::new(u64::MAX));
+                found.expect("no limit").is_some() == blocked
+            };
+            let to = ids.into_iter().find(is_blocked).expect("such a node");
+            let individual = e.new_node();
+            e.nodes[individual.index()].labels.push(cls(20));
+            e.nodes[individual.index()].edges.push((u, to));
+            e.nodes[to.index()].preds.push((u, individual));
+            assert_eq!(e.validate_blocks_now(), want);
+        }
     }
 
     /// The matcher's cut (#751 review F3): on `pair2`, every budget below the one that

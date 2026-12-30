@@ -162,7 +162,7 @@ argument relying on it must exclude that configuration.
 | W4. Generation and rollback | Empty queues must imply every reachable existential and minimum has distinct qualifying witnesses. `note_blocked_gen` records skips with the nominal witness guard or opt-in `RUSTDL_WEDGE_REFIRE_ALL`. General re-firing defaults off. Restore consumed work or show that re-seeding covers it. | `an_unexpanded_at_least_head_is_invalid_without_any_block` and `stacked_delivery_is_detected_even_with_refiring`. A still-blocked node never wakes up. The scoped re-seed after backtracking is a separate open case described at `wedge_refire_all_enabled`. |
 | W5. Lookup and undo | `blocked_scan_with`, `witness_still_blocks` and the read-only walk must agree on eligibility. An index must retain eligible candidates in order. Invalidate stale positive and negative decisions on growth, merge and restore. Preserve refusal side effects used by retry selection. | `the_label_index_changes_no_run`, `scoped_parent_guard_rechecks_after_child_growth`, `a_restore_drops_the_not_blocked_memo`. Open for all reachable mutation sequences. Parity with a faulty scan preserves the fault. |
 | W6. Retry and publication | `probe_with_fallback` rebuilds after a stall with refusals. At each guarded probe, including shared ABox, derived equality and realization, `weaker_guards` drops the more frequent of path and parent refusals first (parent on ties), preserving the independent guard. If the kept one then refuses too, the next attempt swaps the two, unless only one had refused at first, and the one after keeps the joint reader alone. With only joint refusals the retry goes straight to baseline. Each fresh graph gets a new slice capped by the overall deadline. Only the winning attempt supplies proof, validation and trust. | `a_stall_drops_the_guards_in_order`, `no_retry_runs_past_the_hard_deadline` and [the reasoner test](../../crates/owl-dl-reasoner/src/classify.rs) `guarded_retry_candidate_still_needs_block_verification`. A successful retry still owes W1–W5. |
-| W7. Depth and exit validation | Check every reachable centre, including when no final block remains. A body spanning multiple hops can distinguish equal pairs. Either carry its outstanding obligations through the boundary or check the larger context. | `a_deep_body_makes_any_block_unvalidatable` and `a_check_out_of_budget_is_truncated_not_valid`. `preserves_guarded_paths` compares indexed linear paths. `gp4a_matches_hermit` and `d2_matches_hermit` pass. General branching bodies remain open. |
+| W7. Depth and exit validation | Check every reachable centre, including when no final block remains. A body spanning multiple hops can distinguish equal pairs. Either carry its outstanding obligations through the boundary or check the larger context. | `a_deep_body_makes_any_block_unvalidatable`, `a_violation_is_found_beside_a_nominal` and `a_check_out_of_budget_is_truncated_not_valid`. `preserves_guarded_paths` compares indexed linear paths. `gp4a_matches_hermit` and `d2_matches_hermit` pass. General branching bodies remain open. |
 
 ### What the signals establish
 
@@ -249,6 +249,41 @@ neither repaired nor retried. With several threads the sum can be 20 s per threa
 `report` name these cuts and are `incomplete`. In `realize` they can only affect the direct types:
 each type of an individual is probed itself, and the direct ones are checked again
 (`direct_types_unverified`).
+
+**Beside a nominal.** Let $G$ be the graph and $b$ its choice of blockers. The unravelling
+$U(G, b)$ is fixed by these two alone, so a clause that fails in it shows that it is no model,
+whatever else is not checked. The node of an individual is one element, and $U(G, b)$ repeats
+only what hangs in the tree below it. Four things differ from a forest.
+
+1. *Merged nodes.* All reads go to the survivor, which has the labels, edges and children of
+   both. In such a pool the search takes no merged node as blocker, and the check follows it.
+2. *Which nodes are blocked.* The search refuses more blockers here (a parent or a blocker
+   that carries a nominal, a counted witness). The check uses the same refusals. Otherwise it
+   would replace a node that was expanded, and judge an interpretation nobody proposed.
+3. *A copy next to an individual.* If $m$ has an edge to the individual $o$, each copy of $m$
+   has one too. That adds neighbours to $o$ with the labels of $m$. An existing binding stays,
+   a class at $o$ stays absent, an $\exists$ or $\forall$ sees no new kind of neighbour and a
+   maximum is only exceeded further. A minimum of two or more could be met by copies alone,
+   which the check does not see.
+4. *Edges outside the tree.* An individual can have a neighbour that is itself blocked or
+   hangs below a blocked node. The graph holds it, $U(G, b)$ does not. A failure that binds
+   one is not counted. A blocked node with an edge outside the tree is not read as a copy in
+   rules (A) and (B).
+
+What copies add to an individual (3, a maximum exceeded only by them) is not looked for, so
+an exit with a block is `validated` in no such pool.
+
+A deep body is different: around a block it cannot be matched on the graph at all, so an exit
+with a block stays unjudged as a whole where the pool has one.
+
+So up to the minimum in 3, an `invalid` here is a clause that fails in the unravelling. Nothing
+rests on that, though. An `invalid` verdict is never a premise, on any path in the table above:
+the graph is only dropped. What replaces it is an `Unsat` of a search that refused some blocks
+(sound, since a refusal only creates work), a graph that is `validated` (impossible here with a
+block), or the main tableau's own verdict. So a false `invalid` cannot make a wrong subsumption, an
+empty class or an inconsistency. It can cost time, and where the retry is cut the pair stays
+without a proof, as before, but now with `incomplete` (or an undetermined `consistent`). In a run
+that its global time limit stops, that extra time can also cost other answers.
 
 Prunes on the main tableau's replacement model are not trusted wedge refutations, so
 `trusted_sat_refutations` does not count them. `RUSTDL_CLASSIFY_VERIFY_REFUTATIONS=1`

@@ -91,9 +91,12 @@ finish within 30 s with and without the check (CPU +1.4%), and `realize` the sam
 312 of 384 files that finish in both (CPU +1.0%).
 
 **Open:** [#892](https://github.com/MaastrichtU-IDS/rustdl/issues/892). Models that the check cannot judge (non-star clause bodies, nominals, the universal
-role) are still trusted, which was so in 395 of the 1,777 files that finished. One axiom that reads
-two steps at once is enough to leave every blocked model of the ontology unjudged, also where the
-wrong step has nothing to do with it.
+role) are still trusted, which was so in 395 of the 1,777 files that finished. Since then a wrong
+model is also found beside a nominal, unless it is wrong only in what copies add to the individual.
+One axiom that reads two steps at once is still enough to leave every blocked model of the ontology
+unjudged, also where the wrong step has nothing to do with it. Checking the other clauses there
+finds the misses too, but the first try took 2.5 times the CPU on such ORE files: nearly all
+failures seen were role-chain states that a copy owes its parent.
 `RUSTDL_WEDGE_DISTRUST_INVALID=2` settles most of the first kind.
 
 [#914](https://github.com/MaastrichtU-IDS/rustdl/pull/914) adds a stricter setting. With `RUSTDL_WEDGE_DISTRUST_GAPS=3`, models that touch

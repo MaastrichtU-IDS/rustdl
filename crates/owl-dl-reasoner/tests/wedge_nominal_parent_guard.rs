@@ -39,6 +39,10 @@ const VERIFY_BLOCKS: &str = "RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS";
 /// #675 guard turn it off too.
 const PARENT_LABELS: &str = "RUSTDL_WEDGE_EQUAL_PARENT_LABELS";
 
+/// #896's check of the wedge's models (default on) finds these wrong graphs too, so the arms
+/// without the #675 guard also turn it off.
+const DISTRUST: &str = "RUSTDL_WEDGE_DISTRUST_INVALID";
+
 struct SetEnvGuard {
     key: &'static str,
     prior: Option<std::ffi::OsString>,
@@ -77,8 +81,8 @@ fn parse(src: &str) -> SetOntology<RcStr> {
 }
 
 /// `(consistent, the answer is the consistency wedge's own trusted Sat)`, at the defaults
-/// (`on`), or (`!on`) with the guard, #754's guard and #661's block check all `=0`: what the
-/// wedge answered before any of them.
+/// (`on`), or (`!on`) with the guard, #754's guard, #661's block check and #896's check all `=0`: what
+/// the wedge answered before any of them.
 fn consistency(src: &str, on: bool) -> (bool, bool) {
     consistency_with(src, on, on)
 }
@@ -90,6 +94,7 @@ fn consistency_with(src: &str, guard: bool, verify_blocks: bool) -> (bool, bool)
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let _flag = SetEnvGuard::set(FLAG, if guard { None } else { Some("0") });
     let _labels = SetEnvGuard::set(PARENT_LABELS, if guard { None } else { Some("0") });
+    let _models = SetEnvGuard::set(DISTRUST, if guard { None } else { Some("0") });
     let _blocks = SetEnvGuard::set(VERIFY_BLOCKS, if verify_blocks { None } else { Some("0") });
     let (consistent, stats) = owl_dl_reasoner::is_consistent_with_stats(&parse(src)).unwrap();
     (consistent, stats.relies_on_trusted_consistency)
@@ -102,6 +107,7 @@ fn unsat(src: &str, on: bool) -> Vec<String> {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let _flag = SetEnvGuard::set(FLAG, if on { None } else { Some("0") });
     let _labels = SetEnvGuard::set(PARENT_LABELS, if on { None } else { Some("0") });
+    let _models = SetEnvGuard::set(DISTRUST, if on { None } else { Some("0") });
     let c = owl_dl_reasoner::classify(&parse(src)).unwrap();
     let mut v: Vec<String> = c
         .unsatisfiable_classes()

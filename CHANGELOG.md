@@ -6,6 +6,14 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
+### Fixed
+- `classify` missed subsumptions and empty classes in ontologies with a nominal, also one that has
+  nothing to do with them (#896): it kept the check of the hypertableau's models from judging any
+  blocked one. Now a model that breaks an axiom is found there too, and not used. One that is wrong
+  only in what is copied next to an individual is still trusted, with no sign beyond
+  `unvalidatable`, and so is every blocked model if some axiom reads two or more steps at once
+  (#892).
+
 ## [0.9.0] — 2026-12-30
 
 SWRL rules are now applied, and `classify` checks the models it relies on by default. Fixes wrong

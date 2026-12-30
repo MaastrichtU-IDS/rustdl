@@ -574,3 +574,73 @@ Ontology(<http://ex/k>
         found.stdout
     );
 }
+
+/// With `--all`, one check of a part of the ontology drops the key that the input drops anyway.
+/// It is one key, not two.
+#[test]
+fn a_dropped_key_is_counted_once() {
+    let key = "Prefix(:=<http://ex/k#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Ontology(<http://ex/k>
+  Declaration(DataProperty(:p)) Declaration(DataProperty(:q)) Declaration(DataProperty(:t))
+  HasKey(owl:Thing () (:p)) DisjointDataProperties(:p :q)
+  DataPropertyRange(:t DatatypeRestriction(xsd:integer xsd:minInclusive \"3\"^^xsd:integer))
+)
+";
+    let f = Fixture::new(key, "key-once");
+    for all in [&["--all"][..], &[]] {
+        let query = ["disjoint-data-property", "http://ex/k#p", "http://ex/k#q"];
+        let args = [&["justify", f.path(), "--json"][..], all, &query].concat();
+        let found = run_with("0", &[], &args);
+        assert_eq!(found.json()["status"], "entailed", "{}", found.stderr);
+        let dropped = found.json()["dropped"].clone();
+        let counts: Vec<_> = dropped.as_object().unwrap().values().collect();
+        assert_eq!(counts, [1], "{dropped}");
+    }
+}
+
+/// The rules that go over the grounding limit depend on how many individuals there are, so a
+/// query's own individuals can turn off another rule than the one dropped from the input, and
+/// the number of dropped rules stays the same. The input is inconsistent by the rule it keeps.
+#[test]
+fn a_query_that_turns_another_rule_off() {
+    let onto = "Prefix(:=<http://ex/w#>)
+Ontology(<http://ex/w>
+  Declaration(Class(:C)) Declaration(Class(:D)) Declaration(Class(:E)) Declaration(Class(:F))
+  Declaration(Class(:G)) Declaration(Class(:H))
+  Declaration(ObjectProperty(:a)) Declaration(ObjectProperty(:r)) Declaration(ObjectProperty(:s))
+  Declaration(ObjectProperty(:t)) Declaration(ObjectProperty(:u)) Declaration(ObjectProperty(:v))
+  Declaration(NamedIndividual(:i0)) Declaration(NamedIndividual(:i1))
+  Declaration(NamedIndividual(:i2)) Declaration(NamedIndividual(:i3))
+  Declaration(NamedIndividual(:i4)) Declaration(NamedIndividual(:i5))
+  ReflexiveObjectProperty(:r) ReflexiveObjectProperty(:s)
+  ClassAssertion(:C :i0) ClassAssertion(ObjectComplementOf(:D) :i0)
+  DLSafeRule(Body(ObjectPropertyAtom(:r Variable(<urn:swrl#x>) Variable(<urn:swrl#y>))
+      ObjectPropertyAtom(:s Variable(<urn:swrl#x>) Variable(<urn:swrl#y>))
+      ClassAtom(:C Variable(<urn:swrl#x>)))
+    Head(ClassAtom(:D Variable(<urn:swrl#y>)) ClassAtom(:G Variable(<urn:swrl#y>))
+      ClassAtom(:H Variable(<urn:swrl#y>))))
+  DLSafeRule(Body(ObjectPropertyAtom(:a Variable(<urn:swrl#x>) Variable(<urn:swrl#x>))
+      ClassAtom(:E Variable(<urn:swrl#x>)))
+    Head(ObjectPropertyAtom(:u Variable(<urn:swrl#x>) Variable(<urn:swrl#x>))
+      ObjectPropertyAtom(:v Variable(<urn:swrl#x>) Variable(<urn:swrl#x>))
+      ClassAtom(:F Variable(<urn:swrl#x>)) ClassAtom(:G Variable(<urn:swrl#x>))
+      ClassAtom(:H Variable(<urn:swrl#x>))))
+)
+";
+    let consistent = onto.replace("ClassAssertion(:C :i0)", "");
+    let limit = [("RUSTDL_RULE_GROUNDING_MAX", "60")];
+    for (src, name, want) in [
+        (consistent.as_str(), "rules-ok", "not-entailed"),
+        (onto, "rules-clash", "entailed"),
+    ] {
+        let f = Fixture::new(src, name);
+        for kind in ["subproperty", "disjoint-property"] {
+            let query = [kind, "http://ex/w#a", "http://ex/w#t"];
+            let args = [&["justify", f.path(), "--json"][..], &query].concat();
+            let found = run_with("0", &limit, &args);
+            assert_eq!(found.json()["status"], want, "{kind} {}", found.stderr);
+            assert!(found.stdout.contains("grounding"), "{}", found.stdout);
+        }
+    }
+}

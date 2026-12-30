@@ -310,8 +310,8 @@ pub(crate) fn render_html(
     if report.universal_role_ordinary {
         h.push_str(
             "<p style=\"border:1px solid #b45309;padding:.6em\"><strong>Universal role:</strong> \
-             owl:topObjectProperty is used here as the universal role, which rustdl treats as an \
-             ordinary property. Positive answers are sound; a negative answer, and so a repair \
+             owl:topObjectProperty or owl:topDataProperty is used here as the universal role, \
+             which rustdl treats as an ordinary property. Positive answers are sound; a negative answer, and so a repair \
              verified by one, may be wrong.</p>",
         );
     }

@@ -9,23 +9,23 @@
 //! the disjointness. An inconsistency there is an entailment, whatever the ranges are.
 //!
 //! A "consistent" is definite unless the ontology has data ranges that may need reasoning
-//! by cases, which no engine does (#589). Then the query's module and single literals are
+//! by cases, which no engine does (#589), or something was dropped. Then the query's module and single literals are
 //! tried. One literal can refute the query; it proves it only when a told range lists all
 //! the values there are. What neither settles is `Unknown`.
 use std::time::{Duration, Instant};
 
 use horned_owl::model::{
     Build, ClassAssertion, ClassExpression, Component, DataProperty, DataPropertyAssertion,
-    DataRange, Datatype, DisjointDataProperties, ForIRI, Literal, NegativeDataPropertyAssertion,
-    SubDataPropertyOf,
+    DataRange, Datatype, DisjointDataProperties, ForIRI, FunctionalDataProperty, Literal,
+    NegativeDataPropertyAssertion, SubDataPropertyOf,
 };
 use horned_owl::ontology::set::SetOntology;
 use horned_owl::visitor::immutable::{Visit, Walk};
 
 use crate::ReasonError;
 use crate::justify::{
-    Entailment, PROBE_A, Verdict, data_values_undecided, extract_bot_module,
-    inconsistent_with_risk, logical_axioms, ontology_from, query_seed_signature, unnamed,
+    Doubt, Entailment, PROBE_A, Verdict, data_values_undecided, extract_bot_module,
+    inconsistent_with_doubt, logical_axioms, ontology_from, query_seed_signature, unnamed,
 };
 
 /// The fresh property. Its values are the ones a counterexample needs.
@@ -121,35 +121,51 @@ pub(crate) fn decide<A: ForIRI>(
         return Ok(Verdict::Entailed);
     }
     let b: Build<A> = Build::new();
-    let (verdict, risk) = inconsistent_with_risk(onto, pair.open_value(&b))?;
-    if verdict != Verdict::NotEntailed || !risk {
+    let (verdict, doubt) = inconsistent_with_doubt(onto, pair.open_value(&b))?;
+    if verdict != Verdict::NotEntailed || !(doubt.cases || doubt.dropped) {
         return Ok(verdict);
     }
-    // The risk may lie outside the query's module, which has the same answer.
+    // The doubt may lie outside the query's module, which has the same answer.
     let (fixed, logical) = logical_axioms(onto);
     let module = match query_seed_signature(q) {
         Some(seed) => extract_bot_module(&logical, &seed),
         None => logical,
     };
     let module_onto = ontology_from(&fixed, &module);
-    let (verdict, risk) = inconsistent_with_risk(&module_onto, pair.open_value(&b))?;
-    if verdict == Verdict::Entailed || (verdict == Verdict::NotEntailed && !risk) {
+    // A dropped axiom is no reason to leave the ontology: in the module another one, such as a
+    // `HasKey`, could be dropped for the query's axioms only.
+    let (onto, (verdict, doubt)) = if doubt.cases {
+        let answer = inconsistent_with_doubt(&module_onto, pair.open_value(&b))?;
+        (&module_onto, answer)
+    } else {
+        (onto, (verdict, doubt))
+    };
+    let definite = verdict == Verdict::NotEntailed && !doubt.cases;
+    if verdict == Verdict::Entailed || (definite && !doubt.dropped) {
         return Ok(verdict);
     }
     // A list whose values are all refuted is a proof, whatever the other lists gave.
     let start = Instant::now();
-    let listed = listed_values(&module, pair, &b);
+    let mut listed = listed_values(&module, pair, &b);
+    if doubt.dropped {
+        // The list that refutes a value of another one may be what was dropped.
+        in_every_list(&mut listed, &b, start)?;
+    }
     let mut counterexample = false;
     for values in &listed {
-        match try_values(&module_onto, pair, &b, values, start)? {
+        match try_values(onto, pair, &b, values, start)? {
             Tried::AllRefuted => return Ok(Verdict::Entailed),
             Tried::Counterexample => counterexample = true,
             Tried::Open => {}
         }
     }
+    // As before the lists: the caller reports the dropped axioms.
+    if definite {
+        return Ok(Verdict::NotEntailed);
+    }
     if listed.is_empty() {
-        let values = sample_values(&module_onto, &b);
-        let tried = try_values(&module_onto, pair, &b, &values, start)?;
+        let values = sample_values(onto, &b);
+        let tried = try_values(onto, pair, &b, &values, start)?;
         counterexample = matches!(tried, Tried::Counterexample);
     }
     Ok(if counterexample {
@@ -180,8 +196,8 @@ fn try_values<A: ForIRI>(
         if start.elapsed() > LITERAL_BUDGET {
             return Ok(Tried::Open);
         }
-        match inconsistent_with_risk(onto, pair.with_value(b, value))? {
-            (Verdict::NotEntailed, false) => return Ok(Tried::Counterexample),
+        match inconsistent_with_doubt(onto, pair.with_value(b, value))? {
+            (Verdict::NotEntailed, Doubt { cases: false, .. }) => return Ok(Tried::Counterexample),
             (Verdict::Entailed, _) => {}
             _ => all_refuted = false,
         }
@@ -221,6 +237,56 @@ fn listed_values<A: ForIRI>(
     lists.sort_by(|a, b| a.len().cmp(&b.len()).then_with(|| a.cmp(b)));
     lists.dedup();
     lists
+}
+
+/// Leave in each list only the values that are, or may be, in every other one too.
+fn in_every_list<A: ForIRI>(
+    lists: &mut [Vec<Literal<A>>],
+    b: &Build<A>,
+    start: Instant,
+) -> Result<(), ReasonError> {
+    let all = lists.to_vec();
+    let checked = all.iter().filter(|l| l.len() <= MAX_LITERALS);
+    for (at, list) in lists.iter_mut().enumerate() {
+        for other in checked.clone().filter(|&l| *l != all[at]) {
+            let mut kept = Vec::new();
+            for value in list.iter().take(MAX_LITERALS) {
+                let mut differs = true;
+                for o in other {
+                    differs = differs
+                        && start.elapsed() <= LITERAL_BUDGET
+                        && value != o
+                        && are_different(value, o, b)?;
+                }
+                if !differs {
+                    kept.push(value.clone());
+                }
+            }
+            kept.extend(list.iter().skip(MAX_LITERALS).cloned());
+            *list = kept;
+        }
+    }
+    Ok(())
+}
+
+/// Whether two literals are different values: not both the one value of a functional property.
+fn are_different<A: ForIRI>(
+    x: &Literal<A>,
+    y: &Literal<A>,
+    b: &Build<A>,
+) -> Result<bool, ReasonError> {
+    let has = |v: &Literal<A>| {
+        Component::DataPropertyAssertion(DataPropertyAssertion {
+            dp: b.data_property(PROBE_PROPERTY),
+            from: unnamed(b, PROBE_A),
+            to: v.clone(),
+        })
+    };
+    let functional =
+        Component::FunctionalDataProperty(FunctionalDataProperty(b.data_property(PROBE_PROPERTY)));
+    let onto = ontology_from(&[functional], &[has(x), has(y)]);
+    let (consistent, _) = crate::is_consistent_with_stats(&onto)?;
+    Ok(!consistent)
 }
 
 fn property_iri<A: ForIRI>(p: &DataProperty<A>) -> &str {

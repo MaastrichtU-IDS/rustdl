@@ -315,3 +315,39 @@ fn every_told_list_of_values_is_tried() {
         check(&empty, &sub(), Verdict::Entailed);
     }
 }
+
+/// Conversion drops an enumeration of several datatypes, and then nothing else puts the "no"
+/// in doubt. The told lists still say what values there are.
+#[test]
+fn a_dropped_enumeration_still_lists_the_values() {
+    let list = |values: &str| format!("DataPropertyRange(:p DataOneOf({values}))");
+    let boolean = "DataPropertyRange(:p xsd:boolean)";
+    let one_of_two = list("\"a\" \"1\"^^xsd:integer");
+    let implies = value_implies("\"1\"^^xsd:integer", "\"1\"^^xsd:integer");
+    // Some value is left that is no value of `q`.
+    for axioms in [
+        one_of_two.clone(),
+        format!("{one_of_two} {implies}"),
+        format!(
+            "{one_of_two} {} {implies}",
+            list("\"b\" \"a\" \"1\"^^xsd:integer")
+        ),
+        format!(
+            "{} {boolean} {implies}",
+            list("\"true\"^^xsd:boolean \"1\"^^xsd:integer")
+        ),
+    ] {
+        check(&axioms, &sub(), Verdict::NotEntailed);
+    }
+    // Only 1 is left, or nothing.
+    for axioms in [
+        format!("{} {boolean}", list("\"a\" \"2\"^^xsd:integer")),
+        format!(
+            "{one_of_two} {} {implies}",
+            list("\"b\" \"1\"^^xsd:integer")
+        ),
+        format!("{one_of_two} {}", list("\"b\" \"2\"^^xsd:integer")),
+    ] {
+        check(&axioms, &sub(), Verdict::Entailed);
+    }
+}

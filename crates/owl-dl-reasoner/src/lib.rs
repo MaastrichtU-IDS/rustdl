@@ -14826,6 +14826,14 @@ pub(crate) fn inherit_query_consistency(verdict: QueryConsistency) -> AssumedQue
     AssumedQueryConsistency { prior }
 }
 
+/// The `trusted` of a lent "consistent" ([`inherit_query_consistency`]), if one is lent.
+pub(crate) fn lent_consistency() -> Option<bool> {
+    match INHERITED_QUERY_CONSISTENCY.with(std::cell::Cell::get) {
+        Some(QueryConsistency::Consistent { trusted }) => Some(trusted),
+        _ => None,
+    }
+}
+
 /// Guard returned by [`assume_query_consistency`]; restores the previous state on
 /// drop.
 pub struct AssumedQueryConsistency {
@@ -19125,7 +19133,8 @@ pub fn prove_entailment<A: horned_owl::model::ForIRI>(
         r => r?,
     };
     if !held {
-        return Ok(if stats.incomplete {
+        // `consistency_undetermined` on a "no": the rules may make the ontology inconsistent.
+        return Ok(if stats.incomplete || stats.consistency_undetermined {
             ProveEntailmentResult::Unknown
         } else {
             ProveEntailmentResult::NotEntailed
@@ -19301,7 +19310,8 @@ fn prove_entailment_rcstr_reporting_unwrapped(
         r => r?,
     };
     if !held {
-        return Ok(if stats.incomplete {
+        // `consistency_undetermined` on a "no": the rules may make the ontology inconsistent.
+        return Ok(if stats.incomplete || stats.consistency_undetermined {
             (
                 ProveEntailmentResult::Unknown,
                 ProveFlags {

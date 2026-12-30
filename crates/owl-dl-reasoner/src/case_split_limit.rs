@@ -151,6 +151,11 @@ pub(crate) fn gives_up<T>(f: impl FnOnce() -> T) -> (T, bool) {
     (r, count() != before)
 }
 
+/// Whether some check of the open question gave up.
+pub(crate) fn gave_up() -> bool {
+    OPEN.get().is_some_and(|s| s.gave_up > 0)
+}
+
 /// Whether some check of the open question found an inconsistency.
 pub(crate) fn refuted() -> bool {
     OPEN.get().is_some_and(|s| s.refuted)
@@ -391,6 +396,29 @@ mod tests {
         assert_eq!((j.status, j.incomplete), (Verdict::Unknown, true));
     }
 
+    /// Only a subset that is decided by itself shows that an axiom is needed, not one that is
+    /// "consistent" since the whole ontology was taken to be so.
+    #[test]
+    fn a_lent_consistency_proves_no_minimality() {
+        let o = onto(
+            "SubClassOf(:A1 ObjectHasValue(:r :a)) SubClassOf(ObjectSomeValuesFrom(:r :P) :A2)
+             ClassAssertion(ObjectIntersectionOf(:B DataSomeValuesFrom(:d DataOneOf(\"0\" \"1\"))
+               ObjectComplementOf(DataSomeValuesFrom(:d DataOneOf(\"1\" \"5\")))) :a)
+             DLSafeRule(Body(ClassAtom(:B Variable(<urn:swrl#x>)))
+               Head(ClassAtom(:P Variable(<urn:swrl#x>))))",
+        );
+        let q = Entailment::SubClassOf {
+            sub: "http://e/A1".into(),
+            sup: "http://e/A2".into(),
+        };
+        let (_, j) = checks(ALL, 0, || one(&o, &q));
+        assert_eq!((j.status, j.incomplete), (Verdict::Entailed, false));
+        assert_eq!(j.justifications[0].axioms.len(), 4);
+        let (_, j) = checks(0, 1000, || one(&o, &q));
+        assert_eq!((j.status, j.incomplete), (Verdict::Entailed, true));
+        assert_eq!(j.justifications[0].axioms.len(), 4);
+    }
+
     /// The search does not go through hundreds of subsets that all stay undecided.
     #[test]
     fn a_search_that_gets_nowhere_ends() {
@@ -421,12 +449,20 @@ mod tests {
              ClassAssertion(:X :a1) ClassAssertion(:Y :a2) ObjectPropertyAssertion(:r :a1 :a2)";
         let consistent = issue(90).replace("DataOneOf(\"3\"", "DataOneOf(\"1\"");
         let o = onto(&format!("{consistent} {clash}"));
-        for search in [|o: &_| one(o, &Entailment::Inconsistent), |o: &_| all(o)] {
+        // The five need no check: each is needed, so nothing of the first answer is open. (That
+        // there is no other justification is.)
+        type Search = fn(&SetOntology<RcStr>) -> JustifyOutcome<RcStr>;
+        let searches: [(Search, bool); 3] = [
+            (|o| one(o, &Entailment::Inconsistent), false),
+            (laconic, false),
+            (all, true),
+        ];
+        for (search, open) in searches {
             let (ran, j) = checks(0, 1000, || search(&o));
             assert_eq!(ran, 1);
             assert_eq!(j.justifications.len(), 1);
             assert_eq!(j.justifications[0].axioms.len(), 5);
-            assert!(j.incomplete && !j.justifications[0].minimal_guaranteed);
+            assert_eq!(j.incomplete, open);
         }
         let (_, r) = checks(0, 1000, || repair(&o));
         assert_eq!((r.repairs.len(), r.unverified_gave_up), (5, 0));
@@ -493,19 +529,34 @@ mod tests {
         assert_eq!((j.status, j.incomplete), (Verdict::NotEntailed, false));
         let (_, j) = checks(0, 1000, || one(&o, &q("P")));
         assert_eq!((j.status, j.incomplete), (Verdict::Unknown, true));
-        for search in [
-            |o: &_, q: &_| one(o, q),
-            |o: &_, q: &_| find_all_justifications_reporting(o, q, 5).expect("justify --all"),
-        ] {
+        let all = |o: &_, q: &_| find_all_justifications_reporting(o, q, 5).expect("justify --all");
+        for (search, open) in [(one as fn(&_, &_) -> _, false), (all, true)] {
             let (_, j) = checks(ALL, 0, || search(&o, &q("A2")));
             assert!(!j.incomplete && j.justifications[0].axioms.len() == 3);
+            // The three axioms are needed whatever the rest is; another justification may exist.
             let (_, j) = checks(0, 1000, || search(&o, &q("A2")));
-            assert!(j.incomplete && j.justifications[0].axioms.len() == 3);
-            assert!(!j.justifications[0].minimal_guaranteed);
+            assert_eq!((j.incomplete, j.justifications[0].axioms.len()), (open, 3));
         }
+        // On a chain the claim of the fragment stays.
+        let o = onto(&format!("{consistent} SubClassOf(:X :Y) SubClassOf(:Y :Z)"));
+        let q = Entailment::SubClassOf {
+            sub: "http://e/X".into(),
+            sup: "http://e/Z".into(),
+        };
+        let fragment_minimal = one(&o, &q).justifications[0].minimal_guaranteed;
+        let (_, j) = checks(0, 1000, || one(&o, &q));
+        assert_eq!((j.incomplete, j.justifications[0].axioms.len()), (false, 2));
+        assert_eq!(j.justifications[0].minimal_guaranteed, fragment_minimal);
+        let o = onto(&format!(
+            "{consistent} SubClassOf(:A1 ObjectUnionOf(:P :Q)) SubClassOf(:P :A2) SubClassOf(:Q :A2)"
+        ));
+        let q = Entailment::SubClassOf {
+            sub: "http://e/A1".into(),
+            sup: "http://e/A2".into(),
+        };
         let repair = || {
             let prepared = PreparedJustifier::prepare(&o);
-            find_repairs_prepared(&prepared, &q("A2"), 9).expect("repair")
+            find_repairs_prepared(&prepared, &q, 9).expect("repair")
         };
         let (_, r) = checks(0, 1000, repair);
         assert!(r.incomplete && r.repairs.len() == 3);

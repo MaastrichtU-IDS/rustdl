@@ -1,4 +1,6 @@
 """Tests for the Python explanation/debugging surface + materialize re-exports."""
+import warnings
+
 import pytest
 
 import rustdl
@@ -143,3 +145,23 @@ def test_an_undeclared_typo_is_still_an_error(tmp_path):
     # The binding raises RustdlError with the missing IRI as its message.
     with pytest.raises(rustdl.RustdlError, match="Typo"):
         rustdl.justify(p, ["instance", "http://ex/#a", "http://ex/#Typo"])
+
+
+def test_repair_that_leaves_a_data_range_is_not_certain(tmp_path):
+    # Without either axiom about U, the values 0 and 1 of c still clash through W.
+    onto = tmp_path / "cases.ofn"
+    onto.write_text(
+        """Prefix(:=<http://ex/#>) Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+        Ontology(<http://ex/o> ClassAssertion(:A :c) SubClassOf(:A :C) SubClassOf(:A :B)
+        DataPropertyRange(:d DataOneOf("0"^^xsd:integer "1"^^xsd:integer))
+        SubClassOf(ObjectIntersectionOf(:C DataMaxCardinality(2 :d)) :U)
+        SubClassOf(:U DataSomeValuesFrom(:d DataOneOf("2"^^xsd:integer)))
+        SubClassOf(:W ObjectComplementOf(:B)) SubClassOf(:C DataMinCardinality(2 :d))
+        SubClassOf(DataSomeValuesFrom(:d DataOneOf("0"^^xsd:integer "7"^^xsd:integer)) :W))"""
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        repairs = rustdl.repair(str(onto), ["inconsistent"])
+    assert repairs
+    texts = [str(w.message) for w in caught if w.category is rustdl.DataCaseSplitWarning]
+    assert any("not certain" in t for t in texts), texts

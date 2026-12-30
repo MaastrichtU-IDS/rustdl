@@ -14971,6 +14971,13 @@ pub(crate) fn inherit_query_consistency(verdict: QueryConsistency) -> AssumedQue
     AssumedQueryConsistency { prior }
 }
 
+/// While the guard lives, the single queries on this thread settle consistency themselves.
+pub(crate) fn lend_no_consistency() -> AssumedQueryConsistency {
+    AssumedQueryConsistency {
+        prior: INHERITED_QUERY_CONSISTENCY.with(|c| c.replace(None)),
+    }
+}
+
 /// The `trusted` of a lent "consistent" ([`inherit_query_consistency`]), if one is lent.
 pub(crate) fn lent_consistency() -> Option<bool> {
     match INHERITED_QUERY_CONSISTENCY.with(std::cell::Cell::get) {

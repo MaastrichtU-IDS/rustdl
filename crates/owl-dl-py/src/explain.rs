@@ -201,20 +201,25 @@ pub(crate) fn diagnose(
 /// Minimal repairs for a query: each is a list of Manchester axioms to remove.
 /// Paired with `incomplete`: a reasoner check gave up (#396), so an empty list
 /// may mean "unknown", and repairs may be missing; every repair returned is
-/// still verified.
+/// still verified. Last, the numbers (from 1) of the repairs that are not certain
+/// (`Repair::certain`).
 #[pyfunction]
 #[pyo3(signature = (path, query, max = 10))]
-#[allow(clippy::needless_pass_by_value)]
+#[allow(clippy::needless_pass_by_value, clippy::type_complexity)]
 pub(crate) fn repair(
     path: &str,
     query: Vec<String>,
     max: usize,
-) -> PyResult<(Vec<Vec<String>>, bool, bool, bool)> {
+) -> PyResult<(Vec<Vec<String>>, bool, bool, bool, Vec<usize>)> {
     let onto = load::load_path_noted(path)?;
     let q = owl_dl_reasoner::justify::parse_query(&query).map_err(PyValueError::new_err)?;
     // #699: the repairs hold, render and drop the input's axioms.
     onto.on_stack(|| {
         let r = owl_dl_reasoner::find_repairs(&onto, &q, max).map_err(reason_error_to_py)?;
+        let uncertain = (1..)
+            .zip(&r.repairs)
+            .filter_map(|(i, rep)| (!rep.certain).then_some(i))
+            .collect();
         let repairs = r
             .repairs
             .into_iter()
@@ -225,6 +230,7 @@ pub(crate) fn repair(
             r.incomplete,
             r.relies_on_trusted_consistency,
             r.depth_capped,
+            uncertain,
         ))
     })
 }

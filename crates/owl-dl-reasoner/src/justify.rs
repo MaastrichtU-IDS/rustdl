@@ -500,10 +500,15 @@ thread_local! {
 /// Run `f`, whose "not entailed" may rest on a check for reasoning by cases that gave up. It
 /// is marked as every other ([`OracleCuts::cases`]).
 pub(crate) fn with_trusted_cases<T>(f: impl FnOnce() -> T) -> T {
-    let prior = TRUST_CASES.with(|c| c.replace(true));
-    let r = f();
-    TRUST_CASES.with(|c| c.set(prior));
-    r
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TRUST_CASES.with(|c| c.set(self.0));
+        }
+    }
+    // Also after a panic: the thread may be a pool's, and go on with another search.
+    let _restore = Restore(TRUST_CASES.with(|c| c.replace(true)));
+    f()
 }
 
 /// #918: the verdict of `check`, one question about consistency. A "not entailed" for which the
@@ -1902,6 +1907,8 @@ pub struct PreparedJustifier<A: ForIRI> {
     /// #597: the axioms conversion dropped (empty if it did not convert), for a
     /// caller that reports them beside each justification.
     dropped: owl_dl_core::DroppedAxioms,
+    /// #589: a data range may need reasoning by cases (`false` if it did not convert).
+    pub(crate) data_case_split_risk: bool,
     /// #699: the input's nesting depth. Every use of the copied axioms runs on a stack sized
     /// for it (`crate::on_input_stack`); past the limit nothing was copied and every query
     /// returns `TooDeep`.
@@ -1931,6 +1938,7 @@ impl<A: ForIRI> PreparedJustifier<A> {
                 fragment: FragmentClassification::OutOfFragment,
                 vocabulary: None,
                 dropped: owl_dl_core::DroppedAxioms::default(),
+                data_case_split_risk: false,
                 depth,
             };
         }
@@ -1941,6 +1949,9 @@ impl<A: ForIRI> PreparedJustifier<A> {
         let fragment = internal
             .as_ref()
             .map_or(FragmentClassification::OutOfFragment, analyze_fragment);
+        let data_case_split_risk = internal
+            .as_ref()
+            .is_some_and(owl_dl_core::convert::data_case_split_risk);
         let (vocabulary, dropped) = internal
             .map_or((None, owl_dl_core::DroppedAxioms::default()), |internal| {
                 (Some(internal.vocabulary), internal.dropped)
@@ -1951,6 +1962,7 @@ impl<A: ForIRI> PreparedJustifier<A> {
             fragment,
             vocabulary,
             dropped,
+            data_case_split_risk,
             depth,
         }
     }
@@ -2244,7 +2256,9 @@ fn search_all_inner<A: ForIRI>(
     // A branch probe that gives up prunes its branch, so a justification may be
     // missing; that is recorded in `branch_give_ups`, separately from each
     // justification's own `QuickXplain`.
-    let mut branch_give_ups = GiveUps::default();
+    let mut branch_give_ups = GiveUps {
+        gave_up: consistency_open,
+    };
     let mut found: Vec<(Vec<Component<A>>, bool)> = Vec::new();
     let mut seen: std::collections::HashSet<BTreeSet<Component<A>>> =
         std::collections::HashSet::new();
@@ -2352,7 +2366,8 @@ fn fragment_of<A: ForIRI>(onto: &SetOntology<A>) -> FragmentClassification {
 ///
 /// A subset probe that gives up reads as "not entailed", which only keeps more
 /// axioms: the result still entails, but may not be minimal. Such a give-up is
-/// recorded in `give_ups` (#396). After many in a row ([`crate::case_split_limit::stuck`])
+/// recorded in `give_ups` (#396), unless the result is minimal all the same
+/// ([`proven_minimal`]). After many in a row ([`crate::case_split_limit::stuck`])
 /// what is left of `candidates` is kept without more probes.
 pub(crate) fn quickxplain<A: ForIRI>(
     fixed: &[Component<A>],
@@ -2366,10 +2381,36 @@ pub(crate) fn quickxplain<A: ForIRI>(
     if give_ups.entails(&ontology_from(fixed, &[]), q)? {
         return Ok(Vec::new()); // background alone entails ⇒ no candidate needed
     }
-    if candidates.len() <= 1 {
-        return Ok(candidates.to_vec());
+    let j = if candidates.len() <= 1 {
+        candidates.to_vec()
+    } else {
+        qx(fixed, true, candidates, q, give_ups)?
+    };
+    if give_ups.gave_up && crate::case_split_limit::gave_up() && proven_minimal(fixed, &j, q)? {
+        give_ups.gave_up = false;
     }
-    qx(fixed, true, candidates, q, give_ups)
+    Ok(j)
+}
+
+/// Whether `q` needs every axiom of `j`: then no smaller subset entails it either, whatever
+/// the search did not decide (#918). Each check decides for itself, without a consistency
+/// lent by the whole ontology, which may be what stayed open.
+fn proven_minimal<A: ForIRI>(
+    fixed: &[Component<A>],
+    j: &[Component<A>],
+    q: &Entailment,
+) -> Result<bool, ReasonError> {
+    let _alone = crate::lend_no_consistency();
+    for i in 0..j.len() {
+        if crate::case_split_limit::stuck() {
+            return Ok(false);
+        }
+        let rest: Vec<Component<A>> = [&j[..i], &j[i + 1..]].concat();
+        if entails_reporting(&ontology_from(fixed, &rest), q)? != Verdict::NotEntailed {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Find up to `max` minimal justifications for `q` via a Reiter Hitting-Set
@@ -2445,6 +2486,23 @@ fn qx<A: ForIRI>(
     let mut out = d1;
     out.extend(d2);
     Ok(out)
+}
+
+#[cfg(test)]
+mod trusted_cases_tests {
+    use super::{Verdict, cases_undecided, with_trusted_cases};
+
+    /// A pool's thread that caught a panic goes on with other searches.
+    #[test]
+    fn a_panic_inside_does_not_leave_the_trust() {
+        let _ = std::panic::catch_unwind(|| {
+            with_trusted_cases(|| {
+                assert_eq!(cases_undecided(), Verdict::NotEntailed);
+                panic!("inside");
+            })
+        });
+        assert_eq!(cases_undecided(), Verdict::Unknown);
+    }
 }
 
 #[cfg(test)]

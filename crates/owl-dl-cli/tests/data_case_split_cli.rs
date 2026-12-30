@@ -151,3 +151,76 @@ fn verify_el_is_unresolved() {
     assert_eq!(code, 3, "Verified must turn Unresolved: {out}");
     assert!(out.contains("DataKeyNeedsCaseSplit"), "{out}");
 }
+
+/// `c` has the values 0 and 1, so it is a `W`, and as an `A` it is no `W`: without the axioms
+/// about `U` this is still inconsistent (`HermiT` says so), but only by reasoning by cases.
+const TWO_WAYS: &str =
+    "ClassAssertion(:A :c) SubClassOf(:A :C) SubClassOf(:A :B) ClassAssertion(:B :e)
+         DataPropertyRange(:d DataOneOf(\"0\"^^xsd:integer \"1\"^^xsd:integer))
+         SubClassOf(ObjectIntersectionOf(:C DataMaxCardinality(2 :d)) :U)
+         SubClassOf(:U DataSomeValuesFrom(:d DataOneOf(\"2\"^^xsd:integer)))
+         SubClassOf(:W ObjectComplementOf(:B)) SubClassOf(:C DataMinCardinality(2 :d))
+         SubClassOf(DataSomeValuesFrom(:d DataOneOf(\"0\"^^xsd:integer \"7\"^^xsd:integer)) :W)";
+
+#[test]
+fn a_repair_that_leaves_the_risk_is_not_certain() {
+    let f = Fixture::new("repair", TWO_WAYS);
+    let (code, out, _) = run(&["repair", f.path(), "inconsistent"]);
+    assert_eq!(code, 0);
+    assert!(!out.contains("— complete"), "{out}");
+    let mark = |axiom: &str| {
+        let lines: Vec<&str> = out.lines().collect();
+        let i = lines.iter().position(|l| l.trim() == axiom).unwrap();
+        lines[i - 1].contains("not certain")
+    };
+    assert!(mark("U SubClassOf d some { \"2\"^^xsd:integer }"), "{out}");
+    assert!(
+        !mark("d Range { \"0\"^^xsd:integer, \"1\"^^xsd:integer }"),
+        "{out}"
+    );
+    let (_, html, _) = run(&["report", f.path()]);
+    assert_eq!(
+        html.matches("not certain").count(),
+        out.matches("not certain").count()
+    );
+    assert!(!html.contains("repairs complete"));
+    // Without such a data range nothing changes.
+    let f = Fixture::new("plain", "SubClassOf(:C owl:Nothing) ClassAssertion(:C :a)");
+    let (_, out, _) = run(&["repair", f.path(), "inconsistent"]);
+    assert!(
+        out.contains("— complete") && !out.contains("not certain"),
+        "{out}"
+    );
+}
+
+/// The report names the cause that `justify` names.
+#[test]
+fn a_report_names_the_limit_for_data_values() {
+    // The clash needs no check; every consistent subset wants one, which has no time.
+    let f = Fixture::new(
+        "limit",
+        "SubClassOf(:X ObjectAllValuesFrom(:r :Z)) DisjointClasses(:Y :Z) ClassAssertion(:X :a)
+         ClassAssertion(:Y :b) ObjectPropertyAssertion(:r :a :b) ClassAssertion(:C :c)
+         SubClassOf(:C DataSomeValuesFrom(:d DataOneOf(\"0\" \"1\")))
+         SubClassOf(DataSomeValuesFrom(:d DataOneOf(\"1\" \"5\")) :U)",
+    );
+    let ask = |cmd: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_rustdl"))
+            .args(cmd)
+            .env("RUSTDL_CONSISTENCY_DATA_COUNTING_VERIFY_MS", "0")
+            .output()
+            .unwrap();
+        (
+            String::from_utf8(out.stdout).unwrap(),
+            String::from_utf8(out.stderr).unwrap(),
+        )
+    };
+    let cause = "a reasoner check could not be decided: data values may need reasoning by cases";
+    let (html, err) = ask(&["report", f.path()]);
+    for text in [&html, &err] {
+        assert!(text.contains(cause), "{text}");
+        assert!(!text.contains("RUSTDL_MAX_NODES"), "{text}");
+    }
+    let (_, err) = ask(&["justify", f.path(), "--all", "inconsistent"]);
+    assert!(err.contains(cause), "{err}");
+}

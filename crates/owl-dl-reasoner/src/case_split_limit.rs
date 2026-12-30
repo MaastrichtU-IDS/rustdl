@@ -338,8 +338,8 @@ mod tests {
     fn a_whole_ontology_left_open_is_unknown() {
         let o = onto(&issue(12));
         let q = Entailment::Inconsistent;
-        let (ran, v) = checks(0, 1000, || entails_reporting(&o, &q).expect("oracle"));
-        assert_eq!((ran, v), (1, Verdict::Unknown));
+        let (ran, is) = checks(0, 1000, || entails_reporting(&o, &q).expect("oracle"));
+        assert_eq!((ran, is), (1, Verdict::Unknown));
         for search in [|o: &_| one(o, &Entailment::Inconsistent), |o: &_| all(o)] {
             let (ran, j) = checks(0, 1000, || search(&o));
             assert_eq!((ran, j.status), (1, Verdict::Unknown));

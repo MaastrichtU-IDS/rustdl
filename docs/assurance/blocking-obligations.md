@@ -174,7 +174,8 @@ argument relying on it must exclude that configuration.
   (`unvalidatable`) or exhausted budget (`truncated`) leaves the question open.
   A validated exit addresses the local checks that ran. For the separate
   class recheck see [wedge trust](../known-limitations/wedge-trusted-sat-not-validated.md).
-- `RUSTDL_WEDGE_DISTRUST_INVALID=1` (#896, default off) acts on the *invalid* verdict.
+- The default check (#896, since 0.9.0; `RUSTDL_WEDGE_DISTRUST_INVALID=0` turns it off) acts on
+  the *invalid* verdict.
   See [below](#not-using-an-invalid-model).
 - A consistency recheck targeting non-equality blocks can miss equality
   blocks. Inspect `relies_on_trusted_consistency` on `consistent`.
@@ -183,8 +184,8 @@ argument relying on it must exclude that configuration.
 
 ### Not using an invalid model
 
-By default a wedge `Sat` counts as evidence even when its graph is not a model. In #896
-this lost `C10 ⊑ C0` with `incomplete: false`. With `RUSTDL_WEDGE_DISTRUST_INVALID=1` an
+Before 0.9.0, and with `RUSTDL_WEDGE_DISTRUST_INVALID=0`, a wedge `Sat` counts as evidence even
+when its graph is not a model. In #896 this lost `C10 ⊑ C0` with `incomplete: false`. Now an
 *invalid* `Sat` is dropped wherever it would be used. Nothing is concluded from the
 failed check itself, so no subsumption or empty class can come from it.
 
@@ -237,9 +238,9 @@ The limits on retries are soft. A retry is charged when it ends without a verdic
 four of those for a class, or 20 s of them in the run, the remaining ones are recorded
 as cut without being tried. Retries that decide are free, those already running on other
 threads still finish within their own budgets, and one slow failure can pass 20 s by
-itself. With no time limit (`--pair-timeout-ms 0` and no global one) none of these limits
-applies, and only `RUSTDL_MAX_NODES` or the depth limit can cut a retry. That is
-reported too, whatever `RUSTDL_UNSAT_PROBE_CUT_INCOMPLETE` says.
+itself. They hold with no time limit too (`--pair-timeout-ms 0` and no global one), where only the
+limit of 256 pairs falls away: one retry can take hours. `RUSTDL_MAX_NODES` and the depth limit
+can also cut a retry. That is reported too, whatever `RUSTDL_UNSAT_PROBE_CUT_INCOMPLETE` says.
 
 Prunes on the main tableau's replacement model are not trusted wedge refutations, so
 `trusted_sat_refutations` does not count them. `RUSTDL_CLASSIFY_VERIFY_REFUTATIONS=1`
@@ -252,7 +253,7 @@ how many of these stayed undecided.
 
 **What the clauses leave out (`RUSTDL_WEDGE_DISTRUST_GAPS=1` to `=3`, default off).** A graph that
 passes the check, or that the check cannot judge, still says nothing about an axiom that
-is not in the clauses. With this flag beside `RUSTDL_WEDGE_DISTRUST_INVALID`, `classify`
+is not in the clauses. With this flag (it needs the default check) `classify`
 and the subsumption queries treat a `Sat` whose graph touches one of the gaps listed above
 like an invalid one: the main tableau decides, and a cut is `incomplete`.
 `wedge_block_validation.uncovered` counts these exits. `GapCheck` in the same module says
@@ -274,7 +275,7 @@ A nominal in a large ABox touches the model of nearly every class, and nearly al
 models are right. So all retries for gaps in one run together get 2 s
 (`RUSTDL_WEDGE_DISTRUST_GAPS_MS`), those that decide included. After that the models are
 used as without the flag, and each class and pair not asked about is recorded as cut
-(`incomplete`). With no time limit on the run, this one does not apply either.
+(`incomplete`). This limit, too, holds in a run without a time limit.
 
 At `=3` a graph that the block check could not judge is treated the same way. What is left
 in `classify` without a sign then needs a graph that passed the check, a wrong argument

@@ -21,6 +21,8 @@ fn run_classify(name: &str, recheck: bool, cap: bool, env: &[(&str, &str)]) -> V
     for (key, _) in std::env::vars().filter(|(k, _)| k.starts_with("RUSTDL_")) {
         cmd.env_remove(key);
     }
+    // The recheck by itself: by default an invalid graph is not used at all (#896).
+    cmd.env("RUSTDL_WEDGE_DISTRUST_INVALID", "0");
     cmd.envs(env.iter().copied());
     if recheck {
         // A debug worker can spend more than 50 ms on a single retry.
@@ -149,6 +151,19 @@ fn n5823414_empty_fillers_recover_c3_and_c5() {
     let plain = classify("n5823414", false, false);
     assert!(plain.get("wedge_block_validation").is_none());
     assert_eq!(plain["unsatisfiable"], json!([]));
+}
+
+/// With the default check: it finds nothing invalid here, since it cannot judge these graphs,
+/// and the recheck beside it finds the same as alone.
+#[test]
+fn n5823414_needs_the_recheck_beside_the_default_check_too() {
+    let on = [("RUSTDL_WEDGE_DISTRUST_INVALID", "1")];
+    let plain = run_classify("n5823414", false, false, &on);
+    assert_eq!(plain["unsatisfiable"], json!([]));
+    assert_eq!(plain["wedge_block_validation"]["unvalidatable"], 6);
+    let result = run_classify("n5823414", true, false, &on);
+    assert_eq!(result["wedge_block_validation"]["changed"], 4);
+    assert_eq!(result["unsatisfiable"].as_array().map(Vec::len), Some(6));
 }
 
 #[test]

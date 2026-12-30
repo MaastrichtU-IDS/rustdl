@@ -108,8 +108,24 @@ a `schema_version` bump.
   "dropped": { "<axiom kind>": int },
   "collapsed_operands": { "axioms": int, "vacuous": int },
   "universal_role_ordinary": bool, "data_case_split_risk": bool,
-  "data_case_split_risk": bool }
+  "wedge_block_validation": { "sat_exits": int, "validated": int, "invalid": int,
+    "unvalidatable": int, "truncated": int, "not_star_exits": int, "back_readable_exits": int,
+    "distrusted": { "classes": int, "pairs": int, "undecided": int }, "repaired": int } }
 ```
+
+`wedge_block_validation` (#661, #896) = the check of the hypertableau's models, on by default since
+0.9.0 (absent with `RUSTDL_WEDGE_DISTRUST_INVALID=0`; added without a `schema_version` bump). Of
+`sat_exits` models, `validated` passed and `invalid` failed. A failed one is not used: either a
+second search gave an answer (`repaired`), or the main tableau was asked about its class or pair
+(`distrusted`; `undecided` of them got no answer, and then `incomplete` is set). `unvalidatable`
+models could not be judged (`truncated` of them for lack of steps) and are still trusted, so an
+answer may be missing; that alone does not set `incomplete`. `not_star_exits` and
+`back_readable_exits` describe the clauses, for diagnosis. All are 0 where the hypertableau was not
+needed. Some settings add fields: `uncovered` (`RUSTDL_WEDGE_DISTRUST_GAPS`), `rechecked`, `changed`
+and `undecided` (`RUSTDL_WEDGE_RECHECK_FLAGGED=1`), and `flagged_sat_classes`, the classes called
+satisfiable from a model that was not validated, which can be a long list (either of those,
+`RUSTDL_WEDGE_BLOCK_VALIDATE=1` or `RUSTDL_WEDGE_DISTRUST_INVALID=2`). `consistent --json` has the
+same field without `distrusted`; its counts are those of the consistency check.
 
 `incomplete` = some class pair or per-class unsat probe was cut without a verdict and took its
 sound default (not subsumed; satisfiable), or a preparation cut left a partial closure; the hierarchy is sound (no false subsumptions) but may miss real ones. A cut is

@@ -32,6 +32,19 @@ All notable changes to rustdl are documented here. Format is based on
   `probe_dropped`). Also when the data count check below runs out of its time, which one search of
   `justify`, `repair` or `diagnose` shares: `incomplete` and `data_values_undecided` are then
   `true` and `minimal` is `false`.
+- `classify`, `consistent`, `realize` and the queries now check the model behind a "not subsumed",
+  "satisfiable" or "consistent" answer of the hypertableau (the "wedge", a fast reasoning engine).
+  A model that fails is repaired, or the main tableau decides; this finds answers that `classify`
+  missed without a sign (#896). On 1,920 ORE files `classify` gave the same answers for 3.3% more CPU
+  time (`consistent` and `realize`: about 1% more); 5 files had such models. Retries that do not
+  finish (in `classify`, 20 s of them in all) show as `incomplete`, also with `--pair-timeout-ms 0`.
+  `RUSTDL_WEDGE_DISTRUST_INVALID=0` turns the check off, `RUSTDL_WEDGE_INVALID_REPAIR=0` only the
+  repair.
+- `classify --json` and `consistent --json` now always have `wedge_block_validation`: how many models
+  were checked, failed (`invalid`), were repaired or replaced, or could not be judged
+  (`unvalidatable`; those are still trusted). The list `flagged_sat_classes` in it needs
+  `RUSTDL_WEDGE_BLOCK_VALIDATE=1` or a stricter check (below).
+- `RUSTDL_SNAPSHOT_CAPTURE=1` has no effect unless that check is off.
 - `relies_on_trusted_consistency` is now set on every "consistent" where `data_case_split_risk` is
   set and the ontology has individuals, also after the main tableau found a model (#918).
 - `repair` no longer calls its list complete where `data_case_split_risk` is set, and marks a
@@ -64,6 +77,10 @@ All notable changes to rustdl are documented here. Format is based on
   individuals through an inverse or symmetric property (#902).
 - Missed subsumptions, empty classes and inconsistencies when a property is reflexive or functional
   only through several inverse declarations (#883).
+- `classify` missed subsumptions and empty classes where the hypertableau's model was no model, such
+  as a subsumption through an endless chain of inverse successors (#896). Still missed, without a
+  sign beyond `unvalidatable`: such answers in an ontology where some axiom reads two or more steps
+  at once (#892), and some cases with nominals; the check cannot judge those models.
 - `classify` missed empty classes and subsumptions where blocking hid a successor that an inverse
   rule, a union or a maximum needed (#876, #877, #880). If such a recheck does not finish, the
   result now says `incomplete`.
@@ -137,13 +154,9 @@ do not change `completeness_guaranteed`.
 - `RUSTDL_SKIP_PROVEN_SEARCHES=1` (experimental): `classify` skips the search for classes whose
   saturation result is proved complete. Helps large ontologies with few other axioms
   (`RUSTDL_TRACE=1` counts them; they are not in `trusted_sat_refutations`).
-- `RUSTDL_WEDGE_DISTRUST_INVALID=1`: `classify`, `consistent`, `realize` and the queries check the
-  model behind a "not subsumed" or "consistent" answer of the hypertableau (the "wedge", a fast
-  reasoning engine) and let the main tableau decide if it fails; this finds answers otherwise
-  missed without a sign (#896). `=2` checks more, slowly (#892). Cuts (in `classify`, after 20 s
-  of retries) show as `incomplete`.
-- With it, a failed model is first repaired (`RUSTDL_WEDGE_INVALID_REPAIR=0` turns that off;
-  `repaired` in `wedge_block_validation` counts). `RUSTDL_WEDGE_DISTRUST_GAPS=1` also retries
+- `RUSTDL_WEDGE_DISTRUST_INVALID=2`: the model check that is now on by default looks further, slowly
+  (#892).
+- `RUSTDL_WEDGE_DISTRUST_GAPS=1`: beside the default check, `classify` and `subclass` also retry
   models that touch something the hypertableau leaves out (`=2` nominals, `=3` models that cannot be
   judged; `uncovered` counts them), for 2 s per run in all. Some nominal cases are still missed.
 - `RUSTDL_ID_SHALLOW_MATCHES=N`: the first quick searches for a class pair stop after `N` steps

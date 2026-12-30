@@ -1073,7 +1073,8 @@ pub use owl_dl_tableau::hyper::{HyperResult, SearchStats};
 pub use owl_dl_tableau::unencoded_chain_block_sats;
 pub use owl_dl_tableau::{
     WedgeBlockValidation, wedge_block_validate_enabled, wedge_block_validation,
-    wedge_distrust_gaps_enabled, wedge_distrust_invalid_enabled, wedge_distrust_unjudged_enabled,
+    wedge_distrust_gaps_enabled, wedge_distrust_invalid_enabled, wedge_distrust_stricter_enabled,
+    wedge_distrust_unjudged_enabled,
 };
 
 /// Per-class concept-satisfiability result from the hypertableau

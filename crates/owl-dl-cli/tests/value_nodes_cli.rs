@@ -37,7 +37,7 @@ const DEFAULT: &[(&str, &str)] = &[];
 /// anywhere blocking, the replay of a stored graph.
 const CLASSIFY: &[Env] = &[
     DEFAULT,
-    &[("RUSTDL_WEDGE_DISTRUST_INVALID", "1")],
+    &[("RUSTDL_WEDGE_DISTRUST_INVALID", "0")],
     &[("RUSTDL_WEDGE_DISTRUST_INVALID", "2")],
     &[("RUSTDL_CLASSIFY_TBOX_INDIVIDUALS", "1")],
     &[("RUSTDL_SHARED_MODEL", "1")],
@@ -46,7 +46,10 @@ const CLASSIFY: &[Env] = &[
         ("RUSTDL_WEDGE_CONSISTENCY", "0"),
     ],
     &[("RUSTDL_HYPER_DOUBLE_BLOCK", "0")],
-    &[("RUSTDL_SNAPSHOT_CAPTURE", "1")],
+    &[
+        ("RUSTDL_SNAPSHOT_CAPTURE", "1"),
+        ("RUSTDL_WEDGE_DISTRUST_INVALID", "0"),
+    ],
 ];
 const MAIN_TABLEAU: &[(&str, &str)] = &[("RUSTDL_WEDGE_CONSISTENCY", "0")];
 

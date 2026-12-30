@@ -1166,20 +1166,31 @@ fn warn_if_abox_blind(blind: bool) {
     }
 }
 
-/// #896: under `RUSTDL_WEDGE_DISTRUST_INVALID` the checked models are safe, so say how many
-/// were trusted without a verdict (`unvalidatable` in the JSON output).
+/// #896: how many models were trusted because the block check could not judge them
+/// (`unvalidatable` in the JSON output). Said only where the check found an invalid model, or
+/// a setting stricter than the default asks for more: one ontology in five has such a model,
+/// and nearly all of them are right.
 fn warn_if_models_unchecked() {
     let v = owl_dl_reasoner::wedge_block_validation();
     // What `RUSTDL_WEDGE_DISTRUST_GAPS=3` dropped and left undecided is reported as cut.
     // The consistency check's models are not dropped by it.
     let unchecked = v.unvalidatable.saturating_sub(v.unvalidatable_dropped);
-    if unchecked > 0 && owl_dl_reasoner::wedge_distrust_invalid_enabled() {
+    let stricter = owl_dl_reasoner::wedge_distrust_stricter_enabled();
+    if owl_dl_reasoner::wedge_distrust_invalid_enabled()
+        && mention_unchecked_models(unchecked, v.invalid, stricter)
+    {
         eprintln!(
             "\n⚠  NOT GUARANTEED COMPLETE: the block check could not judge {unchecked} \
              wedge model(s), which were trusted, so a subsumption or an unsatisfiable \
              class may be missing (#896)."
         );
     }
+}
+
+/// Nearly every model the check cannot judge is right, and one ontology in four has some. So they
+/// are mentioned only where another model was wrong or a stricter setting asks.
+fn mention_unchecked_models(unchecked: u64, invalid: u64, stricter: bool) -> bool {
+    unchecked > 0 && (invalid > 0 || stricter)
 }
 
 fn warn_if_tbox_individuals_unseeded(unseeded: u64) {
@@ -5069,6 +5080,25 @@ fn print_realization(r: &Realization) {
             continue;
         }
         println!("{individual}\t{}", leaves.join("\t"));
+    }
+}
+
+#[cfg(test)]
+mod unchecked_models_tests {
+    use super::mention_unchecked_models;
+
+    #[test]
+    fn unchecked_models_are_mentioned_beside_a_wrong_one_or_when_asked() {
+        for (unchecked, invalid, stricter, said) in [
+            (3, 0, false, false),
+            (3, 1, false, true),
+            (3, 0, true, true),
+            (0, 1, false, false),
+            (0, 1, true, false),
+        ] {
+            let got = mention_unchecked_models(unchecked, invalid, stricter);
+            assert_eq!(got, said, "{unchecked} {invalid} {stricter}");
+        }
     }
 }
 

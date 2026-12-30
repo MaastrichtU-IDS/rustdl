@@ -1061,7 +1061,7 @@ pub struct ClassificationStats {
     /// satisfiability classify took from a label-cache wedge `Sat` the block check
     /// counted invalid or unvalidatable. Diagnostic only; empty with the flag off.
     pub wedge_block_flagged_sat_classes: Vec<String>,
-    /// #896, with `RUSTDL_WEDGE_DISTRUST_INVALID=1` (0 otherwise): classes whose wedge
+    /// #896 (0 with `RUSTDL_WEDGE_DISTRUST_INVALID=0`): classes whose wedge
     /// label model was found not to be a model and was not used.
     pub wedge_invalid_classes: usize,
     /// #896: class pairs whose wedge countermodel was found not to be a model.

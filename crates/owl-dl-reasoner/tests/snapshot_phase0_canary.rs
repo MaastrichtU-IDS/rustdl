@@ -88,6 +88,9 @@ fn replay_returns_subsumed_on_horn_chain_with_flag_on() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let _guard = SetEnvGuard::set("RUSTDL_SNAPSHOT_CAPTURE", "1");
+    // The block check of the wedge's models (default ON since 0.9.0) leaves the snapshot path
+    // out: a replay would answer from a model that was never checked.
+    let _check_guard = SetEnvGuard::set("RUSTDL_WEDGE_DISTRUST_INVALID", "0");
     // The Phase 7 per-class label cache prunes non-subsumptions
     // *before* `subsumes_via_tableau` is called — bypassing the
     // snapshot-replay shortcut we want to exercise. Disable it for
@@ -154,6 +157,8 @@ fn replay_no_op_on_unsafe_ontology_with_flag_on() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let _guard = SetEnvGuard::set("RUSTDL_SNAPSHOT_CAPTURE", "1");
+    // As above: with the block check on, the snapshot path is not used.
+    let _check_guard = SetEnvGuard::set("RUSTDL_WEDGE_DISTRUST_INVALID", "0");
     // Same rationale as the Safe test: keep the label cache from
     // pruning probes before they hit `subsumes_via_tableau`.
     let _label_guard = SetEnvGuard::set("RUSTDL_LABEL_HEURISTIC", "0");

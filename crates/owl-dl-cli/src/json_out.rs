@@ -233,15 +233,15 @@ pub(crate) struct ClassifyJson {
     pub(crate) consistency_wedge_blocks_reverified: u64,
     /// #754, #765: also present with `RUSTDL_WEDGE_RECHECK_FLAGGED=1` for label exits,
     /// with counts of the main tableau retries. A retry cut marks the result incomplete.
-    /// #661 `RUSTDL_WEDGE_BLOCK_VALIDATE=1` alone reports the verdicts of the
-    /// diagnostic block check at every top-level hypertableau `Sat` of this run (classify's
-    /// wedge and the consistency wedge). `invalid` exits held a block whose unravelling
-    /// violates a clause, or a node of the unravelling that a clause fails at (a node the
-    /// wedge never expanded, `late1`), so the graph the `Sat` came from is not a model;
-    /// `unvalidatable` exits held a block or a clause the local check cannot decide (`truncated` of them ran out of the
-    /// check's step budget). A diagnostic, not part of `incomplete` (nothing was cut) and
-    /// not of `completeness_guaranteed`: it decides nothing (its cost can move a deadline cut on a
-    /// budget-truncated input), and `validated` is only as
+    /// #661, #896: the verdicts of the block check, which is on by default
+    /// (`RUSTDL_WEDGE_DISTRUST_INVALID=0` turns it off, and this field with it), at every top-level
+    /// hypertableau `Sat` of this run (classify's wedge and the consistency wedge). `invalid` exits
+    /// held a block whose unravelling violates a clause, or a node of the unravelling that a clause
+    /// fails at (a node the wedge never expanded, `late1`), so the graph the `Sat` came from is not
+    /// a model; `unvalidatable` exits held a block or a clause the local check cannot decide
+    /// (`truncated` of them ran out of the check's step budget). An `invalid` graph is not used as
+    /// evidence, an `unvalidatable` one is. The counts are not part of `completeness_guaranteed`,
+    /// and of `incomplete` only `distrusted.undecided` is; `validated` is only as
     /// good as the local check (`docs/known-limitations/wedge-trusted-sat-not-validated.md`).
     /// Added without a `schema_version` bump.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -516,8 +516,10 @@ pub(crate) struct WedgeBlockValidationJson {
     /// Exits under a clause set with a clause that reads a neighbour's class or counts
     /// neighbours; with none and star bodies, no subset block can be invalid.
     pub(crate) back_readable_exits: u64,
-    /// `classify` only: the classes it answered satisfiable from a label-cache wedge `Sat`
-    /// whose exit the check counted invalid or unvalidatable, so the answer for each class
+    /// `classify` only, and only with `RUSTDL_WEDGE_BLOCK_VALIDATE=1`,
+    /// `RUSTDL_WEDGE_RECHECK_FLAGGED=1`, `RUSTDL_WEDGE_DISTRUST_INVALID=2` or
+    /// `RUSTDL_WEDGE_DISTRUST_GAPS`: the classes it answered satisfiable from a label-cache wedge
+    /// `Sat` whose exit the check counted invalid or unvalidatable, so the answer for each class
     /// can be traced to its own exit (its unsat probe's `ProbeBy::WedgeSat`). A class answered
     /// another way is not listed, and neither is a pair: a non-subsumption refuted from a
     /// flagged label oracle (a label prune) is not traced here.
@@ -529,13 +531,13 @@ pub(crate) struct WedgeBlockValidationJson {
     pub(crate) changed: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) undecided: Option<usize>,
-    /// #896, `classify` with `RUSTDL_WEDGE_DISTRUST_INVALID` (`1` or `2`). It also turns
-    /// this whole object on, for `classify` and `consistent`. An `invalid` exit is then not
-    /// used as evidence. An `unvalidatable` one still is: that count is what remains
+    /// #896, `classify` unless `RUSTDL_WEDGE_DISTRUST_INVALID=0`. The check behind it is on by
+    /// default, and so is this whole object, for `classify` and `consistent`. An `invalid` exit is
+    /// then not used as evidence. An `unvalidatable` one still is: that count is what remains
     /// trusted without a check, and it does not set `incomplete`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) distrusted: Option<DistrustedModelsJson>,
-    /// #896, with `RUSTDL_WEDGE_DISTRUST_INVALID`: of `invalid`, the searches that found an
+    /// #896, unless `RUSTDL_WEDGE_DISTRUST_INVALID=0`: of `invalid`, the searches that found an
     /// answer once the blocks at fault were refused. Those were used and are not in
     /// `distrusted`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -560,14 +562,17 @@ pub(crate) struct DistrustedModelsJson {
     pub(crate) undecided: usize,
 }
 
-/// [`WedgeBlockValidationJson`] for this process, `None` with the flag off.
+/// [`WedgeBlockValidationJson`] for this process, `None` with the check and the diagnostics off.
 pub(crate) fn wedge_block_validation_json(
     stats: Option<&owl_dl_reasoner::ClassificationStats>,
 ) -> Option<WedgeBlockValidationJson> {
     let recheck = stats.filter(|_| owl_dl_reasoner::wedge_recheck_flagged_enabled());
     let distrust = owl_dl_reasoner::wedge_distrust_invalid_enabled();
-    let on = recheck.is_some() || distrust || owl_dl_reasoner::wedge_block_validate_enabled();
-    on.then(|| {
+    // The list can have thousands of classes, so not by default.
+    let list_flagged = recheck.is_some()
+        || owl_dl_reasoner::wedge_block_validate_enabled()
+        || owl_dl_reasoner::wedge_distrust_stricter_enabled();
+    (distrust || list_flagged).then(|| {
         let v = owl_dl_reasoner::wedge_block_validation();
         WedgeBlockValidationJson {
             sat_exits: v.sat_exits,
@@ -577,7 +582,9 @@ pub(crate) fn wedge_block_validation_json(
             truncated: v.truncated,
             not_star_exits: v.not_star_exits,
             back_readable_exits: v.back_readable_exits,
-            flagged_sat_classes: stats.map(|s| s.wedge_block_flagged_sat_classes.clone()),
+            flagged_sat_classes: stats
+                .filter(|_| list_flagged)
+                .map(|s| s.wedge_block_flagged_sat_classes.clone()),
             rechecked: recheck.map(|s| s.wedge_rechecked),
             changed: recheck.map(|s| s.wedge_changed),
             undecided: recheck.map(|s| s.wedge_undecided),
@@ -647,15 +654,15 @@ pub(crate) struct ConsistentJson {
     /// set. Diagnostic; 0 when none, or with `RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS=0`.
     /// Added without a `schema_version` bump.
     pub(crate) consistency_wedge_blocks_reverified: u64,
-    /// #661 `RUSTDL_WEDGE_BLOCK_VALIDATE=1` only (absent otherwise): the verdicts of the
-    /// diagnostic block check at every top-level hypertableau `Sat` of this run (classify's
-    /// wedge and the consistency wedge). `invalid` exits held a block whose unravelling
-    /// violates a clause, or a node of the unravelling that a clause fails at (a node the
-    /// wedge never expanded, `late1`), so the graph the `Sat` came from is not a model;
-    /// `unvalidatable` exits held a block or a clause the local check cannot decide (`truncated` of them ran out of the
-    /// check's step budget). A diagnostic, not part of `incomplete` (nothing was cut) and
-    /// not of `completeness_guaranteed`: it decides nothing (its cost can move a deadline cut on a
-    /// budget-truncated input), and `validated` is only as
+    /// #661, #896: the verdicts of the block check, which is on by default
+    /// (`RUSTDL_WEDGE_DISTRUST_INVALID=0` turns it off, and this field with it), at every top-level
+    /// hypertableau `Sat` of this run (classify's wedge and the consistency wedge). `invalid` exits
+    /// held a block whose unravelling violates a clause, or a node of the unravelling that a clause
+    /// fails at (a node the wedge never expanded, `late1`), so the graph the `Sat` came from is not
+    /// a model; `unvalidatable` exits held a block or a clause the local check cannot decide
+    /// (`truncated` of them ran out of the check's step budget). An `invalid` graph is not used as
+    /// evidence, an `unvalidatable` one is. The counts are not part of `completeness_guaranteed`,
+    /// and of `incomplete` only `distrusted.undecided` is; `validated` is only as
     /// good as the local check (`docs/known-limitations/wedge-trusted-sat-not-validated.md`).
     /// Added without a `schema_version` bump.
     #[serde(skip_serializing_if = "Option::is_none")]

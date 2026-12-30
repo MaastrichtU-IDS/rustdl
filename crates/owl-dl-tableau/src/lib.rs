@@ -9783,7 +9783,7 @@ pub fn wedge_block_validate_enabled() -> bool {
     std::env::var_os("RUSTDL_WEDGE_BLOCK_VALIDATE").is_some_and(|v| v == "1")
 }
 
-/// #896 `RUSTDL_WEDGE_DISTRUST_INVALID` (default OFF, `=1` or `=2` turns it on): do not use
+/// #896 `RUSTDL_WEDGE_DISTRUST_INVALID` (default ON, `=0` reverts, `=2` checks more): do not use
 /// a wedge `Sat` whose graph is found not to be a model as evidence. Every engine whose
 /// `Sat` would be trusted runs the check of [`wedge_block_validate_enabled`]. An *invalid*
 /// `Sat` then prunes nothing and refutes nothing: the main tableau decides within its
@@ -9792,14 +9792,14 @@ pub fn wedge_block_validate_enabled() -> bool {
 /// *unvalidatable* exit stays trusted and is counted.
 #[must_use]
 pub fn wedge_distrust_invalid_enabled() -> bool {
-    std::env::var_os("RUSTDL_WEDGE_DISTRUST_INVALID").is_some_and(|v| v == "1" || v == "2")
+    std::env::var_os("RUSTDL_WEDGE_DISTRUST_INVALID").is_none_or(|v| v != "0")
 }
 
-/// #896 `RUSTDL_WEDGE_DISTRUST_INVALID=2`: as `=1`, and where the block check has no answer,
-/// match the clauses on the unravelled graph (`hyper/unravel.rs`). It finds the #892 misses,
-/// at a price: a block can hide a nested witness from an ordinary `A ⊓ ∃r.(B ⊓ ∃s.C) ⊑ D`
-/// without costing an answer, and on `galen` that makes nearly every wedge graph invalid,
-/// so the main tableau is asked thousands of times.
+/// #896 `RUSTDL_WEDGE_DISTRUST_INVALID=2` (default OFF): as the default `=1`, and where the block
+/// check has no answer, match the clauses on the unravelled graph (`hyper/unravel.rs`). It finds
+/// the #892 misses, at a price: a block can hide a nested witness from an ordinary `A ⊓ ∃r.(B ⊓
+/// ∃s.C) ⊑ D` without costing an answer, and on `galen` that makes nearly every wedge graph
+/// invalid, so the main tableau is asked thousands of times.
 #[must_use]
 pub fn wedge_check_unravelling_enabled() -> bool {
     std::env::var_os("RUSTDL_WEDGE_DISTRUST_INVALID").is_some_and(|v| v == "2")
@@ -9847,6 +9847,14 @@ pub fn wedge_distrust_unjudged_enabled() -> bool {
 #[must_use]
 pub fn wedge_distrust_gaps_enabled() -> bool {
     wedge_distrust_gaps().is_some()
+}
+
+/// #896: whether more is checked than by default: `RUSTDL_WEDGE_DISTRUST_INVALID=2`, or
+/// [`wedge_distrust_gaps`] beside the check.
+#[must_use]
+pub fn wedge_distrust_stricter_enabled() -> bool {
+    wedge_check_unravelling_enabled()
+        || (wedge_distrust_invalid_enabled() && wedge_distrust_gaps_enabled())
 }
 
 /// #661: process-wide counts of [`wedge_block_validate_enabled`]'s verdicts. The CLI runs

@@ -423,43 +423,96 @@ fn a_key_that_comes_after_the_edges_counts() {
     assert!(!empty(&body, "Y"));
 }
 
+/// `from ⊑ to`, known only after a chain has grown by one role `steps` times: `from` gets
+/// `∃s.P₂`, `∃s.P₃`, and so on one after the other. All other facts are processed in between.
+fn late(from: &str, to: &str, steps: u32) -> String {
+    use std::fmt::Write as _;
+    let mut out = format!(
+        "SubObjectPropertyOf(ObjectPropertyChain(:t :t) :s)
+         SubObjectPropertyOf(ObjectPropertyChain(:s :t) :s)
+         SubClassOf(:{from} ObjectSomeValuesFrom(:t :P{from}1))
+         SubClassOf(ObjectSomeValuesFrom(:s :P{from}{steps}) :{to})"
+    );
+    for i in 1..steps {
+        let next = i + 1;
+        let _ = writeln!(
+            out,
+            "SubClassOf(:P{from}{i} ObjectSomeValuesFrom(:t :P{from}{next}))"
+        );
+    }
+    out
+}
+
+/// Sabotage: counting again only for a new partner, not for a new class that is counted, fails.
+#[test]
+fn a_filler_that_comes_under_the_qualifier_late_counts() {
+    let body = |sup: &str| {
+        format!(
+            "DisjointClasses(:C :D) SubClassOf(:D :E) SubClassOf(:X ObjectMaxCardinality(1 :r :E))
+             SubClassOf(:X ObjectSomeValuesFrom(:r :C)) SubClassOf(:X ObjectSomeValuesFrom(:r :D))
+             {}",
+            late("C", sup, 8)
+        )
+    };
+    assert!(!empty(&body("F"), "X"));
+    assert!(empty(&body("E"), "X"));
+}
+
+/// Large counts on few edges, and two fillers that may be the same with different counts.
+///
+/// Sabotage: taking each edge for one successor in the quick test, or the first filler of a
+/// group whatever it counts for, fails.
+#[test]
+fn a_few_edges_can_count_for_many() {
+    let pair = |most: u32| {
+        format!(
+            "DisjointClasses(:C :D) SubClassOf(:X ObjectMinCardinality(10 :r :C))
+             SubClassOf(:X ObjectMinCardinality(10 :r :D)) SubClassOf(:X ObjectMaxCardinality({most} :r))"
+        )
+    };
+    assert!(!empty(&pair(20), "X"));
+    assert!(empty(&pair(19), "X"));
+    let (one, three) = (
+        "ObjectSomeValuesFrom(:r :C)",
+        "ObjectMinCardinality(3 :r :D)",
+    );
+    for (first, second) in [(one, three), (three, one)] {
+        let body = |most: u32| {
+            format!(
+                "DisjointClasses(:E :F) SubClassOf(:C :E) SubClassOf(:D :E)
+                 SubClassOf(:X {first}) SubClassOf(:X {second})
+                 SubClassOf(:X ObjectMaxCardinality({most} :r))
+                 SubClassOf(:Y ObjectSomeValuesFrom(:r :F)) {}",
+                late("X", "Y", 8)
+            )
+        };
+        assert!(!empty(&body(4), "X"));
+        assert!(empty(&body(3), "X"), "{first} {second}");
+    }
+}
+
 /// `U` and `V` have the same disjoint classes when the first count looks at them, and become
 /// disjoint before the last successor of `X` is known.
 ///
 /// Sabotage: keeping the group of a filler whose classes change fails.
 #[test]
 fn fillers_that_become_disjoint_between_two_counts_count_apart() {
-    use std::fmt::Write as _;
-    // `from ⊑ to`, known after `steps` existentials.
-    let late = |from: &str, to: &str, steps: u32| {
-        let mut out = String::new();
-        let mut at = from.to_owned();
-        for i in 0..steps {
-            let next = if i + 1 == steps {
-                to.to_owned()
-            } else {
-                format!("{from}{to}{i}")
-            };
-            let _ = writeln!(
-                out,
-                "SubClassOf(:{at} ObjectSomeValuesFrom(:s :M{next})) \
-                 SubClassOf(ObjectSomeValuesFrom(:s :M{next}) :{next})"
-            );
-            at = next;
-        }
-        out
-    };
+    let some = |c: &str, t: &str| format!("SubClassOf(:{c} ObjectSomeValuesFrom(:r :{t}))\n");
     let body = |last: &str| {
-        format!(
-            "DisjointClasses(:G :W1 :W2) DisjointClasses(:K1 :K2)
-             SubClassOf(:U :G) SubClassOf(:V :G) SubClassOf(:X ObjectMaxCardinality(3 :r))
-             SubClassOf(:X ObjectSomeValuesFrom(:r :U)) SubClassOf(:X ObjectSomeValuesFrom(:r :V))
-             SubClassOf(:X ObjectSomeValuesFrom(:r :W1))
-             SubClassOf(:Last ObjectSomeValuesFrom(:r :{last})) {} {} {}",
-            late("U", "K1", 3),
-            late("V", "K2", 3),
-            late("X", "Last", 9)
-        )
+        [
+            "DisjointClasses(:G :W0 :W1 :W2) DisjointClasses(:K1 :K2)
+             SubClassOf(:U :G) SubClassOf(:V :G) SubClassOf(:X ObjectMaxCardinality(4 :r))"
+                .to_owned(),
+            ["U", "V", "W0"].map(|t| some("X", t)).concat(),
+            some("First", "W1") + &some("Last", last),
+            late("U", "K1", 8) + &late("V", "K2", 8),
+            // `X` gets `First`, then `Last`.
+            late("X", "First", 3) + "SubClassOf(ObjectSomeValuesFrom(:s :PX16) :Last)\n",
+            (3..16)
+                .map(|i| format!("SubClassOf(:PX{i} ObjectSomeValuesFrom(:t :PX{}))\n", i + 1))
+                .collect(),
+        ]
+        .concat()
     };
     assert!(!empty(&body("W1"), "X"));
     assert!(empty(&body("W2"), "X"));

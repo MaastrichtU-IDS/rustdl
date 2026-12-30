@@ -3121,9 +3121,8 @@ fn probe_says_inconsistent(
     // A layer-3 give-up keeps the old answer, as everywhere else in this probe.
     // #918: a check for reasoning by cases is needed only while consistency rests on the
     // wedge's `Sat`.
-    let split = prepared.wedge_sat_only_case_split && crate::consistency_trusted_wedge_marked();
-    let counting =
-        split || (prepared.wedge_sat_skips_data_counting && !prepared.wedge_sat_only_case_split);
+    let split = prepared.wedge_sat_only_case_split() && crate::consistency_trusted_wedge_marked();
+    let counting = split || prepared.wedge_data_check == crate::WedgeDataCheck::Count;
     if unsatisfiable_idxs.is_empty() && !incomplete_evidence && !extra_admission && !counting {
         return false;
     }
@@ -8712,7 +8711,7 @@ EquivalentClasses(:C1 ObjectSomeValuesFrom(:r0 :C4))
         let reported = ReportedClasses::collect(&internal);
         for past in [false, true] {
             let mut prepared = PreparedOntology::from_internal(internal.clone()).expect("prepare");
-            assert!(prepared.wedge_sat_only_case_split);
+            assert!(prepared.wedge_sat_only_case_split());
             prepared.set_hard_deadline(past.then(std::time::Instant::now));
             crate::mark_consistency_trusted_wedge();
             let mut stats = ClassificationStats::default();

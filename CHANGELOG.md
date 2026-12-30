@@ -146,6 +146,12 @@ All notable changes to rustdl are documented here. Format is based on
   inclusion or disjointness, an object property value or disjoint classes turned it off, also where
   the key makes the ontology inconsistent and everything is entailed. That is now found. Otherwise
   the answer is `unknown`, and `dropped` (in Python `probe_dropped`) names the axiom.
+- `justify` and `repair` find everything entailed, and show the rule, when an ontology is inconsistent
+  because of a SWRL rule. For `subclass`, `equivalent`, `disjoint` and `unsat` they said "not entailed".
+- `justify` and `repair` use the told lists of a data property's values also when one of the lists
+  has values of several datatypes, which rustdl drops as an axiom. They said "not entailed" where the
+  lists leave no value that could refute the query.
+- The note about the universal role names both `owl:topObjectProperty` and `owl:topDataProperty`.
 - `classify --saturation-only` could leave out a subsumption that follows from a union, and which one
   changed from run to run. If several unions rule out the same pair of classes (`A ⊑ B ⊔ C`,
   `B ⊑ A ⊔ D`, with `A ⊓ B` empty), the saturation engine took that into account for only one of

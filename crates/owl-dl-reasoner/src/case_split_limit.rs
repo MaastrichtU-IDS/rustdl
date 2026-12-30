@@ -96,7 +96,7 @@ pub(crate) fn within(
 
 #[cfg(test)]
 mod tests {
-    use super::{Duration, Instant, OPEN, passed, run, search, within};
+    use super::{Duration, Instant, passed, run, search, within};
     use crate::justify::{Entailment, PreparedJustifier, find_all_justifications_reporting};
     use crate::{QueryStats, classify, diagnose, is_consistent_with_stats};
     use horned_owl::io::ParserConfiguration;

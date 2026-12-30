@@ -19,8 +19,8 @@ All notable changes to rustdl are documented here. Format is based on
 - Experimental, off by default: `RUSTDL_SAT_UNION=1` makes the saturation engine rule out members of
   a union (`C ⊑ D₁ ⊔ D₂`, also from domains, ranges and covering axioms), by a clash or by trying the case.
   It turns on what `RUSTDL_SAT_INVERSE=1` does as well, and also helps ontologies without inverse roles.
-  On full Uberon, `classify --saturation-only` then finds 165 of the 169 subsumptions and 486 of the
-  495 empty classes it misses, for about 8 minutes of CPU and 3.1 GB. It keeps to the same
+  On full Uberon, `classify --saturation-only` then finds all 169 subsumptions and 495 empty
+  classes it misses without it and the three counting and union rules below, for about 9 minutes of CPU and 3.1 GB. It keeps to the same
   time limit and bounds. If it stops early, or if the ontology is so large that it splits
   unions only for the classes and not for their successors, a note and the new `saturation_union_cuts` of the
   JSON outputs say so. It does not change `completeness_guaranteed`.
@@ -82,7 +82,8 @@ All notable changes to rustdl are documented here. Format is based on
 - `RUSTDL_WEDGE_DISTRUST_INVALID=1` (off by default) stops `classify`, `consistent`,
   `realize` and the queries from trusting a hypertableau model that fails the block check.
   The main tableau decides instead, and a cut is reported as `incomplete`. This finds
-  subsumptions and empty classes that are otherwise missed without a sign (#896). `=2`
+  subsumptions and empty classes that are otherwise missed without a sign (#896). In
+  `classify` the retries that fail get 20 s in all, also in a run without any time limit. `=2`
   also checks models the block check cannot judge (#892), which can be slow. Ontologies
   with nominals can still lose answers at either level. Before the main tableau is asked,
   the hypertableau searches once more, with a limit, without the blocks that broke its
@@ -91,12 +92,81 @@ All notable changes to rustdl are documented here. Format is based on
   turns this off). `repaired` in `wedge_block_validation` counts those. The check itself no longer
   matches the domain and range axioms of every property at every node. The text output of
   `classify` now also says how many models the check could not judge.
+- `RUSTDL_WEDGE_DISTRUST_GAPS=1` (off by default, used with `RUSTDL_WEDGE_DISTRUST_INVALID`)
+  also lets the main tableau decide where the hypertableau's model touches something that
+  its clauses leave out, such as an axiom with too many cases or a data range. `=2` adds
+  nominals, `=3` also models that the block check cannot judge. These retries get 2 s per
+  run in all, also in a run without any time limit; what is not decided by then is reported as `incomplete`, and the text output of
+  `classify` says so in a line of its own. `uncovered` in `wedge_block_validation` counts
+  those models.
+- `RUSTDL_ID_SHALLOW_MATCHES=N` (off by default): the first, shallow searches for a class
+  pair end after `N` clause matches instead of 5 ms, so the machine's load no longer
+  chooses which of these searches answers. The limits per pair and per run still count time.
 
 ### Fixed
+- `data_case_split_risk` is now also set where a class condition counts data values, such as
+  `SubClassOf(DataMaxCardinality(0 :d K) :T)` or `SubClassOf(DataMinCardinality(1 :d K) :T)`,
+  and something else in the ontology limits or demands values of `:d`; also where
+  `DataMaxCardinality(n :d K)` is one member of a union, a filler, or a superclass of a
+  complex class; and where `DataMinCardinality(n :d K)` stands in such a place, or holds of an
+  individual, and something follows from having any value of `:d` or limits its values to
+  another range. `classify` can miss subclasses there, and gave no sign of it.
+- `subclass`, `sat` and the pairs that `classify` tests in the tableau now find what follows from a
+  data value that only a count demands: `U ⊑ ≥1 d.K` with `≥1 d ⊑ T`, a domain on a
+  super-property of `d`, or `∃d.K ⊑ T`. The tableau makes no node for such a value, so these rules
+  did not fire. This also held where the count is `=n`, or one case of a union.
+  A `∀d.J` or a range `J` that holds beside the count is read as well: `U ⊑ ≥1 d.[0,9]`,
+  `U ⊑ ∀d.[0,1]` and `∃d.[0,1] ⊑ T` give `U ⊑ T`.
+- `property-hierarchy` names two more causes of missing inclusions in `structural_gaps`: a chain that can
+  run along a single edge (`r ∘ r⁻ ∘ r ⊑ s` gives `r ⊑ s`; `object-chain-loop`), and a domain or range
+  that is empty by its form, such as `A ⊓ B` with an empty `B` (`object-empty-property`,
+  `data-empty-property`). `docs/known-limitations/property-hierarchy-silent-misses.md` lists what
+  it still cannot name.
+- The JSON of `sat-expr`, `subclass-expr` and `instances-expr` has the field `dropped`, as the other
+  outputs do: the axioms that rustdl could not use, by kind, those of the query included.
+  Before, only a warning on stderr said so.
+- `justify --laconic` and the JSON of `justify` and `prove` keep a `DisjointUnion` that has one
+  member (`DisjointUnion(A B B)`, or `owl:disjointUnionOf` with one class in RDF). It says `A ≡ B` and is
+  written that way. Before, the justification in the JSON was an empty ontology.
+- `individuals` (Python: `same_individuals`, `different_individuals`) reports an inconsistent ontology
+  as an error, as the other commands do. It checked the ontology only after its own search had found a
+  pair, so it printed empty lists for many inconsistent ontologies, and could list a pair as both the same
+  and different when a rule or a functional property had merged it. The check now runs for every
+  answer. If the search found nothing, each step of the check has two seconds
+  (`RUSTDL_QUERY_LAZY_CONSISTENCY_MS`); if it does not finish, `consistency_undetermined` says so.
+- `justify` and `repair` decide `subdata-property`, `equiv-data-property` and `disjoint-data-property`
+  for every value (#917). They tested the value 0 only. An axiom about that value, such as
+  `SubClassOf(DataHasValue(p 0) DataHasValue(q 0))`, was reported to entail `p ⊑ q`, and an inclusion
+  or a disjointness that is in the ontology was reported as "not entailed" if the range of `p` excludes 0
+  or `p` has no values. If the answer needs reasoning by cases over data values that rustdl does not do,
+  it is now `unknown`, with exit code 3 and the new `data_values_undecided` in the JSON and in Python. `p ⊑ owl:topDataProperty`
+  holds in every ontology, so its justification is empty.
+- `justify` and `repair` no longer answer "not entailed" if a check lost an axiom because of the axioms
+  that it adds to ask the query. A `HasKey` is used only beside assertions, so a query about property
+  inclusion or disjointness, an object property value or disjoint classes turned it off, also where
+  the key makes the ontology inconsistent and everything is entailed. That is now found. Otherwise
+  the answer is `unknown`, and `dropped` (in Python `probe_dropped`) names the axiom.
 - `classify --saturation-only` could leave out a subsumption that follows from a union, and which one
   changed from run to run. If several unions rule out the same pair of classes (`A ⊑ B ⊔ C`,
   `B ⊑ A ⊔ D`, with `A ⊓ B` empty), the saturation engine took that into account for only one of
   them. `classify` without that option normally found the subsumption with its other engines.
+- The saturation engine reads `ObjectMinCardinality(n R B)`, `n ≥ 2`, as one operand of a left side:
+  `SubClassOf(ObjectIntersectionOf(A ObjectMinCardinality(2 R B)) C)`, and definitions. Before, it left
+  out the whole axiom, so `--saturation-only` missed what follows (three subsumptions in Uberon).
+- The saturation engine uses a told `ObjectMaxCardinality(k R E)` (also from an exact cardinality): a class that
+  must have more than `k` successors there is empty. It adds up the successors that minimum
+  cardinalities and existentials give in classes that are known to be disjoint. This finds nine empty
+  classes in Uberon with `RUSTDL_SAT_UNION=1`. `RUSTDL_SAT_DISTINCT_MIN=0` turns it off, with
+  the counting that was there before. Data properties are left out. If the counting stops at a
+  bound, a note and the new `saturation_count_cuts` of the JSON outputs say so.
+- One cardinality or one functional property anywhere made the saturation engine join role chains
+  the slow way in the whole ontology: with 400 levels, 12 seconds instead of one. It no longer does.
+- `prove` shows the axioms behind an entailment if its step proof has a step that it cannot derive.
+  Before, it showed the proof with the gap, marked `(unproved)`. If the search for them gives up, it still does.
+- The saturation engine gives a class in a union what all members of the union have in common:
+  `C ⊑ D₁ ⊔ D₂`, `D₁ ⊑ E`, `D₂ ⊑ E` gives `C ⊑ E`, also for `E` such as `∃R.F` where an axiom asks for
+  it. Members that are known to be empty do not count. A union with a member that is not a
+  named class is still left to the other engines.
 - The saturation engine reads `DisjointUnion(A B C)`: `B ⊑ A`, `C ⊑ A`, that `B` and `C` are disjoint, and
   that all of `A` is in one of them. Before, only the other engines did, so
   `--saturation-only` left these out. Members that are not named classes are still left to the others.
@@ -168,6 +238,13 @@ All notable changes to rustdl are documented here. Format is based on
   bounds. A converted axiom that is written back, as in `prove --json`, shows an exact
   cardinality as one again, not as an intersection of a minimum and a maximum; with a further
   conjunct on each level that text still doubles (`nonsimple-encode`) (#900).
+- Wrong answers for data properties next to an axiom that limits the individuals (#915). An axiom about
+  `owl:Thing`, such as `owl:Thing ⊑ {a}`, was also applied to the values of data properties, as if a
+  literal were an individual. A class with two different values was then unsatisfiable, and
+  an individual with two different values made the ontology inconsistent. `sat`, `subclass`, `classify`,
+  `consistent` and `realize` were all affected, by default. It took a nominal or another axiom that
+  bounds the number of individuals. Ranges, facets, counts, functional and disjoint data
+  properties act on values as before.
 
 ### Performance
 - Saturation is faster on ontologies with many role-chain, transitive-role or

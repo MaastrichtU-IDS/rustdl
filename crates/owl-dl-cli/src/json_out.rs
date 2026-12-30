@@ -7,8 +7,8 @@ use anyhow::{Result, bail};
 use horned_owl::curie::PrefixMapping;
 use horned_owl::io::ofn::writer::write as write_ofn;
 use horned_owl::model::{
-    Build, ClassExpression, Component, Individual, MutableOntology, NamedIndividual, RcStr,
-    SubClassOf,
+    Build, ClassExpression, Component, EquivalentClasses, Individual, MutableOntology,
+    NamedIndividual, RcStr, SubClassOf,
 };
 use horned_owl::ontology::component_mapped::RcComponentMappedOntology;
 use horned_owl::ontology::set::SetOntology;
@@ -456,6 +456,10 @@ pub(crate) struct ClassifyJson {
     /// Added without a `schema_version` bump.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) saturation_union_cuts: Option<UnionCutsJson>,
+    /// Absent unless it is above zero: see [`count_cuts_json`].
+    /// Added without a `schema_version` bump.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) saturation_count_cuts: Option<u64>,
 }
 
 /// `shared_model` in `classify --json` (`RUSTDL_SHARED_MODEL=1`).
@@ -534,6 +538,12 @@ pub(crate) struct WedgeBlockValidationJson {
     /// `distrusted`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) repaired: Option<u64>,
+    /// #896, with `RUSTDL_WEDGE_DISTRUST_GAPS`: exits that did not count as `invalid` and
+    /// were not trusted all the same, because the graph touches something the wedge's
+    /// clauses leave out, or at `=3` because the check could not judge it. So each is in
+    /// `validated` or `unvalidatable` too, and its class or pair in `distrusted`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) uncovered: Option<u64>,
 }
 
 /// #896: what `classify` did about wedge models that are not models.
@@ -575,6 +585,8 @@ pub(crate) fn wedge_block_validation_json(
                 undecided: s.wedge_invalid_undecided,
             }),
             repaired: distrust.then_some(v.repaired),
+            uncovered: (distrust && owl_dl_reasoner::wedge_distrust_gaps_enabled())
+                .then_some(v.uncovered),
         }
     })
 }
@@ -727,6 +739,10 @@ pub(crate) struct ConsistentJson {
     /// Added without a `schema_version` bump.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) saturation_union_cuts: Option<UnionCutsJson>,
+    /// Absent unless it is above zero: see [`count_cuts_json`].
+    /// Added without a `schema_version` bump.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) saturation_count_cuts: Option<u64>,
 }
 
 /// One entry of `VerifyElJson::violations`.
@@ -903,6 +919,10 @@ pub(crate) struct RealizeJson {
     /// Added without a `schema_version` bump.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) saturation_union_cuts: Option<UnionCutsJson>,
+    /// Absent unless it is above zero: see [`count_cuts_json`].
+    /// Added without a `schema_version` bump.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) saturation_count_cuts: Option<u64>,
 }
 
 // `struct_excessive_bools`: each bool is a field of the published JSON schema.
@@ -974,6 +994,10 @@ pub(crate) struct DisjointJson {
     /// Added without a `schema_version` bump.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) saturation_union_cuts: Option<UnionCutsJson>,
+    /// Absent unless it is above zero: see [`count_cuts_json`].
+    /// Added without a `schema_version` bump.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) saturation_count_cuts: Option<u64>,
 }
 
 // `struct_excessive_bools`: each bool is a field of the published JSON schema.
@@ -1042,6 +1066,11 @@ pub(crate) struct SatExprJson {
     pub(crate) unencoded_chain_block_sats: u64,
     pub(crate) no_verdict: bool,
     pub(crate) satisfiable: bool,
+    /// The axioms conversion dropped, by kind, the query expression's included
+    /// (`CeVerdict::dropped`), as in the other outputs. Non-empty means the answer was computed
+    /// without them, so `satisfiable: true` may be wrong; it voids `completeness_guaranteed`. Also a stderr
+    /// warning. Added without a `schema_version` bump.
+    pub(crate) dropped: BTreeMap<String, u64>,
     /// #543: the ontology uses a universal role (`owl:topObjectProperty`, a property
     /// above it, or `owl:topDataProperty` outside the super-property position) where its
     /// semantics could change this answer. rustdl treats it as an ordinary property:
@@ -1065,6 +1094,10 @@ pub(crate) struct SatExprJson {
     /// Added without a `schema_version` bump.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) saturation_union_cuts: Option<UnionCutsJson>,
+    /// Absent unless it is above zero: see [`count_cuts_json`].
+    /// Added without a `schema_version` bump.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) saturation_count_cuts: Option<u64>,
 }
 
 // `struct_excessive_bools`: each bool is a field of the published JSON schema.
@@ -1133,6 +1166,11 @@ pub(crate) struct SubclassExprJson {
     pub(crate) unencoded_chain_block_sats: u64,
     pub(crate) no_verdict: bool,
     pub(crate) entailed: bool,
+    /// The axioms conversion dropped, by kind, the query expression's included
+    /// (`CeVerdict::dropped`), as in the other outputs. Non-empty means the answer was computed
+    /// without them, so `entailed: false` may be wrong; it voids `completeness_guaranteed`. Also a stderr
+    /// warning. Added without a `schema_version` bump.
+    pub(crate) dropped: BTreeMap<String, u64>,
     /// #543: the ontology uses a universal role (`owl:topObjectProperty`, a property
     /// above it, or `owl:topDataProperty` outside the super-property position) where its
     /// semantics could change this answer. rustdl treats it as an ordinary property:
@@ -1156,6 +1194,10 @@ pub(crate) struct SubclassExprJson {
     /// Added without a `schema_version` bump.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) saturation_union_cuts: Option<UnionCutsJson>,
+    /// Absent unless it is above zero: see [`count_cuts_json`].
+    /// Added without a `schema_version` bump.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) saturation_count_cuts: Option<u64>,
 }
 
 // `struct_excessive_bools`: each bool is a field of the published JSON schema.
@@ -1207,6 +1249,11 @@ pub(crate) struct InstancesExprJson {
     /// without a `schema_version` bump.
     pub(crate) unencoded_chain_block_sats: u64,
     pub(crate) instances: Vec<String>,
+    /// The axioms conversion dropped, by kind, the query expression's included
+    /// (`CeInstances::dropped`), as in the other outputs. Non-empty means the answer was computed
+    /// without them, so an instance may be missing; it voids `completeness_guaranteed`. Also a stderr
+    /// warning. Added without a `schema_version` bump.
+    pub(crate) dropped: BTreeMap<String, u64>,
     /// #543: the ontology uses a universal role (`owl:topObjectProperty`, a property
     /// above it, or `owl:topDataProperty` outside the super-property position) where its
     /// semantics could change this answer. rustdl treats it as an ordinary property:
@@ -1230,6 +1277,10 @@ pub(crate) struct InstancesExprJson {
     /// Added without a `schema_version` bump.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) saturation_union_cuts: Option<UnionCutsJson>,
+    /// Absent unless it is above zero: see [`count_cuts_json`].
+    /// Added without a `schema_version` bump.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) saturation_count_cuts: Option<u64>,
 }
 
 #[must_use]
@@ -1237,6 +1288,7 @@ pub(crate) fn build_sat_expr_json(v: &owl_dl_reasoner::CeVerdict) -> SatExprJson
     SatExprJson {
         saturation_inverse_cuts: inverse_cuts_json(),
         saturation_union_cuts: union_cuts_json(),
+        saturation_count_cuts: count_cuts_json(),
         schema_version: SCHEMA_VERSION,
         universal_role_ordinary: v.universal_role_ordinary(),
         data_case_split_risk: v.data_case_split_risk(),
@@ -1249,6 +1301,7 @@ pub(crate) fn build_sat_expr_json(v: &owl_dl_reasoner::CeVerdict) -> SatExprJson
         unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
         no_verdict: v.no_verdict(),
         satisfiable: v.holds(),
+        dropped: v.dropped().by_kind().clone(),
     }
 }
 
@@ -1257,6 +1310,7 @@ pub(crate) fn build_subclass_expr_json(v: &owl_dl_reasoner::CeVerdict) -> Subcla
     SubclassExprJson {
         saturation_inverse_cuts: inverse_cuts_json(),
         saturation_union_cuts: union_cuts_json(),
+        saturation_count_cuts: count_cuts_json(),
         schema_version: SCHEMA_VERSION,
         universal_role_ordinary: v.universal_role_ordinary(),
         data_case_split_risk: v.data_case_split_risk(),
@@ -1269,6 +1323,7 @@ pub(crate) fn build_subclass_expr_json(v: &owl_dl_reasoner::CeVerdict) -> Subcla
         unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
         no_verdict: v.no_verdict(),
         entailed: v.holds(),
+        dropped: v.dropped().by_kind().clone(),
     }
 }
 
@@ -1279,6 +1334,7 @@ pub(crate) fn build_instances_expr_json(r: &owl_dl_reasoner::CeInstances) -> Ins
     InstancesExprJson {
         saturation_inverse_cuts: inverse_cuts_json(),
         saturation_union_cuts: union_cuts_json(),
+        saturation_count_cuts: count_cuts_json(),
         schema_version: SCHEMA_VERSION,
         universal_role_ordinary: r.universal_role_ordinary(),
         data_case_split_risk: r.data_case_split_risk(),
@@ -1291,6 +1347,7 @@ pub(crate) fn build_instances_expr_json(r: &owl_dl_reasoner::CeInstances) -> Ins
         no_verdict: r.no_verdict(),
         unencoded_chain_block_sats: r.unencoded_chain_block_sats(),
         instances,
+        dropped: r.dropped().by_kind().clone(),
     }
 }
 
@@ -1358,6 +1415,7 @@ pub(crate) fn build_classify_json(
     ClassifyJson {
         saturation_inverse_cuts: inverse_cuts_json(),
         saturation_union_cuts: union_cuts_json(),
+        saturation_count_cuts: count_cuts_json(),
         schema_version: SCHEMA_VERSION,
         universal_role_ordinary: stats.universal_role_ordinary && !stats.inconsistent,
         data_case_split_risk: stats.data_case_split_risk && !stats.inconsistent,
@@ -1421,6 +1479,7 @@ pub(crate) fn parse_timed_out_classify_json() -> ClassifyJson {
     ClassifyJson {
         saturation_inverse_cuts: inverse_cuts_json(),
         saturation_union_cuts: union_cuts_json(),
+        saturation_count_cuts: count_cuts_json(),
         schema_version: SCHEMA_VERSION,
         universal_role_ordinary: false,
         data_case_split_risk: false,
@@ -1514,6 +1573,13 @@ fn union_cuts_json() -> Option<UnionCutsJson> {
     })
 }
 
+/// How many saturations of this run stopped at a bound while they counted the successors of a
+/// class that are provably distinct. What they derived holds, but what needs a `≥n`, or a `≤n`
+/// that is broken, may be missing, unless another engine found it. Not part of `incomplete`.
+fn count_cuts_json() -> Option<u64> {
+    Some(owl_dl_reasoner::saturation_count_cuts()).filter(|&n| n > 0)
+}
+
 /// `(incomplete, prep_timed_out, conversion_timed_out)`: something was cut anywhere
 /// (a deadline, the node cap, the decision-depth limit, a `NoVerdict` or a tail skip:
 /// see `ClassifyJson::incomplete`), a deadline fired during preparation, and one fired
@@ -1550,6 +1616,7 @@ pub(crate) fn build_consistent_json(
     ConsistentJson {
         saturation_inverse_cuts: inverse_cuts_json(),
         saturation_union_cuts: union_cuts_json(),
+        saturation_count_cuts: count_cuts_json(),
         schema_version: SCHEMA_VERSION,
         universal_role_ordinary,
         data_case_split_risk,
@@ -1628,6 +1695,7 @@ pub(crate) fn build_realize_json(
     RealizeJson {
         saturation_inverse_cuts: inverse_cuts_json(),
         saturation_union_cuts: union_cuts_json(),
+        saturation_count_cuts: count_cuts_json(),
         schema_version: SCHEMA_VERSION,
         universal_role_ordinary,
         data_case_split_risk,
@@ -1724,6 +1792,10 @@ pub(crate) struct PropHierJson {
     /// Added without a `schema_version` bump.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) saturation_union_cuts: Option<UnionCutsJson>,
+    /// Absent unless it is above zero: see [`count_cuts_json`].
+    /// Added without a `schema_version` bump.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) saturation_count_cuts: Option<u64>,
 }
 
 fn side(c: &PropertyClassification) -> PropHierSide {
@@ -1756,6 +1828,7 @@ pub(crate) fn build_prophier_json(
     PropHierJson {
         saturation_inverse_cuts: inverse_cuts_json(),
         saturation_union_cuts: union_cuts_json(),
+        saturation_count_cuts: count_cuts_json(),
         schema_version: SCHEMA_VERSION,
         universal_role_ordinary,
         data_case_split_risk,
@@ -1799,6 +1872,7 @@ pub(crate) fn build_disjoint_json(
     DisjointJson {
         saturation_inverse_cuts: inverse_cuts_json(),
         saturation_union_cuts: union_cuts_json(),
+        saturation_count_cuts: count_cuts_json(),
         schema_version: SCHEMA_VERSION,
         universal_role_ordinary,
         data_case_split_risk,
@@ -1821,10 +1895,10 @@ pub(crate) fn build_disjoint_json(
 pub(crate) struct IndividualsJson {
     pub(crate) schema_version: u32,
     pub(crate) incomplete: bool,
-    /// #369: the answer was positive and the KB's consistency stayed
-    /// undetermined (the consistency wedge stalled or was cut), so it may be the
-    /// vacuous answer of an inconsistent KB. Separate from `incomplete`; not a
-    /// give-up. A KB found inconsistent is an error instead.
+    /// #369: the KB's consistency stayed undetermined (the consistency wedge stalled or
+    /// was cut), so this may be the answer of an inconsistent KB, where every pair is the
+    /// same and different. Checked for an empty answer too. Separate from `incomplete`;
+    /// not a give-up. A KB found inconsistent is an error instead.
     pub(crate) consistency_undetermined: bool,
     /// #462/#475: a probe ended in `NoVerdict` as an internal limit, likely a reasoner
     /// bug (#449): a probe with NO deadline, or one whose deterministic saturation
@@ -1832,10 +1906,8 @@ pub(crate) struct IndividualsJson {
     /// on stderr and exits 3. It does NOT mean "any `NoVerdict`": on a budgeted probe that
     /// did not stall, a `NoVerdict` is the routine decision-depth cut (#288) and sets
     /// only `incomplete`. A SEPARATE field from `incomplete` (#395), which is set too for
-    /// a probe of the answer. #493: where the command runs the #369 lazy consistency
-    /// check after a positive answer, a stall of that check's own probe sets this field
-    /// with `consistency_undetermined` instead (the answer itself was decided); the
-    /// light route's opt-in tail is not covered.
+    /// a probe of the answer. #493: a stall of the #369 consistency check's own probe sets
+    /// this field with `consistency_undetermined` instead (the answer itself was decided).
     pub(crate) no_verdict: bool,
     pub(crate) same_groups: Vec<Vec<String>>,
     pub(crate) different_pairs: Vec<[String; 2]>,
@@ -1866,6 +1938,10 @@ pub(crate) struct IndividualsJson {
     /// Added without a `schema_version` bump.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) saturation_union_cuts: Option<UnionCutsJson>,
+    /// Absent unless it is above zero: see [`count_cuts_json`].
+    /// Added without a `schema_version` bump.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) saturation_count_cuts: Option<u64>,
 }
 
 #[must_use]
@@ -1900,6 +1976,7 @@ pub(crate) fn build_individuals_json(
     IndividualsJson {
         saturation_inverse_cuts: inverse_cuts_json(),
         saturation_union_cuts: union_cuts_json(),
+        saturation_count_cuts: count_cuts_json(),
         schema_version: SCHEMA_VERSION,
         universal_role_ordinary,
         data_case_split_risk,
@@ -1972,6 +2049,10 @@ pub(crate) struct PropertyValuesJson {
     /// Added without a `schema_version` bump.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) saturation_union_cuts: Option<UnionCutsJson>,
+    /// Absent unless it is above zero: see [`count_cuts_json`].
+    /// Added without a `schema_version` bump.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) saturation_count_cuts: Option<u64>,
 }
 
 #[must_use]
@@ -2002,6 +2083,7 @@ pub(crate) fn build_property_values_json(
     PropertyValuesJson {
         saturation_inverse_cuts: inverse_cuts_json(),
         saturation_union_cuts: union_cuts_json(),
+        saturation_count_cuts: count_cuts_json(),
         schema_version: SCHEMA_VERSION,
         universal_role_ordinary,
         data_case_split_risk,
@@ -2031,6 +2113,10 @@ pub(crate) struct JustifyJson {
     /// probe (`=0`) may. Implies `incomplete`, but not that the depth cut caused the
     /// give-up. Only instance checks set it; another check's depth limit is `no_verdict`.
     pub(crate) depth_capped: bool,
+    /// #917: a data property query stayed open because its values may need reasoning by
+    /// cases (`JustifyOutcome::data_values_undecided`). Implies `incomplete`; a larger
+    /// budget does not help. Added without a `schema_version` bump.
+    pub(crate) data_values_undecided: bool,
     pub(crate) enumeration_complete: bool,
     pub(crate) minimal: bool, // all justifications minimal_guaranteed
     pub(crate) laconic: bool,
@@ -2081,6 +2167,10 @@ pub(crate) struct JustifyJson {
     /// Added without a `schema_version` bump.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) saturation_union_cuts: Option<UnionCutsJson>,
+    /// Absent unless it is above zero: see [`count_cuts_json`].
+    /// Added without a `schema_version` bump.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) saturation_count_cuts: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -2093,11 +2183,20 @@ pub(crate) struct JustificationJson {
 /// anti-fabrication), written with the SOURCE ontology's `PrefixMapping` so
 /// prefixes round-trip on reparse. Shared by `justify --json`'s
 /// per-justification rendering and `prove --json`'s per-node/fallback
-/// rendering.
+/// rendering. RDF can hold a `DisjointUnion(C D)` with the one member `D`. OFN cannot, and
+/// the writer leaves it out, so it is written as what it says: `EquivalentClasses(C D)`.
 fn axioms_to_ofn_doc(axioms: &[Component<RcStr>], pm: &PrefixMapping) -> String {
     let mut so: SetOntology<RcStr> = SetOntology::new();
     for ax in axioms {
-        so.insert(ax.clone());
+        so.insert(match ax {
+            Component::DisjointUnion(du) if du.1.len() == 1 => {
+                Component::EquivalentClasses(EquivalentClasses(vec![
+                    ClassExpression::Class(du.0.clone()),
+                    du.1[0].clone(),
+                ]))
+            }
+            _ => ax.clone(),
+        });
     }
     let cmo: RcComponentMappedOntology = so.into();
     let mut buf: Vec<u8> = Vec::new();
@@ -2122,8 +2221,11 @@ pub(crate) fn build_justify_json(
     enumeration_complete: bool,
     universal_role_ordinary: bool,
     data_case_split_risk: bool,
-    dropped: BTreeMap<String, u64>,
+    mut dropped: BTreeMap<String, u64>,
 ) -> JustifyJson {
+    for (kind, count) in &outcome.probe_dropped {
+        *dropped.entry(kind.clone()).or_default() += count;
+    }
     let justs = &outcome.justifications;
     let minimal = justs.iter().all(|j| j.minimal_guaranteed);
     let justifications = justs
@@ -2135,6 +2237,7 @@ pub(crate) fn build_justify_json(
     JustifyJson {
         saturation_inverse_cuts: inverse_cuts_json(),
         saturation_union_cuts: union_cuts_json(),
+        saturation_count_cuts: count_cuts_json(),
         schema_version: SCHEMA_VERSION,
         universal_role_ordinary,
         data_case_split_risk,
@@ -2146,6 +2249,7 @@ pub(crate) fn build_justify_json(
         .to_owned(),
         incomplete: outcome.incomplete,
         depth_capped: outcome.depth_capped,
+        data_values_undecided: outcome.data_values_undecided,
         enumeration_complete,
         minimal,
         laconic,
@@ -2250,6 +2354,10 @@ pub(crate) struct ProveJson {
     /// Added without a `schema_version` bump.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) saturation_union_cuts: Option<UnionCutsJson>,
+    /// Absent unless it is above zero: see [`count_cuts_json`].
+    /// Added without a `schema_version` bump.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) saturation_count_cuts: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -2794,6 +2902,7 @@ pub(crate) fn build_prove_json(
     let verdict = |entailed: bool, status: &str| ProveJson {
         saturation_inverse_cuts: inverse_cuts_json(),
         saturation_union_cuts: union_cuts_json(),
+        saturation_count_cuts: count_cuts_json(),
         unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
         schema_version: SCHEMA_VERSION,
         universal_role_ordinary: owl_dl_core::top_bottom_roles::universal_role_ordinary(internal),
@@ -2827,6 +2936,7 @@ pub(crate) fn build_prove_json(
             ProveJson {
                 saturation_inverse_cuts: inverse_cuts_json(),
                 saturation_union_cuts: union_cuts_json(),
+                saturation_count_cuts: count_cuts_json(),
                 unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
                 has_proof: true,
                 proof_complete: Some(proof_is_complete(&proof)),
@@ -2838,6 +2948,7 @@ pub(crate) fn build_prove_json(
         ProveEntailmentResult::JustificationFallback(j) => ProveJson {
             saturation_inverse_cuts: inverse_cuts_json(),
             saturation_union_cuts: union_cuts_json(),
+            saturation_count_cuts: count_cuts_json(),
             unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
             justification_fallback: Some(axioms_to_ofn_doc(&j.axioms, pm)),
             justification_minimal: Some(j.minimal_guaranteed),

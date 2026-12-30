@@ -513,7 +513,8 @@ impl HyperEngine<'_> {
         budget: &mut Budget,
     ) -> Option<Vec<Binding>> {
         let plan = self.match_plan(ci)?;
-        if !plan.x_classes.iter().all(|&c| self.has_ov(ov, node, c)) {
+        if self.spares_value(ci, node) || !plan.x_classes.iter().all(|&c| self.has_ov(ov, node, c))
+        {
             return Some(Vec::new());
         }
         let mut out = Vec::new();
@@ -1506,6 +1507,16 @@ mod tests {
         assert!(second.equal_only.is_some());
         let base = first.stats().match_attempts.max(LEAST_REPAIR_MATCHES);
         assert_eq!(second.most_matches, base * MOST_REPAIR_MATCHES);
+        // A limit of the caller's holds for the second one too.
+        let build = || {
+            let mut e = engine(&clauses);
+            e.enable_block_validation();
+            e.enable_invalid_repair(false);
+            e.stop_after_matches(base);
+            e
+        };
+        let (_, limited) = HyperEngine::probe_with_fallback(build, 64, None, None);
+        assert_eq!(limited.most_matches, base);
 
         let needed = first.stats().match_attempts;
         for (most, answer) in [

@@ -1169,7 +1169,10 @@ fn warn_if_abox_blind(blind: bool) {
 /// #896: under `RUSTDL_WEDGE_DISTRUST_INVALID` the checked models are safe, so say how many
 /// were trusted without a verdict (`unvalidatable` in the JSON output).
 fn warn_if_models_unchecked() {
-    let unchecked = owl_dl_reasoner::wedge_block_validation().unvalidatable;
+    let v = owl_dl_reasoner::wedge_block_validation();
+    // What `RUSTDL_WEDGE_DISTRUST_GAPS=3` dropped and left undecided is reported as cut.
+    // The consistency check's models are not dropped by it.
+    let unchecked = v.unvalidatable.saturating_sub(v.unvalidatable_dropped);
     if unchecked > 0 && owl_dl_reasoner::wedge_distrust_invalid_enabled() {
         eprintln!(
             "\n⚠  NOT GUARANTEED COMPLETE: the block check could not judge {unchecked} \
@@ -1327,6 +1330,7 @@ fn warn_classify_incomplete(
             .saturating_sub(stats.no_verdict_pairs),
         stats.stall_tail_skips + stats.diverged_tail_skips,
         stats.depth_capped_pairs,
+        stats.wedge_invalid_refused,
         pair_timeout_ms,
         global_timeout_ms,
     );
@@ -1346,6 +1350,7 @@ fn warn_if_incomplete(
     timed_out_pairs: usize,
     tail_bound_skips: usize,
     depth_capped: usize,
+    refused: usize,
     pair_timeout_ms: u64,
     global_timeout_ms: u64,
 ) {
@@ -1366,7 +1371,8 @@ fn warn_if_incomplete(
     // reported on their own line; with none, the output is unchanged.
     let timed_out = timed_out_pairs
         .saturating_sub(tail_bound_skips)
-        .saturating_sub(depth_capped);
+        .saturating_sub(depth_capped)
+        .saturating_sub(refused);
     let bound = match (pair_timeout_ms, global_timeout_ms) {
         (0, 0) => "node cap or another internal limit".to_string(),
         (p, 0) => format!("{p} ms per-pair timeout"),
@@ -1389,6 +1395,14 @@ fn warn_if_incomplete(
              skipped by a tail bound after the wedge stalled; all were recorded as \
              'not subsumed'."
         ),
+    }
+    if refused > 0 {
+        eprintln!(
+            "\n⚠  INCOMPLETE: {refused} class(es) or class pair(s) were not decided again on \
+             the main tableau, although the wedge's model of them is not trusted (#896): \
+             such retries had used up their time or number. They were recorded as \
+             'satisfiable' or 'not subsumed'."
+        );
     }
     if depth_capped > 0 {
         let lead = if timed_out == 0 && tail_bound_skips == 0 {
@@ -1901,6 +1915,14 @@ fn warn_if_justify_gave_up(outcome: &JustifyOutcome<RcStr>) -> bool {
         eprintln!("{NO_VERDICT_NOTE}");
         return true;
     }
+    if !outcome.probe_dropped.is_empty() {
+        note_probe_dropped(&outcome.probe_dropped);
+        return outcome.status == Verdict::Unknown;
+    }
+    if outcome.data_values_undecided {
+        eprintln!("{DATA_VALUES_NOTE}");
+        return outcome.status == Verdict::Unknown;
+    }
     if outcome.status == Verdict::Unknown {
         warn_top_level_gave_up(outcome.depth_capped);
         return true;
@@ -1909,6 +1931,28 @@ fn warn_if_justify_gave_up(outcome: &JustifyOutcome<RcStr>) -> bool {
         warn_search_gave_up(outcome.depth_capped);
     }
     false
+}
+
+/// #917: a data property query stayed open. Not a budget: no larger one decides it.
+const DATA_VALUES_NOTE: &str = "warning: whether a data property inclusion or disjointness \
+     holds could not be decided: its values may need reasoning by cases, which rustdl does \
+     not do. This is not a non-entailment. A justification or repair that is shown still \
+     holds, but may not be minimal, and some may be missing.";
+
+/// A check stayed open because conversion drops an axiom beside the axioms that ask the
+/// query (`JustifyOutcome::probe_dropped`). Not a budget either.
+fn note_probe_dropped(dropped: &std::collections::BTreeMap<String, u64>) {
+    let kinds: Vec<String> = dropped
+        .iter()
+        .map(|(kind, count)| format!("{kind} ×{count}"))
+        .collect();
+    eprintln!(
+        "warning: a reasoner check could not use every axiom ({}): rustdl reads them in this \
+         ontology, but not beside the axioms that it adds to ask the query. The check stayed \
+         open, which is not a non-entailment. A justification or repair that is shown still \
+         holds, but may not be minimal, and some may be missing.",
+        kinds.join(", ")
+    );
 }
 
 /// #396: the top-level check of a justification or repair search gave up. #510:
@@ -2557,6 +2601,12 @@ fn print_inverse_cuts() {
         eprintln!(
             "note: RUSTDL_SAT_INVERSE ran out of time: what it found is entailed, but it may \
              have missed some. A larger time limit gives it more."
+        );
+    }
+    if owl_dl_reasoner::saturation_count_cuts() > 0 {
+        eprintln!(
+            "note: the saturation stopped at a bound while it counted distinct successors: what \
+             it found is entailed, but it may have missed what follows from a cardinality."
         );
     }
     let unions = owl_dl_reasoner::saturation_union_cuts();
@@ -3904,6 +3954,10 @@ fn run() -> Result<()> {
                 if r.no_verdict {
                     // #462: an internal limit, not the node cap.
                     eprintln!("{NO_VERDICT_NOTE}");
+                } else if !r.probe_dropped.is_empty() {
+                    note_probe_dropped(&r.probe_dropped);
+                } else if r.data_values_undecided {
+                    eprintln!("{DATA_VALUES_NOTE}");
                 } else {
                     warn_top_level_gave_up(r.depth_capped);
                 }
@@ -3913,7 +3967,11 @@ fn run() -> Result<()> {
                 println!("not entailed; nothing to repair");
                 return Ok(());
             }
-            if r.incomplete {
+            if !r.probe_dropped.is_empty() {
+                note_probe_dropped(&r.probe_dropped);
+            } else if r.data_values_undecided {
+                eprintln!("{DATA_VALUES_NOTE}");
+            } else if r.incomplete {
                 warn_search_gave_up(r.depth_capped);
             }
             // #396: candidates whose verification gave up are not repairs.

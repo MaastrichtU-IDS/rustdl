@@ -348,6 +348,8 @@ class Justifications(Mapping[str, object]):
     incomplete: bool
     relies_on_trusted_consistency: bool
     depth_capped: bool
+    data_values_undecided: bool
+    probe_dropped: tuple[tuple[str, int], ...]
     saturation_oracle: bool
     in_fragment: bool
     def to_dict(self) -> dict: ...
@@ -574,7 +576,7 @@ def class_expression_instances(path: str, ce: str) -> list[str]:
 class ClassExpressionVerdict(Mapping[str, object]):
     """#552: a class-expression satisfiability or subsumption verdict and its
     signals, named as the Rust `CeVerdict` accessors (the CLI's `--json` names the
-    answer `satisfiable` / `entailed` and has no `dropped`). Immutable and hashable:
+    answer `satisfiable` / `entailed`). Immutable and hashable:
     `dropped` is `(kind, count)` pairs sorted by kind; `dict(r.dropped)` maps them."""
     holds: bool
     incomplete: bool
@@ -680,6 +682,12 @@ def saturation_union_cuts() -> tuple[int, int, int]:
     at a deadline, or split unions for the classes only, not for their successors, because the
     ontology is too large (see `saturation_union_cuts` in `rustdl classify --json`). What it
     derived is entailed. Cumulative over the process, and `(0, 0, 0)` without the flag."""
+    ...
+
+def saturation_count_cuts() -> int:
+    """How many saturations in this process stopped at a bound while they counted the
+    provably distinct successors of a class (see `saturation_count_cuts` in `rustdl classify
+    --json`). What they derived is entailed. Cumulative over the process."""
     ...
 
 def dropped_axioms(path: str) -> dict[str, int]:

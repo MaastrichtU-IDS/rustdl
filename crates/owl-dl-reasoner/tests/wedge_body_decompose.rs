@@ -216,6 +216,8 @@ fn an_over_cap_branch_is_split_recursively() {
 fn the_flag_off_reverts_and_the_refusal_is_reported() {
     let _g = lock();
     let _env = SetEnvGuard::set("RUSTDL_WEDGE_BODY_DECOMPOSE", "0");
+    // The saturation reads this body too.
+    let _count = SetEnvGuard::set("RUSTDL_SAT_DISTINCT_MIN", "0");
     let c = classify(&star(8, |_| true));
     assert!(!c.is_subclass(A, G));
     assert_eq!(c.stats().wedge_clauses_refused, 1);
@@ -227,6 +229,8 @@ fn the_flag_off_reverts_and_the_refusal_is_reported() {
 fn the_report_flag_off_reports_zero() {
     let _g = lock();
     let _env = SetEnvGuard::set("RUSTDL_WEDGE_BODY_DECOMPOSE", "0");
+    // The saturation reads this body too.
+    let _count = SetEnvGuard::set("RUSTDL_SAT_DISTINCT_MIN", "0");
     let _rep = SetEnvGuard::set("RUSTDL_REPORT_WEDGE_CLAUSES_REFUSED", "0");
     let c = classify(&star(8, |_| true));
     assert_eq!(c.stats().wedge_clauses_refused, 0);

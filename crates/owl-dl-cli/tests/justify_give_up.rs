@@ -112,11 +112,9 @@ Ontology(<http://ex/allunsat>
 
 // `SubDataPropertyOf(sub, sup)` is NOT entailed (HermiT agrees): only the value 0
 // is forced from `sub` to `sup`, and `sub`'s value 0 is impossible (it forces G,
-// whose r-chain ends in P ⊔ Q, both empty). The probe's guard asserts
-// `sub(_a, 0)` alone — inconsistent through that chain — and so answers "not
-// entailed". At cap 7 (wedge off) the guard's tableau trips the cap while c2
-// (`sub(_a, 0)`, `¬sup(_a, 0)`) still finds its clash; main 293dcfd1 read the
-// guard's give-up as "consistent" and printed a justification.
+// whose r-chain ends in P ⊔ Q, both empty). Until #917 the probe tested the value 0,
+// with a guard for the case that `sub` cannot have it; main 293dcfd1 read the guard's
+// give-up at cap 7 as "consistent" and printed a justification.
 const DATA_GUARD: &str = r#"Prefix(:=<http://ex/dg#>)
 Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
 Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
@@ -492,12 +490,9 @@ fn diagnose_does_not_report_coherence_after_a_cut_unsat_probe() {
     );
 }
 
-/// The guard fix end to end. The decision itself is also unit-tested in
-/// `justify::verdict_tests`. It was release-only while c2's
-/// `NegativeDataPropertyAssertion` reached the tableau as a non-NNF label and
-/// tripped `add_label`'s `debug_assert!` in a debug build (#403, closed); it now
-/// reaches the cap-7 window in debug too, so it runs in both profiles. The window
-/// is set by the node cap, not by time.
+/// A probe cut by the node cap is `unknown`, for a data property query that is entailed and
+/// for one that is not (#396; since #917 there is one probe and no guard). The cuts are set
+/// by the node cap, not by time.
 #[test]
 fn a_data_property_guard_give_up_never_reports_an_entailment() {
     // The consistency wedge would decide both probes without the tableau.
@@ -513,14 +508,69 @@ fn a_data_property_guard_give_up_never_reports_an_entailment() {
     ];
     let control = run_with("0", &wedge_off, &args);
     assert_eq!(control.json()["status"], "not-entailed");
-    // Cap 7 is where main printed a justification.
-    let window = run_with("7", &wedge_off, &args);
-    assert_eq!(window.json()["status"], "unknown", "{}", window.stdout);
-    assert_eq!(window.code, 3);
-    // The window is one cap wide; sweep around it so a shift in node accounting
-    // cannot move a false entailment past the assertion above unseen.
+    let cut = run_with("1", &wedge_off, &args);
+    assert_eq!(cut.json()["status"], "unknown", "{}", cut.stdout);
+    assert_eq!(cut.code, 3);
     for cap in 1..=16 {
         let capped = run_with(&cap.to_string(), &wedge_off, &args);
         assert_ne!(capped.json()["status"], "entailed", "cap {cap}");
     }
+    // With G as its domain `sub` has no value at all, so the inclusion holds.
+    let empty = DATA_GUARD.replace(
+        "  SubClassOf(:G ",
+        "  DataPropertyDomain(:sub :G)\n  SubClassOf(:G ",
+    );
+    let f = Fixture::new(&empty, "data-guard-empty");
+    let mut args = args;
+    args[1] = f.path();
+    let control = run_with("0", &wedge_off, &args);
+    assert_eq!(control.json()["status"], "entailed");
+    let cut = run_with("1", &wedge_off, &args);
+    assert_eq!(cut.json()["status"], "unknown", "{}", cut.stdout);
+    for cap in 1..=16 {
+        let capped = run_with(&cap.to_string(), &wedge_off, &args);
+        assert_ne!(capped.json()["status"], "not-entailed", "cap {cap}");
+    }
+}
+
+/// Conversion uses a `HasKey` only beside assertions, so the axioms that ask a property query
+/// turn it off. The answer is then open, and the output names the key.
+#[test]
+fn a_key_that_the_query_turns_off_is_reported() {
+    let key = "Prefix(:=<http://ex/k#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Ontology(<http://ex/k>
+  Declaration(DataProperty(:p)) Declaration(DataProperty(:q))
+  Declaration(NamedIndividual(:i)) Declaration(NamedIndividual(:j))
+  HasKey(owl:Thing () (:p)) DataPropertyAssertion(:p :i \"x\") DataPropertyAssertion(:p :j \"x\")
+)
+";
+    let f = Fixture::new(key, "key-open");
+    let query = ["subdata-property", "http://ex/k#p", "http://ex/k#q"];
+    let args = [&["justify", f.path(), "--json"][..], &query].concat();
+    let open = run_with("0", &[], &args);
+    assert_eq!(open.code, 3, "{}", open.stderr);
+    assert_eq!(open.json()["status"], "unknown");
+    let dropped = open.json()["dropped"].clone();
+    assert!(dropped.to_string().contains("HasKey"), "{dropped}");
+    assert!(open.stderr.contains("HasKey"), "{}", open.stderr);
+    let repair = [&["repair", f.path()][..], &query].concat();
+    let open = run_with("0", &[], &repair);
+    assert_eq!(open.code, 3, "{}", open.stderr);
+    assert!(open.stderr.contains("HasKey"), "{}", open.stderr);
+
+    // The key makes `i` and `j` the same: everything is entailed, and one axiom less is a repair.
+    let clash = key.replace("\"x\")\n)", "\"x\")\n  DifferentIndividuals(:i :j)\n)");
+    let f = Fixture::new(&clash, "key-clash");
+    let args = [&["justify", f.path(), "--json"][..], &query].concat();
+    let found = run_with("0", &[], &args);
+    assert_eq!(found.json()["status"], "entailed", "{}", found.stdout);
+    let repair = [&["repair", f.path()][..], &query].concat();
+    let found = run_with("0", &[], &repair);
+    assert_eq!(found.code, 0, "{}", found.stderr);
+    assert!(
+        !found.stdout.contains("nothing to repair"),
+        "{}",
+        found.stdout
+    );
 }

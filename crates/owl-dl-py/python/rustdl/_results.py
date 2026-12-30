@@ -84,7 +84,7 @@ class Diagnosis(_MappingDataclass):
 
 # #552: the expression queries' structured results. Field names match the Rust
 # accessors (`CeVerdict`, `CeInstances`); the CLI's `--json` names the answer
-# `satisfiable` / `entailed` / `instances` and has no `dropped`. `dropped` is a tuple
+# `satisfiable` / `entailed` / `instances`. `dropped` is a tuple
 # of `(kind, count)` pairs sorted by kind, so a result is immutable and hashable;
 # `dict(r.dropped)` gives the mapping.
 
@@ -146,7 +146,13 @@ class Justifications(_MappingDataclass):
     single-justification query, `False` only when none was found and the search gave
     up. For `justify_all_result`: nothing gave up, the saturation-only oracle did not
     run, every justification is minimal, and fewer than `max` were found (exactly `max`
-    may have been truncated, so it reads `False`; ask for more to tell)."""
+    may have been truncated, so it reads `False`; ask for more to tell).
+    `data_values_undecided` (#917): a data property inclusion or disjointness stayed
+    open because its values may need reasoning by cases; `incomplete` is `True` too, and
+    a larger budget does not help. `probe_dropped`: axioms, as `(kind, count)` pairs, that
+    conversion dropped only beside the axioms that ask the query (a `HasKey` is used only
+    beside assertions), so a check stayed open; `incomplete` is `True` too. `dropped_axioms`
+    of the ontology does not have them."""
 
     justifications: tuple[tuple[str, ...], ...]
     minimal: tuple[bool, ...]
@@ -154,5 +160,7 @@ class Justifications(_MappingDataclass):
     incomplete: bool
     relies_on_trusted_consistency: bool
     depth_capped: bool
+    data_values_undecided: bool
+    probe_dropped: tuple[tuple[str, int], ...]
     saturation_oracle: bool
     in_fragment: bool

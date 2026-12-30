@@ -659,9 +659,17 @@ pub(crate) fn saturation_union_cuts() -> (u64, u64, u64) {
     (cuts.bound, cuts.deadline, cuts.classes_only)
 }
 
+/// How often the saturation stopped at a bound in this process while it counted distinct
+/// successors, like `saturation_count_cuts` in `rustdl classify --json`.
+#[pyfunction]
+pub(crate) fn saturation_count_cuts() -> u64 {
+    owl_dl_reasoner::saturation_count_cuts()
+}
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(saturation_inverse_cuts, m)?)?;
     m.add_function(wrap_pyfunction!(saturation_union_cuts, m)?)?;
+    m.add_function(wrap_pyfunction!(saturation_count_cuts, m)?)?;
     m.add_function(wrap_pyfunction!(consistency_wedge_blocks_reverified, m)?)?;
     m.add_function(wrap_pyfunction!(unencoded_chain_block_sats, m)?)?;
     m.add_function(wrap_pyfunction!(is_consistent, m)?)?;

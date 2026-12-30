@@ -359,7 +359,9 @@ impl<'a> Part<'a> {
         }
     }
 
-    fn prepare(self, until: Instant) -> Option<PreparedOntology> {
+    fn prepare(mut self, until: Instant) -> Option<PreparedOntology> {
+        let values = (self.from.values).renamed(&self.from.vocabulary, &self.to.vocabulary);
+        self.to.values = std::sync::Arc::new(values);
         let prepared = PreparedOntology::from_internal_with_deadline(self.to, Some(until), None);
         prepared.ok().flatten()
     }
@@ -564,16 +566,19 @@ mod tests {
         (made.expect("a model"), internal)
     }
 
+    /// `B ⊑ E` takes the cases of both unions together: the saturation joins each on its own.
     const BODY: &str = "SubClassOf(:A :B) SubClassOf(:B ObjectUnionOf(:C :D)) SubClassOf(:B :G)
+                        SubClassOf(:B ObjectUnionOf(:P :Q))
                         SubClassOf(ObjectIntersectionOf(:C :G) :E)
-                        SubClassOf(ObjectIntersectionOf(:D :G) :E)";
+                        SubClassOf(ObjectIntersectionOf(:D :P) :E)
+                        SubClassOf(ObjectIntersectionOf(:D :Q) :E)";
 
     #[test]
     fn labels_are_the_superclasses_left() {
         let (report, internal) = report(BODY);
         let model = SharedModel::read(&report, &internal);
         assert_eq!(model.stats.not_used, None);
-        assert_eq!(model.stats.certified, 6);
+        assert_eq!(model.stats.certified, 8);
         // `A ⊑ E` and `B ⊑ E`: no saturation rule, no countermodel.
         assert_eq!(model.stats.open_pairs, 2);
         let id = |c: &str| {
@@ -807,6 +812,23 @@ mod tests {
         let back = owl_dl_core::convert_back::convert_back;
         assert_eq!(back(&Part::new(&internal, &every).to), back(&internal));
         assert_ne!(back(&Part::new(&internal, &every[1..]).to), back(&internal));
+    }
+
+    /// #915: a part, whose ids are its own, still knows which nodes are data values.
+    #[test]
+    fn a_part_tells_values_from_individuals() {
+        let two = "SubClassOf(owl:Thing ObjectOneOf(:a)) SubClassOf(:X :Y)
+            SubClassOf(:X DataHasValue(:d \"0\"^^<http://www.w3.org/2001/XMLSchema#integer>))
+            SubClassOf(:X DataHasValue(:d \"text\"))";
+        let one = format!("{two} FunctionalDataProperty(:d)");
+        for (body, empty) in [(two, false), (&one, true)] {
+            let (_, internal) = read(body);
+            let x = internal.vocabulary.class_id("urn:t#X").expect("known");
+            let every: Vec<u32> = (0u32..).zip(&internal.axioms).map(|z| z.0).collect();
+            let until = Instant::now() + Duration::from_secs(600);
+            let found = unsatisfiable_by(&internal, &[(x, &every)], until);
+            assert_eq!(found, if empty { vec![x] } else { vec![] });
+        }
     }
 
     #[test]

@@ -39,6 +39,7 @@ from rustdl._native import (
     consistency_wedge_blocks_reverified as consistency_wedge_blocks_reverified,
     saturation_inverse_cuts as saturation_inverse_cuts,
     saturation_union_cuts as saturation_union_cuts,
+    saturation_count_cuts as saturation_count_cuts,
     unencoded_chain_block_sats as unencoded_chain_block_sats,
     conversion_notes as _conversion_notes_native,
     _take_conversion_notes as _take_conversion_notes,
@@ -539,7 +540,9 @@ def _warn_if_explanation_incomplete(name: str, incomplete: bool, depth_capped: b
         )
     elif incomplete:
         _warnings.warn(
-            f"{name}: a reasoner check gave up (node cap, RUSTDL_MAX_NODES), so an "
+            f"{name}: a reasoner check gave up (node cap, RUSTDL_MAX_NODES; for a data "
+            "property query also values that need reasoning by cases, #917; or an axiom "
+            "that conversion drops beside the query's own axioms), so an "
             "empty result means unknown, not 'not entailed'; justifications "
             "returned still entail but may not be minimal, and justifications or "
             "repairs may be missing. An instance check can also give up on its "
@@ -576,6 +579,8 @@ def _justifications(native: dict) -> Justifications:
         incomplete=native["incomplete"],
         relies_on_trusted_consistency=native["relies_on_trusted_consistency"],
         depth_capped=native["depth_capped"],
+        data_values_undecided=native["data_values_undecided"],
+        probe_dropped=tuple(sorted(native["probe_dropped"].items())),
         saturation_oracle=native["saturation_oracle"],
         in_fragment=native["in_fragment"],
     )
@@ -2025,6 +2030,7 @@ __all__ = [
     "consistency_wedge_blocks_reverified",
     "saturation_inverse_cuts",
     "saturation_union_cuts",
+    "saturation_count_cuts",
     "unencoded_chain_block_sats",
     "UniversalRoleWarning",
     "DataCaseSplitWarning",

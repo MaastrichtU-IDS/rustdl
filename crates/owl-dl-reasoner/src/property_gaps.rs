@@ -7,9 +7,10 @@
 //! surface would have reported. Each name is one known route to a missed answer.
 //!
 //! An empty list means none of the enumerated routes occurs. It is NOT a proof of
-//! completeness: a property whose domain or range is unsatisfiable outside the EL
-//! fragment is empty in every model (so below every property and disjoint from
-//! every property) and is not detected; a property used only inside a class
+//! completeness (`docs/known-limitations/property-hierarchy-silent-misses.md`): a
+//! property whose domain or range is unsatisfiable outside the EL
+//! fragment, other than by its form, is empty in every model (so below every property and
+//! disjoint from every property) and is not detected; a property used only inside a class
 //! expression and never declared is outside the `owl:topObjectProperty` /
 //! `owl:bottomObjectProperty` seeding (OWL 2 DL requires the declaration); and
 //! routes not enumerated here are not reported. This is a separate signal from `incomplete`, which means only that a
@@ -288,10 +289,13 @@ pub(crate) fn gaps_with<A: ForIRI>(
 
     let mut symmetric: BTreeSet<String> = BTreeSet::new();
     let mut asymmetric: BTreeSet<String> = BTreeSet::new();
+    let mut irreflexive: BTreeSet<String> = BTreeSet::new();
     let mut reflexive = false;
     let mut chain_long = false;
     let mut chain_top_leg = false;
     let mut chain_unit = false;
+    let mut chains: Vec<(Vec<Signed>, Signed)> = Vec::new();
+    let mut transitive: BTreeSet<String> = BTreeSet::new();
     let mut obj_top_bottom = false;
     let mut data_top_bottom = false;
     let mut obj_disjoint_sets: Vec<Vec<Signed>> = Vec::new();
@@ -375,6 +379,7 @@ pub(crate) fn gaps_with<A: ForIRI>(
                             chain_unit = true;
                         } else {
                             chain_long = true;
+                            chains.push((legs.iter().map(signed).collect(), sup.clone()));
                         }
                         if legs.iter().any(|l| signed(l).0 == OBJ_TOP) {
                             chain_top_leg = true;
@@ -420,9 +425,13 @@ pub(crate) fn gaps_with<A: ForIRI>(
                 asymmetric.insert(signed(o).0);
                 f.obj_constrained.insert(signed(o).0);
             }
+            C::TransitiveObjectProperty(ax) => {
+                transitive.insert(signed(&ax.0).0);
+            }
             C::ReflexiveObjectProperty(_) => reflexive = true,
             C::IrreflexiveObjectProperty(ax) => {
                 let o = &ax.0;
+                irreflexive.insert(signed(o).0);
                 f.obj_constrained.insert(signed(o).0);
             }
             C::FunctionalObjectProperty(ax) => {
@@ -549,7 +558,16 @@ pub(crate) fn gaps_with<A: ForIRI>(
                 .class_id(iri)
                 .is_some_and(|c| closure.is_unsatisfiable(c))
     };
-    let obj_empty = obj_domain_range_nothing.iter().next().is_some()
+    let (obj_bottom, data_bottom) = empty_domain_or_range(onto, &unsat_class, &|p: &str| {
+        // No `p`-loops: `p`, or a property above it, is irreflexive or asymmetric.
+        irreflexive.contains(p)
+            || asymmetric.contains(p)
+            || oedges
+                .iter()
+                .any(|(x, y)| x.0 == p && (irreflexive.contains(&y.0) || asymmetric.contains(&y.0)))
+    });
+    let obj_empty = obj_bottom
+        || obj_domain_range_nothing.iter().next().is_some()
         || obj_domain_range_class.iter().any(|(_, c)| unsat_class(c))
         || symmetric.iter().any(|p| asymmetric.contains(p))
         || asymmetric
@@ -557,9 +575,10 @@ pub(crate) fn gaps_with<A: ForIRI>(
             .any(|p| oedges.contains(&((p.clone(), false), (p.clone(), true))))
         || oedges.iter().any(|(x, y)| y.0 == OBJ_BOT && x.0 != OBJ_BOT)
         || derives_self_disjoint(&oedges, &obj_disjoint_sets, obj_top_or_bottom);
-    let data_empty = data_domain_class
-        .iter()
-        .any(|(_, c)| c == NOTHING || unsat_class(c))
+    let data_empty = data_bottom
+        || data_domain_class
+            .iter()
+            .any(|(_, c)| c == NOTHING || unsat_class(c))
         || dedges.iter().any(|(x, y)| y == DATA_BOT && x != DATA_BOT)
         || derives_self_disjoint(&dedges, &data_disjoint_sets, data_top_or_bottom);
 
@@ -586,6 +605,9 @@ pub(crate) fn gaps_with<A: ForIRI>(
     }
     if chain_long && (reflexive || f.has_self || chain_top_leg) {
         oh.insert("object-chain-reflexive");
+    }
+    if chain_over_one_edge(&chains, &oedges, &transitive) {
+        oh.insert("object-chain-loop");
     }
     if (!f.obj_all_oneof.is_empty() && f.obj_value) || top_is_nominal {
         oh.insert("object-nominal-range");
@@ -755,6 +777,108 @@ pub(crate) fn gaps_with<A: ForIRI>(
         data_disjoint: to_vec(dd),
         data_values: to_vec(dv),
     }
+}
+
+/// Whether the domain or range of an object property, and whether the domain of a data
+/// property, is empty by its form ([`is_bottom`]): the property is then empty. A named
+/// class counts when one told axiom puts it below such an expression.
+fn empty_domain_or_range<A: ForIRI>(
+    onto: &SetOntology<A>,
+    unsat_class: &dyn Fn(&str) -> bool,
+    no_loops: &dyn Fn(&str) -> bool,
+) -> (bool, bool) {
+    let mut told: BTreeSet<String> = BTreeSet::new();
+    let name = |ce: &CE<A>| match ce {
+        CE::Class(c) => Some(c.0.as_ref().to_string()),
+        _ => None,
+    };
+    for ac in owl_dl_core::set_operands::components(onto) {
+        match &ac.component {
+            C::SubClassOf(ax) if is_bottom(&ax.sup, unsat_class, no_loops) => {
+                told.extend(name(&ax.sub));
+            }
+            C::EquivalentClasses(ax)
+                if ax.0.iter().any(|c| is_bottom(c, unsat_class, no_loops)) =>
+            {
+                told.extend(ax.0.iter().filter_map(name));
+            }
+            _ => {}
+        }
+    }
+    let unsat = |iri: &str| told.contains(iri) || unsat_class(iri);
+    let (mut object, mut data) = (false, false);
+    for ac in owl_dl_core::set_operands::components(onto) {
+        match &ac.component {
+            C::ObjectPropertyDomain(ax) => object |= is_bottom(&ax.ce, &unsat, no_loops),
+            C::ObjectPropertyRange(ax) => object |= is_bottom(&ax.ce, &unsat, no_loops),
+            C::DataPropertyDomain(ax) => data |= is_bottom(&ax.ce, &unsat, no_loops),
+            _ => {}
+        }
+    }
+    (object, data)
+}
+
+/// Whether `ce` has no instance by its form. `unsat` and `no_loops` say which named classes
+/// are empty and which properties relate nothing to itself. Certain when `true`.
+fn is_bottom<A: ForIRI>(
+    ce: &CE<A>,
+    unsat: &dyn Fn(&str) -> bool,
+    no_loops: &dyn Fn(&str) -> bool,
+) -> bool {
+    owl_dl_core::nesting::deep(|| match ce {
+        CE::Class(c) => unsat(c.0.as_ref()),
+        CE::ObjectComplementOf(c) => {
+            matches!(c.as_ref(), CE::Class(k) if k.0.as_ref() == THING)
+        }
+        CE::ObjectIntersectionOf(v) => v.iter().any(|c| is_bottom(c, unsat, no_loops)),
+        CE::ObjectUnionOf(v) => !v.is_empty() && v.iter().all(|c| is_bottom(c, unsat, no_loops)),
+        CE::ObjectSomeValuesFrom { bce, .. } => is_bottom(bce, unsat, no_loops),
+        CE::ObjectHasSelf(o) => no_loops(&signed(o).0),
+        _ => false,
+    })
+}
+
+/// Whether some chain `l₁ ∘ … ∘ lₙ ⊑ s` can run along a single edge of a property `r`, so
+/// that `r ⊑ s`, and the told hierarchy lacks that. Two ways: to and fro, `r, r⁻, r, …` for
+/// odd `n`; or with loops, if `r` is symmetric and transitive (`r(x,y)` gives `r(x,x)`).
+fn chain_over_one_edge(
+    chains: &[(Vec<Signed>, Signed)],
+    edges: &BTreeSet<(Signed, Signed)>,
+    transitive: &BTreeSet<String>,
+) -> bool {
+    let candidates: Vec<_> = chains
+        .iter()
+        .filter(|(legs, _)| legs.len() % 2 == 1 || !transitive.is_empty())
+        .collect();
+    if candidates.is_empty() {
+        return false;
+    }
+    let mut below: BTreeMap<&Signed, BTreeSet<&Signed>> = BTreeMap::new();
+    for (x, y) in edges {
+        below.entry(y).or_default().insert(x);
+    }
+    let included = |r: &Signed, t: &Signed| r == t || below.get(t).is_some_and(|b| b.contains(r));
+    candidates.into_iter().any(|(legs, sup)| {
+        below
+            .get(&legs[0])
+            .into_iter()
+            .flatten()
+            .copied()
+            .chain([&legs[0]])
+            .filter(|r| r.0 != OBJ_BOT && !included(r, sup))
+            .any(|r| {
+                let back = (r.0.clone(), !r.1);
+                let to_and_fro = legs.len() % 2 == 1
+                    && legs
+                        .iter()
+                        .enumerate()
+                        .all(|(i, l)| included(if i % 2 == 0 { r } else { &back }, l));
+                let loops = transitive.contains(&r.0)
+                    && included(r, &back)
+                    && legs.iter().all(|l| included(r, l));
+                to_and_fro || loops
+            })
+    })
 }
 
 fn note_domain_range<A: ForIRI>(

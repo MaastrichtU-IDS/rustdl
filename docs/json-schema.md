@@ -631,7 +631,7 @@ edges may be missing.
 
 ```json
 { "schema_version": 1, "status": "entailed" | "not-entailed" | "unknown",
-  "incomplete": bool, "no_verdict": bool, "depth_capped": bool,
+  "incomplete": bool, "no_verdict": bool, "depth_capped": bool, "data_values_undecided": bool,
   "enumeration_complete": bool, "minimal": bool, "laconic": bool,
   "relies_on_trusted_consistency": bool,
   "justifications": [ { "ofn": ofn_document } ],
@@ -651,7 +651,11 @@ may hide a justification. Added in #396 without a `schema_version` bump.
 `depth_capped` (#574, no bump) = a check gave up and at least one instance check hit the
 tableau's decision-depth limit, where a larger `RUSTDL_REALIZE_PAIR_TIMEOUT_MS` or node cap does
 not help and the deadline-free probe (`=0`) may; it implies `incomplete`, but not that the depth
-cut caused the give-up. Only instance checks set it. `minimal` = every returned
+cut caused the give-up. Only instance checks set it.
+`data_values_undecided` (no bump) = a check stayed open because data values may need reasoning
+by cases: a data property query (#917), or whether some of the axioms are consistent (#918),
+where a larger `RUSTDL_CONSISTENCY_DATA_COUNTING_VERIFY_MS` can help. It implies `incomplete`.
+`minimal` = every returned
 justification is *guaranteed* minimal (`Justification::minimal_guaranteed`
 across the whole saturator/tableau fragment the query resolved in — some
 SROIQ-only entailments return a sound but not-provably-minimal axiom set,

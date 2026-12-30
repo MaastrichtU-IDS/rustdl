@@ -26,7 +26,7 @@ struct State {
     left: Duration,
     /// Checks that gave up, also without starting.
     gave_up: u32,
-    /// Those since the search last had an "entailed" ([`progress`]).
+    /// Those since the search last got on ([`progress`]).
     fruitless: u32,
     /// Some check found an inconsistency.
     refuted: bool,
@@ -156,7 +156,7 @@ pub(crate) fn refuted() -> bool {
     OPEN.get().is_some_and(|s| s.refuted)
 }
 
-/// The search had an "entailed", so it gets on without the checks that gave up.
+/// The search had an "entailed" or a repair, so it gets on without the checks that gave up.
 pub(crate) fn progress() {
     if let Some(mut s) = OPEN.get() {
         s.fruitless = 0;
@@ -169,15 +169,20 @@ pub(crate) fn progress() {
 const FRUITLESS_MAX: u32 = 64;
 
 pub(crate) fn stuck() -> bool {
-    OPEN.get().is_some_and(|s| s.fruitless >= FRUITLESS_MAX)
+    #[cfg(not(test))]
+    let max = FRUITLESS_MAX;
+    #[cfg(test)]
+    let max = tests::fruitless_max();
+    OPEN.get().is_some_and(|s| s.fruitless >= max)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Duration, FRUITLESS_MAX, Instant, passed, run, search, within};
     use crate::justify::{
-        Entailment, JustifyOutcome, PreparedJustifier, Verdict, entails_reporting,
+        Entailment, GiveUps, JustifyOutcome, PreparedJustifier, Verdict, entails_reporting,
         find_all_justifications_reporting, find_one_justification_reporting, ontology_from,
+        quickxplain,
     };
     use crate::laconic::find_laconic_justification_reporting;
     use crate::repair::{Repairs, find_repairs_prepared};
@@ -196,6 +201,12 @@ mod tests {
         static DECIDE: Cell<usize> = const { Cell::new(usize::MAX) };
         /// What each takes besides its time.
         static COST: Cell<Duration> = const { Cell::new(Duration::ZERO) };
+        /// [`FRUITLESS_MAX`], which small examples do not reach.
+        static MAX: Cell<u32> = const { Cell::new(FRUITLESS_MAX) };
+    }
+
+    pub(super) fn fruitless_max() -> u32 {
+        MAX.get()
     }
 
     pub(super) fn asked() {
@@ -308,6 +319,11 @@ mod tests {
             let kept = ontology_from(&[], axioms);
             assert!(!is_consistent_with_stats(&kept).expect("consistent").0);
         }
+        // Only the checks of the weakened axioms give up.
+        let (ran, _) = checks(ALL, 0, || one(&o, &Entailment::Inconsistent));
+        let (_, j) = checks(ran, 1000, || laconic(&o));
+        assert!(j.incomplete && j.data_values_undecided);
+        assert_eq!(j.justifications[0].axioms.len(), 4);
         // Removing one of the 13 other axioms is no repair, and none is reported. (Without
         // some of the four no check is needed.)
         let (ran, r) = checks(1, 1000, || repair(&o));
@@ -345,8 +361,9 @@ mod tests {
     /// The search does not go through hundreds of subsets that all stay undecided.
     #[test]
     fn a_search_that_gets_nowhere_ends() {
-        let o = onto(&issue(300));
-        let most = FRUITLESS_MAX + 2;
+        let o = onto(&issue(60));
+        MAX.set(20);
+        let most = 22;
         for search in [
             |o: &_| one(o, &Entailment::Inconsistent),
             |o: &_| all(o),
@@ -382,6 +399,50 @@ mod tests {
         assert_eq!((r.repairs.len(), r.unverified_gave_up), (5, 0));
         assert!(r.incomplete && !r.complete);
         assert!(r.relies_on_trusted_consistency && r.data_values_undecided);
+        // Only the checks of the repairs give up.
+        let (ran, j) = checks(ALL, 0, || all(&o));
+        assert!(!j.incomplete);
+        let (_, r) = checks(ran, 1000, || repair(&o));
+        assert_eq!((r.repairs.len(), r.incomplete), (5, true));
+    }
+
+    /// What was not looked at is said, also where no check of this part gave up.
+    #[test]
+    fn an_ended_search_does_not_claim_minimality() {
+        let axioms = &one(&onto(&issue(0)), &Entailment::Inconsistent).justifications[0].axioms;
+        let _search = search();
+        for max in [FRUITLESS_MAX, 0] {
+            MAX.set(max);
+            let mut give_ups = GiveUps::default();
+            let kept = quickxplain(&[], axioms, &Entailment::Inconsistent, &mut give_ups);
+            assert_eq!(kept.expect("quickxplain").len(), 4);
+            assert_eq!(give_ups.gave_up, max == 0);
+        }
+    }
+
+    /// Dozens of checks give up, but the search gets on between them.
+    #[test]
+    fn a_search_that_gets_on_does_not_end() {
+        let mut o = issue(3).replace("DataOneOf(\"3\"", "DataOneOf(\"1\"");
+        for i in 0..2 {
+            let _ = write!(
+                o,
+                " SubClassOf(:X{i} ObjectAllValuesFrom(:r{i} :Z{i})) DisjointClasses(:Y{i} :Z{i})
+                 ClassAssertion(:X{i} :x{i}) ClassAssertion(:Y{i} :y{i})
+                 ObjectPropertyAssertion(:r{i} :x{i} :y{i})"
+            );
+        }
+        let o = onto(&o);
+        MAX.set(20);
+        let (_, j) = checks(0, 1000, || all(&o));
+        assert!(ASKED.get() > 60, "{}", ASKED.get());
+        assert_eq!(j.justifications.len(), 2);
+        assert!(j.justifications.iter().all(|j| j.axioms.len() == 5));
+        let prepared = PreparedJustifier::prepare(&o);
+        let (_, r) = checks(0, 1000, || {
+            find_repairs_prepared(&prepared, &Entailment::Inconsistent, 99).expect("repair")
+        });
+        assert_eq!((r.repairs.len(), r.unverified_gave_up), (25, 0));
     }
 
     /// A class query on an ontology whose own consistency stayed open.

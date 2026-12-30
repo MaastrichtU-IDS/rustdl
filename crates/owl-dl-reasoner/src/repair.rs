@@ -151,10 +151,7 @@ pub fn find_repairs_prepared<A: ForIRI>(
         let (fixed, logical) = (&*fixed, prepared.logical());
         // Each check runs on a subset of the prepared ontology, so it can inherit
         // the parent's single-query consistency verdict (#401).
-        let (_consistency, open) = crate::case_split_limit::gives_up(|| {
-            crate::justify::inherited_query_consistency(fixed, logical, q)
-        });
-        incomplete |= open;
+        let _consistency = crate::justify::inherited_query_consistency(fixed, logical, q);
         // #369: as in `justify`'s searches.
         let _no_lazy = crate::skip_lazy_query_consistency();
         let mut repairs = Vec::new();
@@ -205,6 +202,7 @@ pub fn find_repairs_prepared<A: ForIRI>(
                 }
                 Verdict::NotEntailed => {}
             }
+            crate::case_split_limit::progress();
             repairs.push(Repair {
                 remove: h.into_iter().collect(),
             });

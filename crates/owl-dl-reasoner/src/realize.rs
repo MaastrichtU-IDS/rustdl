@@ -1779,7 +1779,10 @@ where
     F: Fn(&str, &str) -> Result<PairVerdict, ReasonError> + Sync,
 {
     let cut = std::sync::atomic::AtomicBool::new(false);
-    let _aside = crate::case_split_limit::aside();
+    let _aside = (
+        crate::case_split_limit::aside(),
+        crate::check_limit::enter(None),
+    );
     pairs
         .par_iter()
         .filter_map(|&(x, y)| decide_one_pair(&cut, &decide, x, y))
@@ -2234,6 +2237,8 @@ fn has_top_subclass_bot(internal: &InternalOntology) -> bool {
 ///
 /// See [`ReasonError`].
 pub fn realize_internal(internal: &InternalOntology) -> Result<Realization, ReasonError> {
+    // #896: the classification and what follows are one command.
+    let _limit = crate::check_limit::one_check_limit();
     // #722 stage 3b: the string products this run's range maps cut (nesting-safe).
     let (r, sci) = crate::with_string_check_scope(|| realize_internal_tiers(internal));
     r.map(|r| Realization {

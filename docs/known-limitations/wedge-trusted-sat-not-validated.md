@@ -1,20 +1,23 @@
 # The wedge's trusted `Sat` is not validated (#661, classify half)
 
-**Status:** open. A sound under-approximation: every known case is a MISS (a class taken as
+**Status:** partly open. Since 0.9.0 the graph is checked by default and an invalid one is not used
+([below](#not-using-an-invalid-model-896-default-on)); a graph the check cannot judge is still
+trusted. A sound under-approximation: every known case is a MISS (a class taken as
 satisfiable, a pair as not subsumed, or `consistent: true`), never a false positive.
 
 ## What happens
 
 The hypertableau wedge blocks a node `n` (parent `np`) on a node `m` (parent `mp`) when
 `L(n) ⊆ L(m)` and `L(np) ⊆ L(mp)`: pair blocking with a *subset* condition. Unravelling replaces
-`n` by a copy of `m`. The copy carries `m`'s labels and `m`'s neighbourhood, and the wedge never
-checks that the clauses still hold around it. A clause that reads across the parent edge
+`n` by a copy of `m`. The copy carries `m`'s labels and `m`'s neighbourhood, and the wedge's search
+does not check that the clauses still hold around it. A clause that reads across the parent edge
 (`∃R.B ⊑ X` gives `R(x,y) ∧ B(y) → X(x)`, an inverse `∀`, a `≤` on the parent) or past it (a
 depth-2 or depth-3 body, a transitive or chain role) can then be violated in the unravelled
 model. The graph the wedge calls `Sat` is not a model.
 
-Classify trusts that `Sat` by default (`RUSTDL_HYPERTABLEAU_TRUST_SAT`): the class is taken as
-satisfiable (`RUSTDL_UNSAT_VIA_LABELS`), and the pairs its labels refute as not subsumed.
+Unless the check finds the graph invalid, classify trusts that `Sat`
+(`RUSTDL_HYPERTABLEAU_TRUST_SAT`): the class is taken as satisfiable (`RUSTDL_UNSAT_VIA_LABELS`),
+and the pairs its labels refute as not subsumed.
 
 ## Guarded linear paths
 
@@ -250,39 +253,36 @@ example, four of nine flagged classes are empty and five are satisfiable.
 
 ## Known misses at the defaults (#754 and #765)
 
-With the recheck off, `classify` still reports some unsatisfiable classes of these
-shapes as satisfiable. Each miss is signalled with `completeness_guaranteed: false` and a
-non-zero `trusted_sat_refutations`. `rustdl sat` and the recheck find them all.
-
-- **Stacked delivery (#754):** 11 of the 70 adversarial cases from the #807 and #814
-  reviews. They need a maximum on a superclass, a qualified maximum, an
-  inverse-functional role, an indirect class implication, or a return over several edges.
-
-All 15 functional self-predecessor cases now match at the defaults. The
-qualified maximum check recovers the 16 missing classes across `conj_ret`,
-`maxvia_inv`, `refl`, `sub_ret` and `symm`. Across both groups 44 classes in
-11 of 85 files still require the optional recheck.
+None of the collected cases is missed at the defaults any more: `classify` finds HermiT's
+unsatisfiable classes on all 85 files, with the block check below and without it (measured for
+0.9.0). Other inputs of these shapes can still be missed.
 
 The cases and HermiT's answers are on branch `fixtures/codex-754`, in
 `recheck-754-765/`. The recheck stays off by default. On the 34 ORE files measured in
 #827 it changed no answer, and most files with flagged classes became `incomplete`.
 
-## Not using an invalid model: `RUSTDL_WEDGE_DISTRUST_INVALID=1` (#896, default off)
+## Not using an invalid model (#896, default on)
 
-The diagnostic below only counts. This flag also acts: a wedge `Sat` found *invalid* is
+The diagnostic below only counts. The default since 0.9.0 (`RUSTDL_WEDGE_DISTRUST_INVALID=0`
+turns it off) also acts: a wedge `Sat` found *invalid* is
 not used as evidence. The wedge searches once more without the blocks at fault, and where
 that gives no checked answer the main tableau decides. *Unvalidatable* exits stay
 trusted; `=2` judges most of them on the unravelled model, at a high cost on some inputs.
 [Blocking obligations](../assurance/blocking-obligations.md#not-using-an-invalid-model)
 lists the places and what a cut reports.
 
+One clause body that reads two or more steps, or a nominal, leaves *every* blocked model of the
+ontology unvalidatable, also where the wrong step has nothing to do with it (test
+`one_two_step_body_anywhere_blinds_the_default_check`). So the default finds nothing new in such an
+ontology.
+
 ## Diagnostic: `RUSTDL_WEDGE_BLOCK_VALIDATE=1` (default off)
 
 At every top-level wedge `Sat` (classify's wedge and the consistency wedge) the flag checks the
-graph's pair blocks and adds `wedge_block_validation` to `classify --json` and `consistent --json`:
+graph's pair blocks and reports `wedge_block_validation` in `classify --json` and `consistent --json`:
 `sat_exits`, `validated`, `invalid`, `unvalidatable`, `truncated`, `not_star_exits`,
 `back_readable_exits`, and on `classify` `flagged_sat_classes`, the classes it answered satisfiable from a label-cache wedge `Sat` whose exit was flagged. It decides nothing: on the fixtures no answer and no other field changes (pinned
-in `wedge_block_validation_cli.rs`), and off the field is absent and the output is main's. Its cost
+in `wedge_block_validation_cli.rs`), and with both this and the default check off the field is absent. Its cost
 does move deadline cuts. With both halves (below), single-threaded user CPU, median of 3: `galen`
 +41% (11.2 → 15.8 s), `ore_ont_1734` +70% (27.8 → 47.1 s). `ore_ont_12698` took 3.4x with
 the block rules alone (19 to 66 s, and two runs with it on differed, as budget-truncated runs do);
@@ -331,4 +331,4 @@ reference), as a moved deadline cut can. The engine defect itself is filed separ
 
 On the fixtures above, every wrong answer has an exit counted invalid or unvalidatable. The check
 takes `&self` and writes nothing: no union-find path halving, no matcher counters, no statistics
-(`a_validation_leaves_the_engine_unchanged`). Default-on, or acting on the verdict, is a later decision.
+(`a_validation_leaves_the_engine_unchanged`). The default check above is what acts on the verdict.

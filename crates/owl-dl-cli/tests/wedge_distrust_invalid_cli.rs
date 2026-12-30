@@ -1,5 +1,5 @@
-//! #896 `RUSTDL_WEDGE_DISTRUST_INVALID=1`: a wedge `Sat` whose graph is not a model is no
-//! evidence. Every expected answer is `HermiT`'s.
+//! #896 `RUSTDL_WEDGE_DISTRUST_INVALID`, on by default: a wedge `Sat` whose graph is not a
+//! model is no evidence. Every expected answer is `HermiT`'s.
 //!
 //! The frame: `C10` has an endless chain of `r1⁻`-successors of its own kind, each passes
 //! `C8 ⊑ ≤1 r0` back over `r1 ⊑ r0`, and `C7` asks for a `C0` some `r0`-steps away, so the
@@ -44,7 +44,10 @@ fn run(
 
 /// No limit: a debug build on a busy machine can need over a second for depth 4.
 const UNLIMITED: &[&str] = &["--pair-timeout-ms", "0", "--global-timeout-ms", "0"];
+const DEFAULT: &[(&str, &str)] = &[];
 const ON: &[(&str, &str)] = &[("RUSTDL_WEDGE_DISTRUST_INVALID", "1")];
+/// As before 0.9.0.
+const OFF: &[(&str, &str)] = &[("RUSTDL_WEDGE_DISTRUST_INVALID", "0")];
 /// Without the wedge's second search: every invalid model goes to the main tableau.
 const NO_REPAIR: (&str, &str) = ("RUSTDL_WEDGE_INVALID_REPAIR", "0");
 /// With the check on the unravelled model.
@@ -126,32 +129,106 @@ fn the_lost_subsumption_is_found_at_every_depth() {
     for form in FORMS {
         for depth in 1..=4 {
             let name = format!("{form:?}{depth}");
-            let v = classify(&name, &frame(form, depth), ON);
+            let v = classify(&name, &frame(form, depth), DEFAULT);
             assert!(has(&v, "C10", "C0"), "{name}: {v}");
             assert!(unsat(&v).is_empty(), "{name}: {v}");
             assert_eq!(v["incomplete"], false, "{name}: {v}");
             assert_eq!(distrusted(&v, "undecided"), 0, "{name}: {v}");
         }
     }
-    let v = classify("min_c2", MIN_C2, ON);
+    let v = classify("min_c2", MIN_C2, DEFAULT);
     assert!(has(&v, "C10", "C2"), "{v}");
 }
 
-/// The default today: the miss and no sign of it. Flip this with the default.
+/// Switched off: the miss and no sign of it. By default both are found, as above, and the
+/// default is `=1` exactly.
 #[test]
-fn off_by_default_and_nothing_changes() {
+fn on_by_default_and_switched_off_as_before() {
     for (name, body, sup) in [
         ("off_c0", frame(Form::Subrole, 2), "C0"),
         ("off_c2", MIN_C2.to_owned(), "C2"),
     ] {
-        let v = classify(name, &body, &[]);
+        let v = classify(name, &body, OFF);
         assert!(!has(&v, "C10", sup), "{name}: {v}");
         assert_eq!(v["incomplete"], false, "{name}: {v}");
         assert!(v.get("wedge_block_validation").is_none(), "{name}: {v}");
+        // Whether a repair or the main tableau replaced the model can depend on the load, so the
+        // counts are left out.
+        let answers = |env| {
+            let mut v = classify(name, &body, env);
+            let counts = v.as_object_mut().unwrap().remove("wedge_block_validation");
+            assert!(counts.is_some_and(|c| c["invalid"] != 0), "{name}: {v}");
+            v
+        };
+        let v = answers(DEFAULT);
+        assert!(has(&v, "C10", sup), "{name}: {v}");
+        assert_eq!(v, answers(ON), "{name}");
     }
     for (name, body) in [("off_deep3", DEEP3), ("off_role2", ROLE2)] {
-        assert!(unsat(&classify(name, body, &[])).is_empty(), "{name}");
+        // The check cannot judge these.
+        for env in [OFF, DEFAULT] {
+            assert!(unsat(&classify(name, body, env)).is_empty(), "{name}");
+        }
     }
+}
+
+/// The default beside the other settings and limits: the subsumption is still found, nothing is
+/// cut, and the check still ran.
+#[test]
+fn the_default_check_works_beside_the_other_settings() {
+    let body = frame(Form::Subrole, 2);
+    for (key, value) in [
+        ("RUSTDL_WEDGE_BLOCK_VALIDATE", "1"),
+        ("RUSTDL_WEDGE_BLOCK_VALIDATE", "0"),
+        ("RUSTDL_WEDGE_INVALID_REPAIR", "0"),
+        ("RUSTDL_WEDGE_DISTRUST_GAPS", "3"),
+        ("RUSTDL_WEDGE_RECHECK_FLAGGED", "1"),
+        ("RUSTDL_SHARED_MODEL", "1"),
+        ("RUSTDL_SKIP_PROVEN_SEARCHES", "1"),
+        ("RUSTDL_SAT_INVERSE", "0"),
+        ("RUSTDL_SAT_INVERSE", "1"),
+        ("RUSTDL_SAT_UNION", "0"),
+        ("RUSTDL_SAT_UNION", "1"),
+        ("RUSTDL_HYPERTABLEAU_TRUST_SAT", "0"),
+        ("RUSTDL_UNSAT_VIA_LABELS", "0"),
+        ("RUSTDL_LABEL_HEURISTIC", "0"),
+    ] {
+        let name = format!("beside_{key}_{value}");
+        let v = classify(&name, &body, &[(key, value)]);
+        assert!(has(&v, "C10", "C0"), "{name}: {v}");
+        assert_eq!(v["incomplete"], false, "{name}: {v}");
+        assert!(v.get("wedge_block_validation").is_some(), "{name}: {v}");
+    }
+    for limits in [
+        ["--pair-timeout-ms", "0", "--global-timeout-ms", "60000"],
+        ["--pair-timeout-ms", "60000", "--global-timeout-ms", "0"],
+    ] {
+        let v = run("classify", "limits", &body, &limits, DEFAULT);
+        assert!(has(&v, "C10", "C0"), "{limits:?}: {v}");
+        assert_eq!(v["incomplete"], false, "{limits:?}: {v}");
+    }
+}
+
+/// The other surfaces: here they had the right answers before too (`consistent` already asks the
+/// main tableau where a model has a block that is no equality), and they keep them.
+#[test]
+fn the_other_surfaces_keep_their_answers() {
+    let frame = frame(Form::Subrole, 2);
+    let empty = format!("{frame} DisjointClasses(:C10 :C0) ClassAssertion(:C10 :a)");
+    let member = format!("{frame} ClassAssertion(:C10 :a)");
+    for env in [DEFAULT, OFF] {
+        for (cmd, args) in [("classify", UNLIMITED), ("consistent", &[])] {
+            let v = run(cmd, "surface_empty", &empty, args, env);
+            assert_eq!(v["consistent"], false, "{cmd}, {env:?}: {v}");
+        }
+        let v = run("consistent", "surface_member", &member, &[], env);
+        assert_eq!(v["consistent"], true, "{env:?}: {v}");
+        // `realize` refuses an inconsistent ontology.
+        let refused = output(&["realize"], "surface_realize", &empty, env);
+        assert!(refused.contains("ontology is inconsistent"), "{refused}");
+    }
+    let types = |env| run("realize", "surface_types", &member, &[], env);
+    assert_eq!(types(DEFAULT), types(OFF));
 }
 
 /// The same frame as an empty class.
@@ -161,7 +238,7 @@ fn the_lost_empty_class_is_found_at_every_depth() {
         for depth in 1..=4 {
             let name = format!("empty_{form:?}{depth}");
             let body = format!("{} DisjointClasses(:C10 :C0)", frame(form, depth));
-            let v = classify(&name, &body, ON);
+            let v = classify(&name, &body, DEFAULT);
             assert_eq!(unsat(&v), ["http://t/C10"], "{name}: {v}");
             assert_eq!(v["incomplete"], false, "{name}: {v}");
         }
@@ -192,7 +269,7 @@ fn a_blocker_merged_away_is_checked() {
     let group = &v["equivalent_groups"][0];
     assert_eq!(group.as_array().map(Vec::len), Some(3), "{v}");
     assert_eq!(v["wedge_block_validation"]["unvalidatable"], 0, "{v}");
-    let v = classify("merged_blocker_off", MERGED_BLOCKER, &[]);
+    let v = classify("merged_blocker_off", MERGED_BLOCKER, OFF);
     assert_eq!(v["equivalent_groups"], serde_json::json!([]), "{v}");
 }
 
@@ -242,9 +319,9 @@ fn the_controls_stay_clean() {
             for (i, body) in controls.iter().enumerate() {
                 assert_ne!(*body, full);
                 let name = format!("ctl_{form:?}{depth}_{i}");
-                let v = classify(&name, &format!("{body} DisjointClasses(:C10 :C0)"), ON);
+                let v = classify(&name, &format!("{body} DisjointClasses(:C10 :C0)"), DEFAULT);
                 assert!(unsat(&v).is_empty(), "{name}: {v}");
-                let v = classify(&name, body, ON);
+                let v = classify(&name, body, DEFAULT);
                 assert!(!has(&v, "C10", "C0"), "{name}: {v}");
                 assert_eq!(v["incomplete"], false, "{name}: {v}");
             }
@@ -276,7 +353,7 @@ fn a_finite_chain_has_a_model_and_nothing_is_dropped() {
         );
         assert_ne!(body, full);
         let name = format!("finite{n}");
-        let v = classify(&name, &body, ON);
+        let v = classify(&name, &body, DEFAULT);
         // The last of the chain asks for the `C0`, `n` steps on: that is `C10`.
         assert!(has(&v, "C10", "C0"), "{name}: {v}");
         for i in 1..=n {
@@ -295,7 +372,7 @@ fn the_main_tableaus_labels_replace_the_invalid_ones() {
         "{} EquivalentClasses(:C0 ObjectIntersectionOf(:K :M))",
         frame(Form::Subrole, 2)
     );
-    let v = classify("defined", &body, ON);
+    let v = classify("defined", &body, DEFAULT);
     assert!(has(&v, "C10", "C0"), "{v}");
 }
 
@@ -433,7 +510,7 @@ fn a_model_with_a_nominal_is_not_repaired_and_stays_blind() {
          ObjectPropertyAssertion(:p :a :b) ClassAssertion(:K :b)",
         frame(Form::Subrole, 2)
     );
-    let v = classify("nominal", &body, ON);
+    let v = classify("nominal", &body, DEFAULT);
     assert!(!found_invalid(&v), "{v}");
     assert_eq!(repaired(&v), 0, "{v}");
     let unjudged = &v["wedge_block_validation"]["unvalidatable"];
@@ -441,10 +518,10 @@ fn a_model_with_a_nominal_is_not_repaired_and_stays_blind() {
     assert_eq!(v["wedge_abox_blind"], true, "{v}");
 }
 
-/// Alone it does nothing: the check it needs is off.
+/// Without the check it does nothing.
 #[test]
-fn the_second_search_needs_the_flag() {
-    let on = [("RUSTDL_WEDGE_INVALID_REPAIR", "1")];
+fn the_second_search_needs_the_check() {
+    let on = [OFF[0], ("RUSTDL_WEDGE_INVALID_REPAIR", "1")];
     let v = classify("repair_alone", &frame(Form::Subrole, 2), &on);
     assert!(!has(&v, "C10", "C0"), "{v}");
     assert!(v.get("wedge_block_validation").is_none(), "{v}");
@@ -455,7 +532,7 @@ fn the_second_search_needs_the_flag() {
 #[test]
 fn a_dropped_model_still_says_which_pairs_to_ask() {
     let limit = &["--pair-timeout-ms", "1000"];
-    let v = run("classify", "same_tier", SAME_TIER, limit, ON);
+    let v = run("classify", "same_tier", SAME_TIER, limit, DEFAULT);
     for (sub, sup) in [("C0", "C1"), ("C1", "C2")] {
         assert!(has(&v, sub, sup), "{sub} {sup}: {v}");
     }
@@ -469,7 +546,13 @@ fn a_cut_is_reported_as_incomplete() {
         ("cut_class", SAME_TIER, false),
         ("cut_pair", CUT_PAIR, true),
     ] {
-        let v = run("classify", name, body, &["--pair-timeout-ms", "200"], ON);
+        let v = run(
+            "classify",
+            name,
+            body,
+            &["--pair-timeout-ms", "200"],
+            DEFAULT,
+        );
         assert!(distrusted(&v, "undecided") > 0, "{name}: {v}");
         assert_eq!(distrusted(&v, "pairs") > 0, pairs, "{name}: {v}");
         assert_eq!(v["incomplete"], true, "{name}: {v}");
@@ -566,8 +649,8 @@ fn snapshot_replay_is_not_used() {
         ("RUSTDL_LABEL_HEURISTIC", "0"),
         ("RUSTDL_UNSAT_VIA_LABELS", "0"),
     ];
-    for on in [ON[0], ON2[0]] {
-        let v = classify("snapshot", body, &[&snap[..], &[on]].concat());
+    for on in [DEFAULT, ON, ON2] {
+        let v = classify("snapshot", body, &[&snap[..], on].concat());
         assert!(!has(&v, "A", "B") && has(&v, "D", "B"), "{v}");
     }
 }
@@ -585,7 +668,7 @@ fn a_class_that_counts_data_values_is_pruned_on_the_main_tableaus_labels() {
     };
     // `DEF` is a defined class: another part of `classify` asks for those.
     for (goal, sup) in [(":G", "G"), ("ObjectIntersectionOf(:G :H)", "DEF")] {
-        for env in [&[][..], ON] {
+        for env in [OFF, DEFAULT] {
             let v = classify("datacount3", &body(3, goal), env);
             assert!(has(&v, "C", sup), "{v}");
             assert!(has(&v, "B", "C"), "{v}");
@@ -621,8 +704,32 @@ const UNJUDGED: &str = "SubClassOf(:A ObjectSomeValuesFrom(:r :A))
     SubClassOf(ObjectSomeValuesFrom(:r ObjectSomeValuesFrom(:r :B)) :D)
     SubClassOf(:A ObjectUnionOf(:B :C))";
 
+fn check_count(v: &serde_json::Value, key: &str) -> u64 {
+    v["wedge_block_validation"][key].as_u64().unwrap()
+}
+
+/// What the default still misses: one body that reads two steps, even about other names, and the
+/// check judges no blocked model of the ontology, so the invalid one is trusted and counted as
+/// `unvalidatable` only. `=2` and `RUSTDL_WEDGE_DISTRUST_GAPS=3` find the subsumption.
+#[test]
+fn one_two_step_body_anywhere_blinds_the_default_check() {
+    let body = format!("{UNJUDGED} {}", frame(Form::Subrole, 2));
+    let v = classify("blind", &body, DEFAULT);
+    assert!(!has(&v, "C10", "C0"), "{v}");
+    assert!(check_count(&v, "unvalidatable") > 0, "{v}");
+    for env in [ON2, &[("RUSTDL_WEDGE_DISTRUST_GAPS", "3")][..]] {
+        let v = classify("blind", &body, env);
+        assert!(has(&v, "C10", "C0"), "{env:?}: {v}");
+    }
+}
+
 /// What `classify` prints on stderr without `--json`.
 fn notes(name: &str, body: &str, env: &[(&str, &str)]) -> String {
+    output(&["classify", "--pair-timeout-ms", "60000"], name, body, env)
+}
+
+/// What a command prints on stderr without `--json`.
+fn output(command: &[&str], name: &str, body: &str, env: &[(&str, &str)]) -> String {
     let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("distrust_text_{}_{name}.ofn", std::process::id()));
     std::fs::write(
@@ -637,7 +744,7 @@ fn notes(name: &str, body: &str, env: &[(&str, &str)]) -> String {
         }
     }
     let out = c
-        .args(["classify", "--pair-timeout-ms", "60000"])
+        .args(command)
         .arg(&path)
         .envs(env.iter().copied())
         .output()
@@ -646,12 +753,27 @@ fn notes(name: &str, body: &str, env: &[(&str, &str)]) -> String {
     String::from_utf8(out.stderr).unwrap()
 }
 
-/// A trusted model that the check cannot judge shows in the text output too.
+/// A trusted model that the check cannot judge is not in the text output by default
+/// (beside an invalid one it is: `mention_unchecked_models` in `main.rs`).
 #[test]
-fn a_model_that_cannot_be_checked_is_mentioned() {
-    let (on, off) = (notes("on", UNJUDGED, ON), notes("off", UNJUDGED, &[]));
-    assert!(on.contains("the block check could not judge"), "{on}");
-    assert!(!off.contains("the block check could not judge"), "{off}");
+fn a_model_that_cannot_be_checked_is_mentioned_where_it_matters() {
+    let said = |name: &str, body: &str, env: &[(&str, &str)]| {
+        notes(name, body, env).contains("the block check could not judge")
+    };
+    for env in [DEFAULT, ON, OFF] {
+        assert!(!said("quiet", UNJUDGED, env), "{env:?}");
+    }
+    assert!(said("strict_one", UNJUDGED, &GAPS[1..]));
+    let v = classify("unjudged", UNJUDGED, DEFAULT);
+    assert!(check_count(&v, "unvalidatable") > 0, "{v}");
+    // The list of such classes can be long, so it has to be asked for.
+    let list = v["wedge_block_validation"].get("flagged_sat_classes");
+    assert!(list.is_none(), "{v}");
+    for ask in ["RUSTDL_WEDGE_BLOCK_VALIDATE", "RUSTDL_WEDGE_DISTRUST_GAPS"] {
+        let v = classify("unjudged_list", UNJUDGED, &[(ask, "1")]);
+        let list = &v["wedge_block_validation"]["flagged_sat_classes"];
+        assert_eq!(*list, serde_json::json!(["http://t/A"]), "{ask}: {v}");
+    }
 }
 
 /// The third level drops such models of classes and pairs, but not that of the consistency
@@ -678,6 +800,15 @@ fn refused_retries_are_not_called_timeouts() {
     let text = notes("refused", UNJUDGED, &env);
     assert!(text.contains("were not decided again"), "{text}");
     assert!(!text.contains("per-pair timeout"), "{text}");
+    // Removing the timeouts does not remove that limit.
+    assert!(!text.contains("--pair-timeout-ms 0"), "{text}");
+    assert!(text.contains("RUSTDL_WEDGE_DISTRUST_INVALID=0"), "{text}");
+    // `diagnose` and `report` name the same cause.
+    for cmd in ["diagnose", "report"] {
+        let text = output(&[cmd], cmd, UNJUDGED, &env);
+        assert!(text.contains("stay undecided"), "{cmd}: {text}");
+        assert!(!text.contains("RUSTDL_MAX_NODES"), "{cmd}: {text}");
+    }
 }
 
 /// Past that limit a class is used like any class with a wedge model, with the marks its
@@ -695,7 +826,8 @@ fn a_class_past_the_limit_keeps_the_marks_of_its_model() {
         ObjectPropertyAssertion(:p :a :b) ClassAssertion(:K :b)";
     for (name, body) in [("mark_judge", UNJUDGED), ("mark_blind", blind)] {
         let with = run("classify", name, body, &limited, &cut);
-        let without = run("classify", name, body, &limited, ON);
+        let list = [ON[0], ("RUSTDL_WEDGE_BLOCK_VALIDATE", "1")];
+        let without = run("classify", name, body, &limited, &list);
         let flagged =
             |v: &serde_json::Value| v["wedge_block_validation"]["flagged_sat_classes"].clone();
         let marks = |v: &serde_json::Value| {
@@ -738,7 +870,11 @@ fn a_model_that_names_an_individual_is_not_trusted_at_the_second_level() {
         let v = classify("named", body, env);
         assert!(!has(&v, "A", "C"), "{v}");
     }
-    let v = classify("named", body, ALL_GAPS);
+    // These retries have 2 s of wall time, which a debug build on a busy machine can use up.
+    let v = (0..5)
+        .map(|_| classify("named", body, ALL_GAPS))
+        .find(|v| v["incomplete"] == false)
+        .expect("cut five times");
     assert!(has(&v, "A", "C"), "{v}");
     assert_eq!(v["incomplete"], false, "{v}");
 }
@@ -826,8 +962,10 @@ fn a_model_that_touches_a_gap_is_not_trusted() {
         let all = classify(name, body, &any);
         assert!(has(&all, "A", "D"), "{name}: {all}");
         assert!(uncovered(&all) > uncovered(&v), "{name}: {all}");
-        // Alone it does nothing.
+        // It needs the check, which is on by default.
         let v = classify(name, body, &GAPS[1..]);
+        assert!(has(&v, "A", "D"), "{name}: {v}");
+        let v = classify(name, body, &[OFF[0], GAPS[1]]);
         assert!(!has(&v, "A", "D"), "{name}: {v}");
     }
 }

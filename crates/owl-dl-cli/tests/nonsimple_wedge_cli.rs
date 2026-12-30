@@ -9,8 +9,9 @@
 //!   clauses into `X_i ⊓ X_j → ⊥` and report the ontology inconsistent (sabotage 8).
 //! - **No false positive on the design fixtures.** `HermiT`'s verdicts on the original files are
 //!   pinned below. Default `classify` keeps the wedge's own blocking gap (#661, the plan's B2):
-//!   its misses (the `ch2` family, `min2neg_sem`) are pinned as declared residuals, so a change
-//!   in either direction is seen.
+//!   its misses are pinned, so a change in either direction is seen. `min2neg_sem`'s is found
+//!   since the block check is on by default (0.9.0) and stays pinned with
+//!   `RUSTDL_WEDGE_DISTRUST_INVALID=0`.
 #![allow(clippy::unwrap_used)]
 
 use std::path::PathBuf;
@@ -260,9 +261,9 @@ fn classify_with_the_encoding_has_no_false_positive() {
 /// Fable's `min2neg_sem` (#679 review): `Transitive(t)`, `A ⊑ ≥2 s.∀t.⊥`,
 /// `(≥2 s.∀t.B) ⊑ D`, so `A ⊑ D` (`HermiT`). With the flag on, the negative `≥2` qualifier gets
 /// an exact name, the classify wedge's label for `A` lacks `D`, and the pair is pruned on that
-/// trusted `Sat`: a declared residual of the wedge's subset blocking (#661; equal-label blocking
-/// recovers it, and main misses the same shape written by hand with no non-simple role). The
-/// per-pair `subclass` proves it in both arms.
+/// trusted `Sat`: a miss of the wedge's subset blocking (#661). The block check finds that model
+/// invalid, so by default the pair is searched and found; with the check off it is still missed.
+/// The per-pair `subclass` proves it in every arm.
 const MIN2NEG_SEM: &str = "Declaration(Class(:A)) Declaration(Class(:B)) Declaration(Class(:D))
 Declaration(ObjectProperty(:t)) Declaration(ObjectProperty(:s))
 TransitiveObjectProperty(:t)
@@ -270,11 +271,17 @@ SubClassOf(:A ObjectMinCardinality(2 :s ObjectAllValuesFrom(:t owl:Nothing)))
 SubClassOf(ObjectMinCardinality(2 :s ObjectAllValuesFrom(:t :B)) :D)";
 
 #[test]
-fn min2neg_sem_keeps_its_declared_residual() {
+fn min2neg_sem_is_found_with_the_block_check_and_missed_without_it() {
     let fx = Fixture::new("min2neg-sem", MIN2NEG_SEM);
     let (a, d) = (format!("{EX}A"), format!("{EX}D"));
     let a_d = serde_json::json!([a, d]);
-    for (env, found) in [(&[][..], true), (&[ON][..], false)] {
+    let check_off = ("RUSTDL_WEDGE_DISTRUST_INVALID", "0");
+    for (env, found) in [
+        (&[][..], true),
+        (&[check_off][..], true),
+        (&[ON][..], true),
+        (&[ON, check_off][..], false),
+    ] {
         // A budget that does not cut: at the default 5 ms a debug build under parallel tests
         // times out the flag-off pair (`incomplete`), and the row is not there to see.
         let args = [

@@ -38,7 +38,8 @@ Three gaps follow from this table:
    [#904](https://github.com/MaastrichtU-IDS/rustdl/pull/904)). [#896](https://github.com/MaastrichtU-IDS/rustdl/issues/896) (a subsumption through a chain of inverse predecessors), [#892](https://github.com/MaastrichtU-IDS/rustdl/issues/892) (rules hidden behind a blocked node)
    and part of [#674](https://github.com/MaastrichtU-IDS/rustdl/issues/674) (role chains) are open. The shapes reported
    in [#661](https://github.com/MaastrichtU-IDS/rustdl/issues/661) are fixed and it is closed, but its cause remains:
-   by default the wedge's model is still not checked. Fixing one shape at a time works, but does not show that
+   until 0.9.0 the wedge's model was not checked by default. Now it is, but a model that the check
+   cannot judge is still trusted. Fixing one shape at a time works, but does not show that
    no other shape is left.
 
 ## 2026-12-28 to 30: rules, saturation, shared model and checks
@@ -50,7 +51,7 @@ Three gaps follow from this table:
 | [#895](https://github.com/MaastrichtU-IDS/rustdl/pull/895) | The finite-model checker indexes the model once. On two ORE files the check went from 21–33% of the measured phases to 4–5%. | on (finite-model command only) |
 | [#897](https://github.com/MaastrichtU-IDS/rustdl/pull/897) | The finite-model search encodes only what the query can reach. 210 instead of 197 of 215 queries give a checked model within 60 s. | on (finite-model command only) |
 | [#898](https://github.com/MaastrichtU-IDS/rustdl/pull/898) | `classify` skips classes whose saturation result is proved complete. `ore_ont_4208`: 401 to 55 CPU-s, same content. | off: `RUSTDL_SKIP_PROVEN_SEARCHES=1` |
-| [#899](https://github.com/MaastrichtU-IDS/rustdl/pull/899) | `classify` does not trust a wedge model that fails the block check. It finds the miss in [#896](https://github.com/MaastrichtU-IDS/rustdl/issues/896). On 902 ORE files: same answers, CPU +8%, two files newly `incomplete`. | off: `RUSTDL_WEDGE_DISTRUST_INVALID=1` |
+| [#899](https://github.com/MaastrichtU-IDS/rustdl/pull/899) | `classify` does not trust a wedge model that fails the block check. It finds the miss in [#896](https://github.com/MaastrichtU-IDS/rustdl/issues/896). On 902 ORE files: same answers, CPU +8%, two files newly `incomplete`. | on since 0.9.0 (`RUSTDL_WEDGE_DISTRUST_INVALID=0`: off) |
 | [#901](https://github.com/MaastrichtU-IDS/rustdl/pull/901) | One finite model for all classes, checked against the source axioms (`rustdl shared-model`). | hidden diagnostic |
 | [#903](https://github.com/MaastrichtU-IDS/rustdl/pull/903) | `classify` takes non-subsumptions from that model. | off: `RUSTDL_SHARED_MODEL=1` |
 | [#904](https://github.com/MaastrichtU-IDS/rustdl/pull/904) | Fixes [#902](https://github.com/MaastrichtU-IDS/rustdl/issues/902): an inconsistency through an inverse role over two or more edges was missed. GALEN CPU 8.3 to 6.5 s. | on |
@@ -58,7 +59,7 @@ Three gaps follow from this table:
 | [#907](https://github.com/MaastrichtU-IDS/rustdl/pull/907) | The shared model works in batches and proves classes empty. Full Uberon without its three `ObjectOneOf` axioms, in the `shared-model` command: 7,356 CPU-s, 2.1 GB, 25,916 of 26,739 classes certified, 352 of the 495 empty classes proved, no conflict with KM. | off: `RUSTDL_SHARED_MODEL=1` |
 | [#908](https://github.com/MaastrichtU-IDS/rustdl/pull/908) | The saturation engine follows inverse roles. | off: `RUSTDL_SAT_INVERSE=1` |
 | [#909](https://github.com/MaastrichtU-IDS/rustdl/pull/909) | Nested exact cardinalities no longer take exponential time and memory ([#900](https://github.com/MaastrichtU-IDS/rustdl/issues/900), closed). | on |
-| [#910](https://github.com/MaastrichtU-IDS/rustdl/pull/910) | The check of [#899](https://github.com/MaastrichtU-IDS/rustdl/pull/899) is much cheaper on most files and can repair a model that has invalid blocks. Also fixes a miss with data-value counting. | check: `RUSTDL_WEDGE_DISTRUST_INVALID=1`; the miss: on |
+| [#910](https://github.com/MaastrichtU-IDS/rustdl/pull/910) | The check of [#899](https://github.com/MaastrichtU-IDS/rustdl/pull/899) is much cheaper on most files and can repair a model that has invalid blocks. Also fixes a miss with data-value counting. | on |
 | [#911](https://github.com/MaastrichtU-IDS/rustdl/pull/911) | The saturation engine rules out members of a union by cases. | off: `RUSTDL_SAT_UNION=1` (turns on the inverse roles too) |
 | [#912](https://github.com/MaastrichtU-IDS/rustdl/pull/912) | The saturation engine no longer loses answers when unions share a helper class, and reads `DisjointUnion`. | on |
 | [#913](https://github.com/MaastrichtU-IDS/rustdl/pull/913) | Better choices when building the shared model. `ore_ont_1066` finishes. | off: `RUSTDL_SHARED_MODEL=1` |
@@ -82,15 +83,22 @@ Shared model, CPU seconds with the flag off and on, as measured in [#903](https:
 It needs an ontology without data axioms, `ObjectHasValue` and `SameIndividual`. Making it a default needs
 the full ORE run.
 
-**Open:**
-[#896](https://github.com/MaastrichtU-IDS/rustdl/issues/896) (the miss stays without the flag) and
-[#892](https://github.com/MaastrichtU-IDS/rustdl/issues/892). With
-`RUSTDL_WEDGE_DISTRUST_INVALID=1`, models that the check cannot judge (non-star clause bodies,
-nominals, the universal role) are still trusted; `=2` settles most of the first kind.
+**On by default since 0.9.0:** the check of the wedge's models
+(`RUSTDL_WEDGE_DISTRUST_INVALID=0` turns it off). It finds the misses of [#896](https://github.com/MaastrichtU-IDS/rustdl/issues/896). On all 1,920 ORE
+files `classify` gave the same answers for 3.3% more CPU; 5 files had invalid models, and 3 that
+took 50 to 55 s passed the 60 s limit. `consistent` gave the same verdict on all 1,816 files that
+finish within 30 s with and without the check (CPU +1.4%), and `realize` the same answers on the
+312 of 384 files that finish in both (CPU +1.0%).
 
-[#914](https://github.com/MaastrichtU-IDS/rustdl/pull/914) adds a stricter setting. With `RUSTDL_WEDGE_DISTRUST_GAPS=3` next to it, models that touch
+**Open:** [#892](https://github.com/MaastrichtU-IDS/rustdl/issues/892). Models that the check cannot judge (non-star clause bodies, nominals, the universal
+role) are still trusted, which was so in 395 of the 1,777 files that finished. One axiom that reads
+two steps at once is enough to leave every blocked model of the ontology unjudged, also where the
+wrong step has nothing to do with it.
+`RUSTDL_WEDGE_DISTRUST_INVALID=2` settles most of the first kind.
+
+[#914](https://github.com/MaastrichtU-IDS/rustdl/pull/914) adds a stricter setting. With `RUSTDL_WEDGE_DISTRUST_GAPS=3`, models that touch
 something the hypertableau leaves out, and models the check cannot judge, go to the main tableau
-too. On random files against HermiT (three sets), `RUSTDL_WEDGE_DISTRUST_INVALID=1` alone left
+too. On random files against HermiT (three sets), the default check alone left
 320 files with a miss and no signal, and with `GAPS=3` as well none. On 902 ORE files no setting
 gained an answer. Alone it cost 3% more CPU and left about 10% of the files `incomplete`; with
 `GAPS=3` about 39% were `incomplete`, at about 15% more CPU (measured before the last speed-up).
@@ -174,8 +182,8 @@ within 36 to 40 GB on this machine, in 5 runs.
 - **Still missed silently** ([#892](https://github.com/MaastrichtU-IDS/rustdl/issues/892)): rules with a class premise three or more steps
   deep, rules whose premise names only a role, and some rarer shapes. The list is in
   [blocking-obligations](assurance/blocking-obligations.md).
-- **Opt-in check:** [#899](https://github.com/MaastrichtU-IDS/rustdl/pull/899) finds many of these misses with `RUSTDL_WEDGE_DISTRUST_INVALID=1` (see
-  [2026-12-28 to 30](#2026-12-28-to-30-rules-saturation-shared-model-and-checks)), and [#910](https://github.com/MaastrichtU-IDS/rustdl/pull/910) makes it cheaper. Without the flag they are still silent.
+- **Check, on by default since 0.9.0:** [#899](https://github.com/MaastrichtU-IDS/rustdl/pull/899) finds many related misses, but not these two kinds; they need `RUSTDL_WEDGE_DISTRUST_INVALID=2` or `RUSTDL_WEDGE_DISTRUST_GAPS=3` (see
+  [2026-12-28 to 30](#2026-12-28-to-30-rules-saturation-shared-model-and-checks)), and [#910](https://github.com/MaastrichtU-IDS/rustdl/pull/910) makes it cheaper.
 - **Next:** by default, first a signal for these cases, measured on real ontologies. A fix only if
   real ontologies are affected: on 706 ORE files none of the earlier fixes changed an answer.
 - **GALEN cost:** the median was 9.6 s before [#886](https://github.com/MaastrichtU-IDS/rustdl/pull/886) and [#889](https://github.com/MaastrichtU-IDS/rustdl/pull/889). On `main` with [#886](https://github.com/MaastrichtU-IDS/rustdl/pull/886),

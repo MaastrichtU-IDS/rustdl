@@ -458,14 +458,18 @@ fn json_in(
 }
 
 /// The parent-label guard (#754, default on) refuses most of the blocks the check is tested
-/// on, so the tests of the check itself turn the guard off to keep the wrong graphs.
-const GUARD_OFF: &[(&str, &str)] = &[("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "0")];
+/// on, so the tests of the check itself turn the guard off to keep the wrong graphs. They
+/// also turn off what acts on the check since 0.9.0 ([`NOT_ACTED_ON`]).
+const GUARD_OFF: &[(&str, &str)] = &[NOT_ACTED_ON, ("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "0")];
+/// By default an invalid graph is not used (#896), and then these answers are right.
+const NOT_ACTED_ON: (&str, &str) = ("RUSTDL_WEDGE_DISTRUST_INVALID", "0");
 const ON: &[(&str, &str)] = &[
+    NOT_ACTED_ON,
     ("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "0"),
     ("RUSTDL_WEDGE_BLOCK_VALIDATE", "1"),
 ];
 /// The check at the default blocking.
-const ON_DEFAULT_BLOCKING: &[(&str, &str)] = &[("RUSTDL_WEDGE_BLOCK_VALIDATE", "1")];
+const ON_DEFAULT_BLOCKING: &[(&str, &str)] = &[NOT_ACTED_ON, ("RUSTDL_WEDGE_BLOCK_VALIDATE", "1")];
 const PAIR_MS: &[&str] = &["--pair-timeout-ms", SENTINEL_PAIR_MS];
 
 fn count(v: &serde_json::Value, key: &str) -> u64 {
@@ -549,7 +553,7 @@ fn the_block_check_changes_no_output_but_its_own_field() {
     for (dir, name) in names {
         for cmd in ["classify", "consistent"] {
             let extra: &[&str] = if cmd == "classify" { PAIR_MS } else { &[] };
-            for (off_env, on_env) in [(GUARD_OFF, ON), (&[][..], ON_DEFAULT_BLOCKING)] {
+            for (off_env, on_env) in [(GUARD_OFF, ON), (&[NOT_ACTED_ON][..], ON_DEFAULT_BLOCKING)] {
                 let off_env = [off_env, PROBE_UNCUT].concat();
                 let on_env = [on_env, PROBE_UNCUT].concat();
                 let off = json_in(dir, cmd, extra, name, &off_env);
@@ -582,7 +586,8 @@ fn the_controls_hold_with_the_block_check_on() {
 }
 
 /// Per answer: `(fixture dir, file, classes HermiT finds unsatisfiable that classify reports
-/// satisfiable with the parent-label guard off)`. [`STILL_WRONG`] has the default's misses.
+/// satisfiable with the parent-label guard off)`. [`STILL_WRONG`] has the misses
+/// with it on.
 const WRONG_CLASSES: &[(&str, &str, &[&str])] = &[
     ("wedge_block_validation", "pair2", &["Q"]),
     ("wedge_block_validation", "v_mark", &["Q"]),
@@ -680,14 +685,39 @@ fn each_wrongly_satisfiable_class_is_answered_from_a_flagged_exit() {
     assert!(bad.is_empty(), "not traced to a flagged exit: {bad:?}");
 }
 
-/// What the defaults still miss of [`WRONG_CLASSES`] (`HermiT`), with the guard on (#754).
+/// By default no invalid graph is used (#896), so even with the guard off every class of
+/// [`WRONG_CLASSES`] is found, except where the check cannot judge the graph. The controls keep
+/// `HermiT`'s answer.
+#[test]
+fn the_default_check_finds_them_with_the_guard_off() {
+    let guard_off = &GUARD_OFF[1..];
+    for &(dir, name, classes) in WRONG_CLASSES {
+        let v = json_in(dir, "classify", PAIR_MS, name, guard_off);
+        let not_judged = ["x1", "x2"].contains(&name);
+        for c in classes {
+            assert_eq!(unsat(&v).contains(*c), !not_judged, "{name} {c}: {v}");
+        }
+        assert!(!not_judged || count(&v, "unvalidatable") > 0, "{name}: {v}");
+    }
+    for name in CONTROLS_ALL {
+        for env in [guard_off, &[][..]] {
+            let v = json_in("wedge_block_validation", "classify", PAIR_MS, name, env);
+            assert_eq!(v["consistent"], true, "{name}: {v}");
+            assert_eq!(unsat(&v), BTreeSet::new(), "{name}: {v}");
+        }
+    }
+}
+
+/// What the parent-label guard (#754) still misses of [`WRONG_CLASSES`] (`HermiT`) without the
+/// default check (`RUSTDL_WEDGE_DISTRUST_INVALID=0`).
 const STILL_WRONG: &[(&str, &[&str])] = &[];
 
-/// At the default blocking, every class of [`WRONG_CLASSES`] is found except [`STILL_WRONG`],
+/// With the default blocking and no check of the models (`=0`), every class of [`WRONG_CLASSES`]
+/// is found except [`STILL_WRONG`],
 /// and each of those is answered from an exit the check flags. A class that starts reading
 /// unsat is a fix: take it out of the table.
 #[test]
-fn the_default_guard_finds_the_rest_and_the_check_flags_what_is_left() {
+fn the_guard_alone_finds_the_rest_and_the_diagnostic_flags_what_is_left() {
     for &(dir, name, classes) in WRONG_CLASSES {
         let left = STILL_WRONG
             .iter()

@@ -1166,20 +1166,47 @@ fn warn_if_abox_blind(blind: bool) {
     }
 }
 
-/// #896: under `RUSTDL_WEDGE_DISTRUST_INVALID` the checked models are safe, so say how many
-/// were trusted without a verdict (`unvalidatable` in the JSON output).
+/// #896: how many models were trusted because the block check could not judge them
+/// (`unvalidatable` in the JSON output). Said only where the check found an invalid model, or
+/// a setting stricter than the default asks for more: 22% of the ORE ontologies have such a model,
+/// and nearly all of them are right.
 fn warn_if_models_unchecked() {
     let v = owl_dl_reasoner::wedge_block_validation();
     // What `RUSTDL_WEDGE_DISTRUST_GAPS=3` dropped and left undecided is reported as cut.
     // The consistency check's models are not dropped by it.
     let unchecked = v.unvalidatable.saturating_sub(v.unvalidatable_dropped);
-    if unchecked > 0 && owl_dl_reasoner::wedge_distrust_invalid_enabled() {
+    let stricter = owl_dl_reasoner::wedge_distrust_stricter_enabled();
+    if owl_dl_reasoner::wedge_distrust_invalid_enabled()
+        && mention_unchecked_models(unchecked, v.invalid, stricter)
+    {
         eprintln!(
             "\n⚠  NOT GUARANTEED COMPLETE: the block check could not judge {unchecked} \
              wedge model(s), which were trusted, so a subsumption or an unsatisfiable \
              class may be missing (#896)."
         );
     }
+}
+
+/// #896, for `diagnose` and `report`: the classes and pairs that classify left undecided because
+/// their wedge model is wrong. Another cause than the node cap, and more nodes do not help.
+fn warn_if_invalid_models_undecided(undecided: usize) {
+    if undecided > 0 {
+        eprintln!("warning: {}", invalid_models_undecided_text(undecided));
+    }
+}
+
+pub(crate) fn invalid_models_undecided_text(undecided: usize) -> String {
+    format!(
+        "{undecided} class(es) or class pair(s) stay undecided: the hypertableau's model of them \
+         is wrong, and the main tableau did not decide them within the limit on such retries \
+         (#896). They were treated as satisfiable or not subsumed, so unsatisfiable classes may \
+         be missing."
+    )
+}
+
+/// When [`warn_if_models_unchecked`] says it.
+fn mention_unchecked_models(unchecked: u64, invalid: u64, stricter: bool) -> bool {
+    unchecked > 0 && (invalid > 0 || stricter)
 }
 
 fn warn_if_tbox_individuals_unseeded(unseeded: u64) {
@@ -1417,7 +1444,12 @@ fn warn_if_incomplete(
             owl_dl_reasoner::MAX_SEARCH_DEPTH
         );
     }
-    if tail_bound_skips == 0 && pair_timeout_ms == 0 && global_timeout_ms == 0 {
+    if refused > 0 && refused == timed_out_pairs {
+        // No time limit of the caller's cut anything.
+        eprintln!(
+            "   The classification is SOUND (no false subsumptions) but may be missing real ones."
+        );
+    } else if tail_bound_skips == 0 && pair_timeout_ms == 0 && global_timeout_ms == 0 {
         eprintln!(
             "   The classification is SOUND (no false subsumptions) but may be missing real \
              ones. No pair or global timeout was set, so removing timeouts will not recover \
@@ -1444,6 +1476,12 @@ fn warn_if_incomplete(
              --global-timeout-ms 0` AND the tail bounds disabled \
              (RUSTDL_BOUND_STALL_TAIL=0 RUSTDL_BOUND_DIVERGED_TAIL=0) — an unbounded run \
              with a tail bound still set skips the same pairs."
+        );
+    }
+    if refused > 0 {
+        eprintln!(
+            "   The limits on those retries hold without any timeout too. \
+             RUSTDL_WEDGE_DISTRUST_INVALID=0 makes none and trusts the models, as before 0.9.0."
         );
     }
 }
@@ -4340,6 +4378,7 @@ fn run() -> Result<()> {
                 Ok(())
             };
 
+            let _limit = owl_dl_reasoner::one_check_limit();
             let d = owl_dl_reasoner::diagnose(&onto).context("diagnose")?;
             // #462: exit 3 if any deadline-free probe ended in `NoVerdict`; #449's note
             // once (a justification search already printed its own).
@@ -4357,12 +4396,14 @@ fn run() -> Result<()> {
                      inconsistent."
                 );
             }
-            if d.unsat_probes_cut > 0 {
+            warn_if_invalid_models_undecided(d.invalid_models_undecided);
+            let other_cuts = d.unsat_probes_cut - d.invalid_models_undecided;
+            if other_cuts > 0 {
                 eprintln!(
                     "warning: {} class(es) hit the node cap (RUSTDL_MAX_NODES){} in their \
                      unsatisfiability check and were treated as satisfiable (#396): \
                      unsatisfiable classes may be missing below.",
-                    d.unsat_probes_cut,
+                    other_cuts,
                     if d.no_verdict {
                         " or ended without a verdict (NoVerdict)"
                     } else {
@@ -4459,6 +4500,7 @@ fn run() -> Result<()> {
             note_data_case_split(dcs);
             let label_map = labels.then(|| build_label_map(&onto));
             let report = report::build_report(&onto, file.display().to_string(), max_roots)?;
+            warn_if_invalid_models_undecided(report.invalid_models_undecided);
             // #462: a `NoVerdict` gets #449's note at exit instead of the node-cap warning.
             if report.incomplete && !report.no_verdict {
                 // The report justifies unsatisfiable classes only: no instance check, so
@@ -5069,6 +5111,25 @@ fn print_realization(r: &Realization) {
             continue;
         }
         println!("{individual}\t{}", leaves.join("\t"));
+    }
+}
+
+#[cfg(test)]
+mod unchecked_models_tests {
+    use super::mention_unchecked_models;
+
+    #[test]
+    fn unchecked_models_are_mentioned_beside_a_wrong_one_or_when_asked() {
+        for (unchecked, invalid, stricter, said) in [
+            (3, 0, false, false),
+            (3, 1, false, true),
+            (3, 0, true, true),
+            (0, 1, false, false),
+            (0, 1, true, false),
+        ] {
+            let got = mention_unchecked_models(unchecked, invalid, stricter);
+            assert_eq!(got, said, "{unchecked} {invalid} {stricter}");
+        }
     }
 }
 

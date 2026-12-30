@@ -58,6 +58,9 @@ pub(crate) struct Report {
     /// A check stayed open because data values may need reasoning by cases
     /// (`JustifyOutcome::data_values_undecided`). Its own banner, with `justify`'s text.
     pub(crate) data_values_undecided: bool,
+    /// #896: the diagnosis's `invalid_models_undecided`. Not in `incomplete`, whose text names
+    /// another cause.
+    pub(crate) invalid_models_undecided: usize,
     /// #462: a deadline-free probe under the report ended in `NoVerdict` (an internal
     /// limit, likely a reasoner bug, #449). `incomplete` is set too; the CLI adds #449's
     /// note and exits 3.
@@ -120,10 +123,15 @@ pub(crate) fn unsat_list_reasons(d: &owl_dl_reasoner::Diagnosis) -> Vec<String> 
     if d.consistency_gave_up {
         why.push("the consistency check gave up (#396)".to_string());
     }
-    if d.unsat_probes_cut > 0 {
+    let other_cuts = d.unsat_probes_cut - d.invalid_models_undecided;
+    if other_cuts > 0 {
         why.push(format!(
-            "{} unsatisfiability check(s) were cut (#396)",
-            d.unsat_probes_cut
+            "{other_cuts} unsatisfiability check(s) were cut (#396)"
+        ));
+    }
+    if d.invalid_models_undecided > 0 {
+        why.push(crate::invalid_models_undecided_text(
+            d.invalid_models_undecided,
         ));
     }
     if d.complex_disjoint_unverified > 0 {
@@ -298,6 +306,15 @@ pub(crate) fn render_html(
              be minimal, some may be missing, and an empty section means \"unknown\", not \
              \"none\".</p>",
         );
+    }
+
+    if report.invalid_models_undecided > 0 {
+        h.push_str(&format!(
+            "<p style=\"border:1px solid #b45309;padding:.6em\"><strong>Incomplete:</strong> {}</p>",
+            html_escape(&crate::invalid_models_undecided_text(
+                report.invalid_models_undecided
+            ))
+        ));
     }
 
     if report.data_values_undecided {
@@ -477,7 +494,8 @@ impl GiveUps {
     fn of(diag: &owl_dl_reasoner::Diagnosis) -> Self {
         Self {
             data_values: false,
-            other: diag.incomplete,
+            other: diag.consistency_gave_up
+                || diag.unsat_probes_cut > diag.invalid_models_undecided,
         }
     }
 
@@ -495,15 +513,15 @@ pub(crate) fn build_report(
     ontology_path: String,
     max_roots: usize,
 ) -> anyhow::Result<Report> {
-    let classification = owl_dl_reasoner::classify(onto).context("classify")?;
+    let _limit = owl_dl_reasoner::one_check_limit();
+    let (classification, diag) =
+        owl_dl_reasoner::classify_and_diagnose(onto).context("diagnose")?;
     let class_count = classification.classes().len();
     let fragment = format!("{}", classification.stats().fragment);
     // #619: the classification's conversion is the one the justifier and repairs use.
     let dropped = classification.stats().dropped.by_kind().clone();
     let universal_role_ordinary = classification.stats().universal_role_ordinary;
     let data_case_split_risk = classification.stats().data_case_split_risk;
-
-    let diag = owl_dl_reasoner::diagnose(onto).context("diagnose")?;
 
     // Inconsistent: one section (justify + repair the inconsistency).
     if !diag.consistent {
@@ -544,6 +562,7 @@ pub(crate) fn build_report(
             truncated_roots: 0,
             incomplete: why.other,
             data_values_undecided: why.data_values,
+            invalid_models_undecided: diag.invalid_models_undecided,
             no_verdict,
             dropped,
             universal_role_ordinary,
@@ -614,6 +633,7 @@ pub(crate) fn build_report(
         truncated_roots,
         incomplete: why.other,
         data_values_undecided: why.data_values,
+        invalid_models_undecided: diag.invalid_models_undecided,
         no_verdict,
         dropped,
         universal_role_ordinary,
@@ -672,6 +692,7 @@ mod render_tests {
             truncated_roots: 0,
             incomplete: false,
             data_values_undecided: false,
+            invalid_models_undecided: 0,
             no_verdict: false,
             dropped: std::collections::BTreeMap::new(),
             universal_role_ordinary: false,
@@ -795,6 +816,14 @@ mod render_tests {
         let html = render_html(&report, &prefixes(), None);
         assert!(html.contains("Incomplete:"), "banner on a give-up");
         assert!(html.contains("RUSTDL_MAX_NODES"));
+        // #896: another cause, another text.
+        let report = Report {
+            invalid_models_undecided: 3,
+            ..coherent_report()
+        };
+        let html = render_html(&report, &prefixes(), None);
+        assert!(html.contains("Incomplete:") && !html.contains("RUSTDL_MAX_NODES"));
+        assert!(html.contains("3 class(es) or class pair(s) stay undecided"));
         // #918: another cause, another text.
         let report = Report {
             data_values_undecided: true,
@@ -851,6 +880,7 @@ mod render_tests {
             incomplete: false,
             consistency_gave_up: false,
             unsat_probes_cut: 0,
+            invalid_models_undecided: 0,
             relies_on_trusted_consistency: false,
             no_verdict: false,
             complex_disjoint_unverified: 0,

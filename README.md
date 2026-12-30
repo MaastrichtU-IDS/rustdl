@@ -23,8 +23,8 @@ with first-class data properties.
   plus the tableau.
 - **Completeness.** On the EL/Horn fragment with no timeout the hierarchy is
   complete by construction; beyond it the classifier trusts the wedge's `Sat`
-  verdicts — empirically near-complete on the measured corpus, not *provably*
-  complete.
+  verdicts unless a check finds that their model is wrong — empirically
+  near-complete on the measured corpus, not *provably* complete.
 - **Proofs.** A step-level, rule-by-rule proof tree for any entailment — a
   checkable certificate of soundness on the EL/Horn fragment.
 - **Explain.** A responsible-axiom set for any entailment (minimal guaranteed on the

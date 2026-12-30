@@ -1408,6 +1408,32 @@ mod tests {
         HyperEngine::probe_with_fallback(build, 64, None, None)
     }
 
+    /// #896: the second search is charged to the caller's limit, and not begun past it.
+    #[test]
+    fn a_repair_is_charged_and_ends_with_the_limit() {
+        use crate::check_time::CheckTime;
+        use std::{sync::Arc, time::Duration};
+        let clauses = pair2(true);
+        let probe = |time: &Arc<CheckTime>| {
+            let build = || {
+                let mut e = engine(&clauses);
+                e.enable_block_validation();
+                e.enable_invalid_repair(true);
+                e.limit_repair_time(Arc::clone(time));
+                e
+            };
+            let (r, e) = HyperEngine::probe_with_fallback(build, 64, None, None);
+            assert_eq!(r, HyperResult::Sat);
+            e.last_block_verdict()
+        };
+        let hour = Duration::from_secs(3600);
+        let time = Arc::new(CheckTime::new(hour));
+        assert_eq!(probe(&time), Some(BlockExitVerdict::Validated));
+        assert!(time.left() < hour);
+        let none = Arc::new(CheckTime::new(Duration::ZERO));
+        assert_eq!(probe(&none), Some(BlockExitVerdict::Invalid));
+    }
+
     /// #896: refusing the one block at fault gives a model, and the rest of the graph
     /// keeps its blocks.
     #[test]

@@ -132,8 +132,8 @@ SubClassOf(:C ObjectSomeValuesFrom(:r :D))
 SubClassOf(:D :B)";
 
 /// With the label channels off, the remaining summands are the per-pair wedge `Sat`
-/// (`hyper_refuted_pairs`) and, under `RUSTDL_SNAPSHOT_CAPTURE=1` (default off), the
-/// snapshot replay. Each is pinned on its own: dropping it from the sum reads 0.
+/// (`hyper_refuted_pairs`) and, under `RUSTDL_SNAPSHOT_CAPTURE=1` (default off)
+/// with the block check off, the snapshot replay. Each is pinned on its own: dropping it from the sum reads 0.
 #[test]
 fn the_per_pair_and_snapshot_channels_are_counted() {
     let f = Fixture::new(HORN, "horn");
@@ -148,6 +148,8 @@ fn the_per_pair_and_snapshot_channels_are_counted() {
     );
     let mut snapshot = no_labels.to_vec();
     snapshot.push(("RUSTDL_SNAPSHOT_CAPTURE", "1"));
+    // The block check (default ON) leaves the replay out.
+    snapshot.push(("RUSTDL_WEDGE_DISTRUST_INVALID", "0"));
     let v = classify(f.path(), &snapshot);
     assert!(
         v["trusted_sat_refutations"].as_u64().unwrap() > 0,

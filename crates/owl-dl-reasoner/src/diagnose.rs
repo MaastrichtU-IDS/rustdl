@@ -43,10 +43,13 @@ pub struct Diagnosis {
     /// up: `consistent: true` is then the sound direction of no verdict, not a
     /// witnessed one, and the partition may describe an inconsistent ontology.
     pub consistency_gave_up: bool,
-    /// Classes whose unsatisfiability probe was cut (the `RUSTDL_MAX_NODES` cap)
-    /// and so were reported satisfiable without a verdict: classify's
+    /// Classes and class pairs whose probe was cut (the `RUSTDL_MAX_NODES` cap, or see
+    /// `invalid_models_undecided`) and so were reported satisfiable without a verdict: classify's
     /// `timed_out_pairs`. Roots and derived classes may be missing.
     pub unsat_probes_cut: usize,
+    /// #896: how many of `unsat_probes_cut` are classes or class pairs whose wedge model is
+    /// wrong and that the main tableau did not decide within the limits on such retries.
+    pub invalid_models_undecided: usize,
     /// #429: `consistent: true` rests on a consistency-wedge `Sat` that no
     /// main-tableau run verified, from the classification underneath or from the
     /// all-classes-unsatisfiable gate's consistency check. When that gate ran and
@@ -113,6 +116,7 @@ fn inconsistent_diagnosis() -> Diagnosis {
         incomplete: false,
         consistency_gave_up: false,
         unsat_probes_cut: 0,
+        invalid_models_undecided: 0,
         relies_on_trusted_consistency: false,
         no_verdict: false,
         complex_disjoint_unverified: 0,
@@ -143,7 +147,33 @@ fn inconsistent_diagnosis() -> Diagnosis {
 /// itself fails to flag inconsistent gets a partition — honest, since `classify`
 /// would surface those same classes.
 pub fn diagnose<A: ForIRI>(onto: &SetOntology<A>) -> Result<Diagnosis, ReasonError> {
+    diagnose_with(onto, |_| ())
+}
+
+/// [`diagnose`], and the classification it rests on: one run for a caller that wants both.
+///
+/// # Errors
+///
+/// See [`ReasonError`].
+pub fn classify_and_diagnose<A: ForIRI>(
+    onto: &SetOntology<A>,
+) -> Result<(crate::Classification, Diagnosis), ReasonError> {
+    let mut classified = None;
+    let diagnosis = diagnose_with(onto, |c| classified = Some(c.clone()))?;
+    let classified = match classified {
+        Some(c) => c,
+        // Found inconsistent before classifying.
+        None => crate::classify(onto)?,
+    };
+    Ok((classified, diagnosis))
+}
+
+fn diagnose_with<A: ForIRI>(
+    onto: &SetOntology<A>,
+    classified: impl FnOnce(&crate::Classification),
+) -> Result<Diagnosis, ReasonError> {
     let _limit = crate::case_split_limit::search();
+    let _one = crate::check_limit::one_check_limit();
     // #699: diagnosis justifies and rebuilds the input's axioms; sized, or refused.
     crate::on_input_stack(owl_dl_core::nesting::nesting_depth(onto), || {
         // #752: the #712 count over this diagnosis (process-wide, read before and after).
@@ -164,6 +194,7 @@ pub fn diagnose<A: ForIRI>(onto: &SetOntology<A>) -> Result<Diagnosis, ReasonErr
         // Classify via the top-down path (the one that runs `abox_check` and sets the
         // inconsistent flag) on the already-lowered ontology — fast on consistent input.
         let classification = crate::classify::classify_top_down_internal(&internal, None, None)?;
+        classified(&classification);
 
         // (2) `classify`'s own inconsistency verdict (its `abox_check` patterns).
         if classification.stats().inconsistent {
@@ -216,9 +247,12 @@ pub fn diagnose<A: ForIRI>(onto: &SetOntology<A>) -> Result<Diagnosis, ReasonErr
                 trusted = stats.relies_on_trusted_consistency;
             }
         }
-        // No deadline here, so a cut pair is an unsat probe that tripped the node cap
+        // No deadline here, so a cut pair is a probe that tripped the node cap, or one of a
+        // class or pair whose wedge model is wrong, past the limit on those (#896),
         // and was reported satisfiable (#218): an unsatisfiable class may be missing.
         let unsat_probes_cut = classification.stats().timed_out_pairs;
+        let invalid_models_undecided =
+            (classification.stats().wedge_invalid_undecided).min(unsat_probes_cut);
         // #752: classify's completeness signals, which the unsat list inherits.
         let unencoded_chain_block_sats =
             crate::unencoded_chain_block_sats().saturating_sub(chain_sats_before);
@@ -232,6 +266,7 @@ pub fn diagnose<A: ForIRI>(onto: &SetOntology<A>) -> Result<Diagnosis, ReasonErr
             incomplete: consistency_gave_up || unsat_probes_cut > 0,
             consistency_gave_up,
             unsat_probes_cut,
+            invalid_models_undecided,
             relies_on_trusted_consistency: trusted,
             no_verdict,
             complex_disjoint_unverified: cd_unverified,
@@ -258,6 +293,7 @@ pub fn diagnose<A: ForIRI>(onto: &SetOntology<A>) -> Result<Diagnosis, ReasonErr
             incomplete: gave_up.incomplete,
             consistency_gave_up,
             unsat_probes_cut,
+            invalid_models_undecided,
             relies_on_trusted_consistency: trusted,
             no_verdict,
             complex_disjoint_unverified: cd_unverified,
@@ -443,6 +479,7 @@ fn partition(unsat: &BTreeSet<String>, edges: &BTreeMap<String, BTreeSet<String>
         incomplete: false,
         consistency_gave_up: false,
         unsat_probes_cut: 0,
+        invalid_models_undecided: 0,
         relies_on_trusted_consistency: false,
         no_verdict: false,
         complex_disjoint_unverified: 0,

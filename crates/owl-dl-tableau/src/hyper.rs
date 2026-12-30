@@ -1350,6 +1350,8 @@ pub struct HyperEngine<'c> {
     /// #896: search again when a `Sat`'s graph is not a model. Set by the caller, which
     /// acts on the verdict ([`Self::enable_invalid_repair`]).
     repair_invalid: bool,
+    /// #896: what that may take ([`Self::limit_repair_time`]).
+    repair_time: Option<std::sync::Arc<crate::check_time::CheckTime>>,
     /// #896: use a `Sat` of that search, too.
     repaired_sat: bool,
     /// #896: the clause matches ([`SearchStats::match_attempts`]) after which this search
@@ -3344,6 +3346,12 @@ impl<'c> HyperEngine<'c> {
             return (result, engine);
         }
         let dropped_time = start.elapsed();
+        let time = engine.repair_time.clone();
+        let left = time.as_ref().map(|t| t.left());
+        if left.is_some_and(|left| left.is_zero()) {
+            return (result, engine);
+        }
+        let _charge = time.as_ref().map(|t| t.charge());
         let mut again = build();
         again.set_block_guards(engine.block_guards);
         again.equal_only = Some(Vec::new());
@@ -3351,7 +3359,9 @@ impl<'c> HyperEngine<'c> {
         let most = first.saturating_mul(MOST_REPAIR_MATCHES);
         again.most_matches = most.min(again.most_matches);
         let slice_end = budget.map(|slice| Instant::now() + slice);
-        let answer = decide(&mut again, earlier(slice_end, hard));
+        let limit_end = left.map(|left| Instant::now() + left);
+        let end = earlier(earlier(slice_end, limit_end), hard);
+        let answer = decide(&mut again, end);
         let model = engine.repaired_sat
             && answer == HyperResult::Sat
             && again.last_block_verdict == Some(BlockExitVerdict::Validated);
@@ -3542,6 +3552,7 @@ impl<'c> HyperEngine<'c> {
             block_validate: crate::wedge_block_validate_enabled(),
             check_unravelling: false,
             repair_invalid: false,
+            repair_time: None,
             repaired_sat: false,
             most_matches: u64::MAX,
             equal_only: None,
@@ -3705,6 +3716,7 @@ impl<'c> HyperEngine<'c> {
             block_validate: crate::wedge_block_validate_enabled(),
             check_unravelling: false,
             repair_invalid: false,
+            repair_time: None,
             repaired_sat: false,
             most_matches: u64::MAX,
             equal_only: None,
@@ -7923,6 +7935,7 @@ impl<'c> HyperEngine<'c> {
             block_validate: crate::wedge_block_validate_enabled(),
             check_unravelling: false,
             repair_invalid: false,
+            repair_time: None,
             repaired_sat: false,
             most_matches: u64::MAX,
             equal_only: None,
@@ -8251,6 +8264,11 @@ impl<'c> HyperEngine<'c> {
     pub fn enable_invalid_repair(&mut self, sat: bool) {
         self.repair_invalid = true;
         self.repaired_sat = sat;
+    }
+
+    /// #896: charge the second searches to `time`, and make none once it is used up.
+    pub fn limit_repair_time(&mut self, time: std::sync::Arc<crate::check_time::CheckTime>) {
+        self.repair_time = Some(time);
     }
 
     /// #896: for a probe of `class` alone. Many classes can share the part of the graph

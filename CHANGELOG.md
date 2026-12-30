@@ -117,6 +117,35 @@ All notable changes to rustdl are documented here. Format is based on
   did not fire. This also held where the count is `=n`, or one case of a union.
   A `∀d.J` or a range `J` that holds beside the count is read as well: `U ⊑ ≥1 d.[0,9]`,
   `U ⊑ ∀d.[0,1]` and `∃d.[0,1] ⊑ T` give `U ⊑ T`.
+- `property-hierarchy` names two more causes of missing inclusions in `structural_gaps`: a chain that can
+  run along a single edge (`r ∘ r⁻ ∘ r ⊑ s` gives `r ⊑ s`; `object-chain-loop`), and a domain or range
+  that is empty by its form, such as `A ⊓ B` with an empty `B` (`object-empty-property`,
+  `data-empty-property`). `docs/known-limitations/property-hierarchy-silent-misses.md` lists what
+  it still cannot name.
+- The JSON of `sat-expr`, `subclass-expr` and `instances-expr` has the field `dropped`, as the other
+  outputs do: the axioms that rustdl could not use, by kind, those of the query included.
+  Before, only a warning on stderr said so.
+- `justify --laconic` and the JSON of `justify` and `prove` keep a `DisjointUnion` that has one
+  member (`DisjointUnion(A B B)`, or `owl:disjointUnionOf` with one class in RDF). It says `A ≡ B` and is
+  written that way. Before, the justification in the JSON was an empty ontology.
+- `individuals` (Python: `same_individuals`, `different_individuals`) reports an inconsistent ontology
+  as an error, as the other commands do. It checked the ontology only after its own search had found a
+  pair, so it printed empty lists for many inconsistent ontologies, and could list a pair as both the same
+  and different when a rule or a functional property had merged it. The check now runs for every
+  answer. If the search found nothing, each step of the check has two seconds
+  (`RUSTDL_QUERY_LAZY_CONSISTENCY_MS`); if it does not finish, `consistency_undetermined` says so.
+- `justify` and `repair` decide `subdata-property`, `equiv-data-property` and `disjoint-data-property`
+  for every value (#917). They tested the value 0 only. An axiom about that value, such as
+  `SubClassOf(DataHasValue(p 0) DataHasValue(q 0))`, was reported to entail `p ⊑ q`, and an inclusion
+  or a disjointness that is in the ontology was reported as "not entailed" if the range of `p` excludes 0
+  or `p` has no values. If the answer needs reasoning by cases over data values that rustdl does not do,
+  it is now `unknown`, with exit code 3 and the new `data_values_undecided` in the JSON and in Python. `p ⊑ owl:topDataProperty`
+  holds in every ontology, so its justification is empty.
+- `justify` and `repair` no longer answer "not entailed" if a check lost an axiom because of the axioms
+  that it adds to ask the query. A `HasKey` is used only beside assertions, so a query about property
+  inclusion or disjointness, an object property value or disjoint classes turned it off, also where
+  the key makes the ontology inconsistent and everything is entailed. That is now found. Otherwise
+  the answer is `unknown`, and `dropped` (in Python `probe_dropped`) names the axiom.
 - `classify --saturation-only` could leave out a subsumption that follows from a union, and which one
   changed from run to run. If several unions rule out the same pair of classes (`A ⊑ B ⊔ C`,
   `B ⊑ A ⊔ D`, with `A ⊓ B` empty), the saturation engine took that into account for only one of

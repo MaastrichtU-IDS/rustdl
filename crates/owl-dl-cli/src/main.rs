@@ -1915,6 +1915,14 @@ fn warn_if_justify_gave_up(outcome: &JustifyOutcome<RcStr>) -> bool {
         eprintln!("{NO_VERDICT_NOTE}");
         return true;
     }
+    if !outcome.probe_dropped.is_empty() {
+        note_probe_dropped(&outcome.probe_dropped);
+        return outcome.status == Verdict::Unknown;
+    }
+    if outcome.data_values_undecided {
+        eprintln!("{DATA_VALUES_NOTE}");
+        return outcome.status == Verdict::Unknown;
+    }
     if outcome.status == Verdict::Unknown {
         warn_top_level_gave_up(outcome.depth_capped);
         return true;
@@ -1923,6 +1931,28 @@ fn warn_if_justify_gave_up(outcome: &JustifyOutcome<RcStr>) -> bool {
         warn_search_gave_up(outcome.depth_capped);
     }
     false
+}
+
+/// #917: a data property query stayed open. Not a budget: no larger one decides it.
+const DATA_VALUES_NOTE: &str = "warning: whether a data property inclusion or disjointness \
+     holds could not be decided: its values may need reasoning by cases, which rustdl does \
+     not do. This is not a non-entailment. A justification or repair that is shown still \
+     holds, but may not be minimal, and some may be missing.";
+
+/// A check stayed open because conversion drops an axiom beside the axioms that ask the
+/// query (`JustifyOutcome::probe_dropped`). Not a budget either.
+fn note_probe_dropped(dropped: &std::collections::BTreeMap<String, u64>) {
+    let kinds: Vec<String> = dropped
+        .iter()
+        .map(|(kind, count)| format!("{kind} ×{count}"))
+        .collect();
+    eprintln!(
+        "warning: a reasoner check could not use every axiom ({}): rustdl reads them in this \
+         ontology, but not beside the axioms that it adds to ask the query. The check stayed \
+         open, which is not a non-entailment. A justification or repair that is shown still \
+         holds, but may not be minimal, and some may be missing.",
+        kinds.join(", ")
+    );
 }
 
 /// #396: the top-level check of a justification or repair search gave up. #510:
@@ -3924,6 +3954,10 @@ fn run() -> Result<()> {
                 if r.no_verdict {
                     // #462: an internal limit, not the node cap.
                     eprintln!("{NO_VERDICT_NOTE}");
+                } else if !r.probe_dropped.is_empty() {
+                    note_probe_dropped(&r.probe_dropped);
+                } else if r.data_values_undecided {
+                    eprintln!("{DATA_VALUES_NOTE}");
                 } else {
                     warn_top_level_gave_up(r.depth_capped);
                 }
@@ -3933,7 +3967,11 @@ fn run() -> Result<()> {
                 println!("not entailed; nothing to repair");
                 return Ok(());
             }
-            if r.incomplete {
+            if !r.probe_dropped.is_empty() {
+                note_probe_dropped(&r.probe_dropped);
+            } else if r.data_values_undecided {
+                eprintln!("{DATA_VALUES_NOTE}");
+            } else if r.incomplete {
                 warn_search_gave_up(r.depth_capped);
             }
             // #396: candidates whose verification gave up are not repairs.

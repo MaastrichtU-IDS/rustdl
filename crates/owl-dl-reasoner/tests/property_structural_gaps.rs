@@ -557,3 +557,93 @@ fn an_unsatisfiable_synthetic_class_is_not_read_as_a_named_one() {
     );
     assert!(has(g.object_hierarchy(), "object-empty-property"));
 }
+
+/// Whether `sub ⊑ sup` is entailed, by the reasoner and not by the told hierarchy: each
+/// positive case below is a relation that the surface misses.
+fn entailed(body: &str, sub: &str, sup: &str) -> bool {
+    let src = format!(
+        "Prefix(:=<http://x.org/g#>)\nPrefix(owl:=<http://www.w3.org/2002/07/owl#>)\n\
+         Ontology(<http://x.org/g>\n{body}\n)"
+    );
+    let (o, _): (SetOntology<RcStr>, _) =
+        read_ofn(&mut Cursor::new(src), ParserConfiguration::default()).unwrap();
+    let q = owl_dl_reasoner::justify::Entailment::SubObjectProperty {
+        sub: format!("http://x.org/g#{sub}"),
+        sup: format!("http://x.org/g#{sup}"),
+    };
+    owl_dl_reasoner::justify::entails(&o, &q).unwrap()
+}
+
+/// A chain that can run to and fro over one edge, or over loops, includes the property.
+#[test]
+fn chain_over_one_edge() {
+    let _l = lock();
+    for silent in [
+        // `p ∘ p ⊑ q`, `p ∘ q ⊑ r` and three steps forward need more than one edge.
+        "SubObjectPropertyOf(ObjectPropertyChain(:p :p) :q)",
+        "SubObjectPropertyOf(ObjectPropertyChain(:p :q) :r)",
+        "SubObjectPropertyOf(ObjectPropertyChain(:p :p :p) :q)",
+        // To and fro ends where it began.
+        "SubObjectPropertyOf(ObjectPropertyChain(:p ObjectInverseOf(:p)) :q)",
+        // Symmetric without transitive, and the reverse.
+        "SymmetricObjectProperty(:p) SubObjectPropertyOf(ObjectPropertyChain(:p :p) :q)",
+        "TransitiveObjectProperty(:p) SubObjectPropertyOf(ObjectPropertyChain(:p :p) :q)",
+    ] {
+        let g = gaps(silent);
+        assert!(!has(g.object_hierarchy(), "object-chain-loop"), "{silent}");
+        let sup = if silent.contains(":q) :r") { "r" } else { "q" };
+        assert!(!entailed(silent, "p", sup), "{silent}");
+    }
+    // Entailed, and the told hierarchy has it: nothing is missed.
+    let told = "SubObjectPropertyOf(ObjectPropertyChain(:p ObjectInverseOf(:p) :p) :q)
+         SubObjectPropertyOf(:p :q)";
+    assert!(!has(gaps(told).object_hierarchy(), "object-chain-loop"));
+    for fires in [
+        "SubObjectPropertyOf(ObjectPropertyChain(:p ObjectInverseOf(:p) :p) :q)",
+        "SymmetricObjectProperty(:p) SubObjectPropertyOf(ObjectPropertyChain(:p :p :p) :q)",
+        "SubObjectPropertyOf(:p :s) InverseObjectProperties(:s :t)
+         SubObjectPropertyOf(ObjectPropertyChain(:s :t :p) :q)",
+        "SymmetricObjectProperty(:p) TransitiveObjectProperty(:p)
+         SubObjectPropertyOf(ObjectPropertyChain(:p :p) :q)",
+    ] {
+        let g = gaps(fires);
+        assert!(has(g.object_hierarchy(), "object-chain-loop"), "{fires}");
+        assert!(entailed(fires, "p", "q"), "{fires}");
+    }
+}
+
+/// A domain or range that is empty by its form empties the property.
+#[test]
+fn empty_domain_or_range_by_form() {
+    let _l = lock();
+    let kind = "object-empty-property";
+    for silent in [
+        "ObjectPropertyDomain(:p ObjectIntersectionOf(:A :B))",
+        "ObjectPropertyRange(:p ObjectUnionOf(:A owl:Nothing))",
+        "ObjectPropertyDomain(:p ObjectHasSelf(:q))",
+        "ObjectPropertyDomain(:p ObjectHasSelf(:q)) IrreflexiveObjectProperty(:r)",
+        "ObjectPropertyDomain(:p ObjectHasSelf(:q)) IrreflexiveObjectProperty(:r)
+         SubObjectPropertyOf(:r :q)",
+        "ObjectPropertyDomain(:p ObjectComplementOf(:A))",
+        "ObjectPropertyDomain(:p :A) SubClassOf(ObjectComplementOf(owl:Thing) :A)",
+        "ObjectPropertyDomain(:p ObjectAllValuesFrom(:q owl:Nothing))",
+    ] {
+        assert!(!has(gaps(silent).object_hierarchy(), kind), "{silent}");
+        assert!(!entailed(silent, "p", "t"), "{silent}");
+    }
+    for fires in [
+        "ObjectPropertyRange(:p ObjectIntersectionOf(:A :B)) SubClassOf(:B owl:Nothing)",
+        "ObjectPropertyRange(:p :A) EquivalentClasses(:A ObjectComplementOf(owl:Thing))",
+        "ObjectPropertyDomain(ObjectInverseOf(:p) ObjectHasSelf(:q)) IrreflexiveObjectProperty(:q)",
+        "ObjectPropertyDomain(:p ObjectHasSelf(:q)) AsymmetricObjectProperty(:r)
+         SubObjectPropertyOf(:q :r)",
+        "ObjectPropertyDomain(:p ObjectSomeValuesFrom(:q ObjectUnionOf(owl:Nothing owl:Nothing)))",
+    ] {
+        assert!(has(gaps(fires).object_hierarchy(), kind), "{fires}");
+        assert!(entailed(fires, "p", "t"), "{fires}");
+    }
+    let data = "DataPropertyDomain(:d ObjectIntersectionOf(:A owl:Nothing))";
+    assert!(has(gaps(data).data_hierarchy(), "data-empty-property"));
+    let data = "DataPropertyDomain(:d ObjectIntersectionOf(:A :B))";
+    assert!(!has(gaps(data).data_hierarchy(), "data-empty-property"));
+}

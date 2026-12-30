@@ -7,8 +7,8 @@ use anyhow::{Result, bail};
 use horned_owl::curie::PrefixMapping;
 use horned_owl::io::ofn::writer::write as write_ofn;
 use horned_owl::model::{
-    Build, ClassExpression, Component, Individual, MutableOntology, NamedIndividual, RcStr,
-    SubClassOf,
+    Build, ClassExpression, Component, EquivalentClasses, Individual, MutableOntology,
+    NamedIndividual, RcStr, SubClassOf,
 };
 use horned_owl::ontology::component_mapped::RcComponentMappedOntology;
 use horned_owl::ontology::set::SetOntology;
@@ -1066,6 +1066,11 @@ pub(crate) struct SatExprJson {
     pub(crate) unencoded_chain_block_sats: u64,
     pub(crate) no_verdict: bool,
     pub(crate) satisfiable: bool,
+    /// The axioms conversion dropped, by kind, the query expression's included
+    /// (`CeVerdict::dropped`), as in the other outputs. Non-empty means the answer was computed
+    /// without them, so `satisfiable: true` may be wrong; it voids `completeness_guaranteed`. Also a stderr
+    /// warning. Added without a `schema_version` bump.
+    pub(crate) dropped: BTreeMap<String, u64>,
     /// #543: the ontology uses a universal role (`owl:topObjectProperty`, a property
     /// above it, or `owl:topDataProperty` outside the super-property position) where its
     /// semantics could change this answer. rustdl treats it as an ordinary property:
@@ -1161,6 +1166,11 @@ pub(crate) struct SubclassExprJson {
     pub(crate) unencoded_chain_block_sats: u64,
     pub(crate) no_verdict: bool,
     pub(crate) entailed: bool,
+    /// The axioms conversion dropped, by kind, the query expression's included
+    /// (`CeVerdict::dropped`), as in the other outputs. Non-empty means the answer was computed
+    /// without them, so `entailed: false` may be wrong; it voids `completeness_guaranteed`. Also a stderr
+    /// warning. Added without a `schema_version` bump.
+    pub(crate) dropped: BTreeMap<String, u64>,
     /// #543: the ontology uses a universal role (`owl:topObjectProperty`, a property
     /// above it, or `owl:topDataProperty` outside the super-property position) where its
     /// semantics could change this answer. rustdl treats it as an ordinary property:
@@ -1239,6 +1249,11 @@ pub(crate) struct InstancesExprJson {
     /// without a `schema_version` bump.
     pub(crate) unencoded_chain_block_sats: u64,
     pub(crate) instances: Vec<String>,
+    /// The axioms conversion dropped, by kind, the query expression's included
+    /// (`CeInstances::dropped`), as in the other outputs. Non-empty means the answer was computed
+    /// without them, so an instance may be missing; it voids `completeness_guaranteed`. Also a stderr
+    /// warning. Added without a `schema_version` bump.
+    pub(crate) dropped: BTreeMap<String, u64>,
     /// #543: the ontology uses a universal role (`owl:topObjectProperty`, a property
     /// above it, or `owl:topDataProperty` outside the super-property position) where its
     /// semantics could change this answer. rustdl treats it as an ordinary property:
@@ -1286,6 +1301,7 @@ pub(crate) fn build_sat_expr_json(v: &owl_dl_reasoner::CeVerdict) -> SatExprJson
         unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
         no_verdict: v.no_verdict(),
         satisfiable: v.holds(),
+        dropped: v.dropped().by_kind().clone(),
     }
 }
 
@@ -1307,6 +1323,7 @@ pub(crate) fn build_subclass_expr_json(v: &owl_dl_reasoner::CeVerdict) -> Subcla
         unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
         no_verdict: v.no_verdict(),
         entailed: v.holds(),
+        dropped: v.dropped().by_kind().clone(),
     }
 }
 
@@ -1330,6 +1347,7 @@ pub(crate) fn build_instances_expr_json(r: &owl_dl_reasoner::CeInstances) -> Ins
         no_verdict: r.no_verdict(),
         unencoded_chain_block_sats: r.unencoded_chain_block_sats(),
         instances,
+        dropped: r.dropped().by_kind().clone(),
     }
 }
 
@@ -1877,10 +1895,10 @@ pub(crate) fn build_disjoint_json(
 pub(crate) struct IndividualsJson {
     pub(crate) schema_version: u32,
     pub(crate) incomplete: bool,
-    /// #369: the answer was positive and the KB's consistency stayed
-    /// undetermined (the consistency wedge stalled or was cut), so it may be the
-    /// vacuous answer of an inconsistent KB. Separate from `incomplete`; not a
-    /// give-up. A KB found inconsistent is an error instead.
+    /// #369: the KB's consistency stayed undetermined (the consistency wedge stalled or
+    /// was cut), so this may be the answer of an inconsistent KB, where every pair is the
+    /// same and different. Checked for an empty answer too. Separate from `incomplete`;
+    /// not a give-up. A KB found inconsistent is an error instead.
     pub(crate) consistency_undetermined: bool,
     /// #462/#475: a probe ended in `NoVerdict` as an internal limit, likely a reasoner
     /// bug (#449): a probe with NO deadline, or one whose deterministic saturation
@@ -1888,10 +1906,8 @@ pub(crate) struct IndividualsJson {
     /// on stderr and exits 3. It does NOT mean "any `NoVerdict`": on a budgeted probe that
     /// did not stall, a `NoVerdict` is the routine decision-depth cut (#288) and sets
     /// only `incomplete`. A SEPARATE field from `incomplete` (#395), which is set too for
-    /// a probe of the answer. #493: where the command runs the #369 lazy consistency
-    /// check after a positive answer, a stall of that check's own probe sets this field
-    /// with `consistency_undetermined` instead (the answer itself was decided); the
-    /// light route's opt-in tail is not covered.
+    /// a probe of the answer. #493: a stall of the #369 consistency check's own probe sets
+    /// this field with `consistency_undetermined` instead (the answer itself was decided).
     pub(crate) no_verdict: bool,
     pub(crate) same_groups: Vec<Vec<String>>,
     pub(crate) different_pairs: Vec<[String; 2]>,
@@ -2097,6 +2113,10 @@ pub(crate) struct JustifyJson {
     /// probe (`=0`) may. Implies `incomplete`, but not that the depth cut caused the
     /// give-up. Only instance checks set it; another check's depth limit is `no_verdict`.
     pub(crate) depth_capped: bool,
+    /// #917: a data property query stayed open because its values may need reasoning by
+    /// cases (`JustifyOutcome::data_values_undecided`). Implies `incomplete`; a larger
+    /// budget does not help. Added without a `schema_version` bump.
+    pub(crate) data_values_undecided: bool,
     pub(crate) enumeration_complete: bool,
     pub(crate) minimal: bool, // all justifications minimal_guaranteed
     pub(crate) laconic: bool,
@@ -2163,11 +2183,20 @@ pub(crate) struct JustificationJson {
 /// anti-fabrication), written with the SOURCE ontology's `PrefixMapping` so
 /// prefixes round-trip on reparse. Shared by `justify --json`'s
 /// per-justification rendering and `prove --json`'s per-node/fallback
-/// rendering.
+/// rendering. RDF can hold a `DisjointUnion(C D)` with the one member `D`. OFN cannot, and
+/// the writer leaves it out, so it is written as what it says: `EquivalentClasses(C D)`.
 fn axioms_to_ofn_doc(axioms: &[Component<RcStr>], pm: &PrefixMapping) -> String {
     let mut so: SetOntology<RcStr> = SetOntology::new();
     for ax in axioms {
-        so.insert(ax.clone());
+        so.insert(match ax {
+            Component::DisjointUnion(du) if du.1.len() == 1 => {
+                Component::EquivalentClasses(EquivalentClasses(vec![
+                    ClassExpression::Class(du.0.clone()),
+                    du.1[0].clone(),
+                ]))
+            }
+            _ => ax.clone(),
+        });
     }
     let cmo: RcComponentMappedOntology = so.into();
     let mut buf: Vec<u8> = Vec::new();
@@ -2192,8 +2221,11 @@ pub(crate) fn build_justify_json(
     enumeration_complete: bool,
     universal_role_ordinary: bool,
     data_case_split_risk: bool,
-    dropped: BTreeMap<String, u64>,
+    mut dropped: BTreeMap<String, u64>,
 ) -> JustifyJson {
+    for (kind, count) in &outcome.probe_dropped {
+        *dropped.entry(kind.clone()).or_default() += count;
+    }
     let justs = &outcome.justifications;
     let minimal = justs.iter().all(|j| j.minimal_guaranteed);
     let justifications = justs
@@ -2217,6 +2249,7 @@ pub(crate) fn build_justify_json(
         .to_owned(),
         incomplete: outcome.incomplete,
         depth_capped: outcome.depth_capped,
+        data_values_undecided: outcome.data_values_undecided,
         enumeration_complete,
         minimal,
         laconic,

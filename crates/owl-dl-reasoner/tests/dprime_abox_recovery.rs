@@ -358,11 +358,15 @@ SubClassOf(ObjectSomeValuesFrom(ObjectInverseOf(:r2) ObjectOneOf(:i4)) :A6)
 
 /// Since #675 the classify wedge finds these three without D' as well (its
 /// nominal-parent guard refuses the same kind of block), so the floor is pinned with
-/// that guard off: both arms run with `RUSTDL_WEDGE_NOMINAL_PARENT_GUARD=0`.
+/// that guard off: both arms run with `RUSTDL_WEDGE_NOMINAL_PARENT_GUARD=0`, and without
+/// #896's check of the wedge's models, which finds them too.
 #[test]
 fn floor_36398_a_base_node_does_not_block_a_probe_node() {
     let pairs = [("A0", "A9"), ("A11", "A6"), ("A4", "A6")];
-    let no_675 = [("RUSTDL_WEDGE_NOMINAL_PARENT_GUARD", "0")];
+    let no_675 = [
+        ("RUSTDL_WEDGE_NOMINAL_PARENT_GUARD", "0"),
+        ("RUSTDL_WEDGE_DISTRUST_INVALID", "0"),
+    ];
     let on = run_env(FLOOR_36398, true, &no_675);
     let off = run_env(FLOOR_36398, false, &no_675);
     for (a, b) in pairs {

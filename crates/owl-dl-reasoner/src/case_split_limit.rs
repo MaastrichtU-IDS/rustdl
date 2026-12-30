@@ -97,7 +97,7 @@ pub(crate) fn within(
 #[cfg(test)]
 mod tests {
     use super::{Duration, Instant, OPEN, passed, run, search, within};
-    use crate::justify::{Entailment, find_all_justifications_reporting};
+    use crate::justify::{Entailment, PreparedJustifier, find_all_justifications_reporting};
     use crate::{QueryStats, classify, diagnose, is_consistent_with_stats};
     use horned_owl::io::ParserConfiguration;
     use horned_owl::model::RcStr;
@@ -113,9 +113,6 @@ mod tests {
 
     pub(super) fn count(left: Duration) -> Duration {
         RAN.set(RAN.get() + 1);
-        if OPEN.get().is_none() {
-            return left;
-        }
         left.saturating_sub(COST.get())
     }
 
@@ -168,6 +165,11 @@ mod tests {
         let (ran, cut) = checks(400, search);
         assert_eq!(ran, 3);
         assert!(cut.justifications[0].axioms.len() > 4 && cut.relies_on_trusted_consistency);
+        let prepared = PreparedJustifier::prepare(&o);
+        let (ran, _) = checks(400, || {
+            crate::find_repairs_prepared(&prepared, &Entailment::Inconsistent, 5).expect("repair")
+        });
+        assert_eq!(ran, 3);
     }
 
     #[test]
@@ -191,12 +193,30 @@ mod tests {
         let rule = "DLSafeRule(Body(ClassAtom(:C Variable(<urn:swrl#x>)))
             Head(ObjectPropertyAtom(:r Variable(<urn:swrl#x>) :c)))";
         let consistent = issue(1).replace("DataOneOf(\"3\"", "DataOneOf(\"1\"");
-        let o = onto(&format!("{consistent} {rule}"));
-        for cost in [0, 1000] {
+        // With the union the tableau branches and sees that the time is up.
+        for (more, cost) in [("", 0), ("ClassAssertion(ObjectUnionOf(:V :W) :e)", 1000)] {
+            let o = onto(&format!("{consistent} {rule} {more}"));
             let (ran, c) = checks(cost, || classify(&o).expect("classify"));
             assert!(!c.stats().inconsistent && c.stats().relies_on_trusted_consistency);
             assert_eq!(ran, 1, "{cost}");
         }
+    }
+
+    /// #344's check of a count that the wedge skips has its own time, as before.
+    #[test]
+    fn a_skipped_count_does_not_use_the_limit() {
+        let o = onto(
+            "ClassAssertion(DataMaxCardinality(1 :d DataOneOf(\"1\" \"2\")) :c)
+             DataPropertyAssertion(:d :c \"1\") DataPropertyAssertion(:d :c \"2\")",
+        );
+        let ask = || {
+            let consistent = is_consistent_with_stats(&o).expect("consistent").0;
+            (
+                consistent,
+                classify(&o).expect("classify").stats().inconsistent,
+            )
+        };
+        assert_eq!(checks(1000, ask), (0, (false, true)));
     }
 
     #[test]

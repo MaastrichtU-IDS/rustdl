@@ -333,6 +333,8 @@ fn the_gate_detects_the_known_divergences() {
     // count the same set, which cures #91 a second way; revert it too, or there is
     // no divergence left to manufacture.
     let _cover = SetEnvGuard::set("RUSTDL_MAX_QUALIFIER_COVER", "0");
+    // The saturation's count against a told `≤n` cures it a third way.
+    let _count = SetEnvGuard::set("RUSTDL_SAT_DISTINCT_MIN", "0");
     // (issue, leg exercised, ontology body). MANUFACTURED, not live: the flag set
     // above reverts #91, so classify misses the unsatisfiable class while the
     // per-pair surface still finds it — the divergence this gate must see.

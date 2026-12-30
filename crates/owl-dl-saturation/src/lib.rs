@@ -1328,7 +1328,7 @@ fn order_is_free(rules: &ElRules) -> bool {
     let differs_above_empty =
         !rules.disjunctions_by_class.is_empty() || (merges && !rules.min_keys_by_role.is_empty());
     rules.poisoned_roles.is_empty()
-        && !(differs_above_empty && !rules.forall_keys_by_filler.is_empty())
+        && (!differs_above_empty || rules.forall_keys_by_filler.is_empty())
 }
 
 /// `class ⊑ D₁ ⊔ … ⊔ Dₙ`, all atomic.

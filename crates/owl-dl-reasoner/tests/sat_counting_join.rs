@@ -510,7 +510,8 @@ fn fillers_that_become_disjoint_between_two_counts_count_apart() {
             late("X", "First", 3) + "SubClassOf(ObjectSomeValuesFrom(:s :PX16) :Last)\n",
             (3..16)
                 .map(|i| format!("SubClassOf(:PX{i} ObjectSomeValuesFrom(:t :PX{}))\n", i + 1))
-                .collect(),
+                .collect::<Vec<_>>()
+                .concat(),
         ]
         .concat()
     };

@@ -1980,12 +1980,17 @@ impl WorklistEngine {
                 // Pre-record ToldSubsumer so process_subsumer finds it after
                 // record_subsumer; we use the probe in record_subsumer_with_rule.
                 let ax_ref = axiom_refs.get(idx).copied().flatten().map(AxiomRef);
-                let inf = Inference {
-                    rule: ElRule::ToldSubsumer,
-                    premise_facts: vec![],
-                    axiom_refs: ax_ref.into_iter().collect(),
-                };
                 if let Some(t) = self.proof_trace.as_mut() {
+                    let by_definition = ax_ref.is_none() && t.is_smaller_count(rule.sub, rule.sup);
+                    let inf = Inference {
+                        rule: if by_definition {
+                            ElRule::SyntheticDefinition
+                        } else {
+                            ElRule::ToldSubsumer
+                        },
+                        premise_facts: vec![],
+                        axiom_refs: ax_ref.into_iter().collect(),
+                    };
                     t.record(DerivedFact::Sub(rule.sub, rule.sup), inf);
                 }
             }

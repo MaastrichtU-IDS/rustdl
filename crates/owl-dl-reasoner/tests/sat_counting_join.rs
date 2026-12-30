@@ -460,6 +460,30 @@ fn a_proof_cites_the_at_most() {
     }
 }
 
+/// `≥3 r.E ⊑ ≥2 r` needs no axiom, and the edge that an exact cardinality gives is its own.
+///
+/// Sabotage: recording that step as a told one, or checking the edge against the whole right
+/// side only, fails.
+#[test]
+fn a_proof_by_counting_is_whole() {
+    for told in [
+        "SubClassOf(:X ObjectMaxCardinality(1 :r)) SubClassOf(:X ObjectMinCardinality(3 :r :E))",
+        "SubClassOf(:X ObjectMaxCardinality(0 :r :E)) SubClassOf(:X ObjectExactCardinality(2 :r :E))",
+    ] {
+        let onto = parse(told);
+        let nothing = "http://www.w3.org/2002/07/owl#Nothing";
+        let proof = owl_dl_reasoner::prove_entailment(&onto, "http://t/X", nothing);
+        let Ok(ProveEntailmentResult::SaturatorProof(data)) = proof else {
+            panic!("{told}: {proof:?}");
+        };
+        let gaps = owl_dl_reasoner::proof_gaps(&data.root);
+        assert!(gaps.is_empty(), "{told}: {gaps:?}");
+        let internal = owl_dl_core::convert::convert_ontology(&onto).unwrap();
+        let check = owl_dl_reasoner::check_proof_with_content(&data.root, &internal);
+        assert!(check.is_ok(), "{told}: {check:?}");
+    }
+}
+
 /// The saturator does not record how it leaves out the empty member of a union, so the step
 /// proof has a premise without a derivation. The answer is then the axioms.
 ///

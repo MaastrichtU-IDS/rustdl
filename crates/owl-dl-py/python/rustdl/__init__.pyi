@@ -776,7 +776,8 @@ def diagnose(path: str) -> tuple[bool, list[str], list[tuple[str, list[str]]]]:
 def repair(path: str, query: list[str], max: int = 10) -> list[list[str]]:
     """Minimal axiom-removal sets (Manchester) that break `query`, each verified.
     Emits `IncompleteQueryWarning` when a reasoner check gave up: an empty list
-    may then mean unknown, and repairs may be missing."""
+    may then mean unknown, and repairs may be missing. Emits `DataCaseSplitWarning`
+    with the numbers of the repairs that are not certain."""
     ...
 
 def render_manchester(path: str) -> list[str]:

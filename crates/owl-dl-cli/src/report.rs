@@ -12,6 +12,7 @@ use horned_owl::curie::PrefixMapping;
 use horned_owl::io::omn::AsManchester;
 use horned_owl::model::{Component, RcStr};
 use horned_owl::ontology::set::SetOntology;
+use owl_dl_reasoner::Repair;
 use owl_dl_reasoner::justify::{Entailment, PreparedJustifier, component_entities};
 use std::collections::HashMap;
 
@@ -21,7 +22,7 @@ pub(crate) struct RootEntry {
     pub(crate) justification: Vec<Component<RcStr>>,
     /// #625: `justification` is guaranteed minimal (`Justification::minimal_guaranteed`).
     pub(crate) minimal: bool,
-    pub(crate) repairs: Vec<Vec<Component<RcStr>>>,
+    pub(crate) repairs: Vec<Repair<RcStr>>,
     pub(crate) derives: Vec<String>,
 }
 
@@ -31,7 +32,7 @@ pub(crate) struct Section {
     /// #625: `justification` is guaranteed minimal; the inconsistency search may run on
     /// the saturation-only oracle (#584), which clears it.
     pub(crate) minimal: bool,
-    pub(crate) repairs: Vec<Vec<Component<RcStr>>>,
+    pub(crate) repairs: Vec<Repair<RcStr>>,
 }
 
 /// Everything the HTML renderer needs — assembled by `build_report`.
@@ -51,8 +52,12 @@ pub(crate) struct Report {
     pub(crate) repairs_complete: bool,
     pub(crate) truncated_roots: usize,
     /// A reasoner check under the report gave up (#396): a justification or repair
-    /// search, or diagnose's consistency check. Rendered as a warning banner.
+    /// search, or diagnose's consistency check. Rendered as a warning banner. The give-ups of
+    /// [`Self::data_values_undecided`] are not counted here.
     pub(crate) incomplete: bool,
+    /// A check stayed open because data values may need reasoning by cases
+    /// (`JustifyOutcome::data_values_undecided`). Its own banner, with `justify`'s text.
+    pub(crate) data_values_undecided: bool,
     /// #462: a deadline-free probe under the report ended in `NoVerdict` (an internal
     /// limit, likely a reasoner bug, #449). `incomplete` is set too; the CLI adds #449's
     /// note and exits 3.
@@ -211,7 +216,7 @@ fn ax_html(
 }
 
 fn repairs_html(
-    repairs: &[Vec<Component<RcStr>>],
+    repairs: &[Repair<RcStr>],
     pm: &PrefixMapping,
     labels: Option<&HashMap<String, String>>,
 ) -> String {
@@ -221,11 +226,16 @@ fn repairs_html(
     let mut s = String::new();
     for (i, rep) in repairs.iter().enumerate() {
         s.push_str(&format!(
-            "<div class=\"repair\"><div class=\"cap\">repair {} — remove {} axiom(s)</div>",
+            "<div class=\"repair\"><div class=\"cap\">repair {} — remove {} axiom(s){}</div>",
             i + 1,
-            rep.len()
+            rep.remove.len(),
+            if rep.certain {
+                ""
+            } else {
+                crate::UNCERTAIN_REPAIR
+            }
         ));
-        for ax in rep {
+        for ax in &rep.remove {
             s.push_str(&ax_html(ax, pm, labels));
         }
         s.push_str("</div>");
@@ -288,6 +298,14 @@ pub(crate) fn render_html(
              be minimal, some may be missing, and an empty section means \"unknown\", not \
              \"none\".</p>",
         );
+    }
+
+    if report.data_values_undecided {
+        h.push_str(&format!(
+            "<p style=\"border:1px solid #b45309;padding:.6em\"><strong>Incomplete:</strong> {} \
+             An empty section means \"unknown\", not \"none\".</p>",
+            html_escape(crate::DATA_VALUES_NOTE.trim_start_matches("warning: "))
+        ));
     }
 
     // #619: the two declared under-approximations, as on the CLI's stderr.
@@ -449,6 +467,27 @@ pub(crate) fn render_html(
     h
 }
 
+/// The causes of the give-ups under a report.
+struct GiveUps {
+    data_values: bool,
+    other: bool,
+}
+
+impl GiveUps {
+    fn of(diag: &owl_dl_reasoner::Diagnosis) -> Self {
+        Self {
+            data_values: false,
+            other: diag.incomplete,
+        }
+    }
+
+    /// `data_values` is set only beside `incomplete`, and names its cause as `justify` does.
+    fn add(&mut self, incomplete: bool, data_values: bool) {
+        self.data_values |= data_values;
+        self.other |= incomplete && !data_values;
+    }
+}
+
 /// Assemble a [`Report`] by running diagnose + per-root justify + per-root repair.
 /// Read-only; no new reasoning of its own.
 pub(crate) fn build_report(
@@ -476,7 +515,9 @@ pub(crate) fn build_report(
             .context("justify inconsistency")?;
         let rep = owl_dl_reasoner::find_repairs_prepared(&prepared, &q, 10)
             .context("repair inconsistency")?;
-        let incomplete = diag.incomplete || outcome.incomplete || rep.incomplete;
+        let mut why = GiveUps::of(&diag);
+        why.add(outcome.incomplete, outcome.data_values_undecided);
+        why.add(rep.incomplete, rep.data_values_undecided);
         let no_verdict = diag.no_verdict || outcome.no_verdict || rep.no_verdict;
         let (justification, minimal) = outcome
             .justifications
@@ -484,7 +525,6 @@ pub(crate) fn build_report(
             .next()
             // #625: nothing found (a give-up) claims no minimality.
             .map_or((Vec::new(), false), |j| (j.axioms, j.minimal_guaranteed));
-        let repairs = rep.repairs.into_iter().map(|r| r.remove).collect();
         return Ok(Report {
             ontology_path,
             class_count,
@@ -493,7 +533,7 @@ pub(crate) fn build_report(
             inconsistency: Some(Section {
                 justification,
                 minimal,
-                repairs,
+                repairs: rep.repairs,
             }),
             roots: Vec::new(),
             derived: Vec::new(),
@@ -502,7 +542,8 @@ pub(crate) fn build_report(
             n_derived: 0,
             repairs_complete: rep.complete,
             truncated_roots: 0,
-            incomplete,
+            incomplete: why.other,
+            data_values_undecided: why.data_values,
             no_verdict,
             dropped,
             universal_role_ordinary,
@@ -519,7 +560,7 @@ pub(crate) fn build_report(
     let n_unsat = diag.all_unsat.len();
     let truncated_roots = n_root.saturating_sub(max_roots);
     let mut repairs_complete = true;
-    let mut incomplete = diag.incomplete;
+    let mut why = GiveUps::of(&diag);
     let mut no_verdict = diag.no_verdict;
     let mut roots = Vec::new();
     // Every root is justified AND repaired against the SAME ontology, so the
@@ -530,7 +571,7 @@ pub(crate) fn build_report(
         let q = Entailment::Unsatisfiable { class: iri.clone() };
         let prepared = justifier.get_or_insert_with(|| PreparedJustifier::prepare(onto));
         let outcome = prepared.find_one_reporting(&q).context("justify root")?;
-        incomplete |= outcome.incomplete;
+        why.add(outcome.incomplete, outcome.data_values_undecided);
         no_verdict |= outcome.no_verdict;
         let (justification, minimal) = outcome
             .justifications
@@ -541,14 +582,14 @@ pub(crate) fn build_report(
         let rep =
             owl_dl_reasoner::find_repairs_prepared(prepared, &q, 10).context("repair root")?;
         repairs_complete &= rep.complete;
-        incomplete |= rep.incomplete;
+        why.add(rep.incomplete, rep.data_values_undecided);
         no_verdict |= rep.no_verdict;
         let derives = diag.root_derives.get(iri).cloned().unwrap_or_default();
         roots.push(RootEntry {
             iri: iri.clone(),
             minimal,
             justification,
-            repairs: rep.repairs.into_iter().map(|r| r.remove).collect(),
+            repairs: rep.repairs,
             derives,
         });
     }
@@ -571,7 +612,8 @@ pub(crate) fn build_report(
         n_derived,
         repairs_complete,
         truncated_roots,
-        incomplete,
+        incomplete: why.other,
+        data_values_undecided: why.data_values,
         no_verdict,
         dropped,
         universal_role_ordinary,
@@ -629,6 +671,7 @@ mod render_tests {
             repairs_complete: true,
             truncated_roots: 0,
             incomplete: false,
+            data_values_undecided: false,
             no_verdict: false,
             dropped: std::collections::BTreeMap::new(),
             universal_role_ordinary: false,
@@ -665,7 +708,10 @@ mod render_tests {
                 iri: "urn:Bad".into(),
                 justification: vec![sc(&b, "urn:Bad", "urn:A")],
                 minimal: true,
-                repairs: vec![vec![sc(&b, "urn:Bad", "urn:A")]],
+                repairs: vec![Repair {
+                    remove: vec![sc(&b, "urn:Bad", "urn:A")],
+                    certain: true,
+                }],
                 derives: vec!["urn:SubBad".into()],
             }],
             n_unsat: 2,
@@ -749,6 +795,14 @@ mod render_tests {
         let html = render_html(&report, &prefixes(), None);
         assert!(html.contains("Incomplete:"), "banner on a give-up");
         assert!(html.contains("RUSTDL_MAX_NODES"));
+        // #918: another cause, another text.
+        let report = Report {
+            data_values_undecided: true,
+            ..coherent_report()
+        };
+        let html = render_html(&report, &prefixes(), None);
+        assert!(html.contains("Incomplete:") && !html.contains("RUSTDL_MAX_NODES"));
+        assert!(html.contains("data values may need reasoning by cases"));
     }
 
     /// #752: a consistent ontology whose unsat list is not guaranteed complete gets a

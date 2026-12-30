@@ -1940,11 +1940,15 @@ fn warn_if_justify_gave_up(outcome: &JustifyOutcome<RcStr>) -> bool {
 
 /// #917: a data property query stayed open; no larger budget decides it. #918: or a check
 /// whether some of the axioms are consistent did, where a larger one can help.
-const DATA_VALUES_NOTE: &str = "warning: a reasoner check could not be decided: data values \
+pub(crate) const DATA_VALUES_NOTE: &str = "warning: a reasoner check could not be decided: data values \
      may need reasoning by cases, which rustdl does only in part (where the check is whether \
      axioms are consistent, a larger RUSTDL_CONSISTENCY_DATA_COUNTING_VERIFY_MS can help). \
      This is not a non-entailment. A justification that is shown still holds, but it or a \
      repair may not be minimal, and some may be missing.";
+
+/// Beside a repair that leaves such data ranges (`Repair::certain`).
+pub(crate) const UNCERTAIN_REPAIR: &str =
+    " — not certain: what is left may still entail the query by reasoning over data values";
 
 /// A check stayed open because conversion drops an axiom beside the axioms that ask the
 /// query (`JustifyOutcome::probe_dropped`). Not a budget either.
@@ -4035,7 +4039,12 @@ fn run() -> Result<()> {
             };
             println!("# {} minimal repair(s) — {completeness}", r.repairs.len());
             for (i, rep) in r.repairs.iter().enumerate() {
-                println!("repair {} (remove {} axiom(s)):", i + 1, rep.remove.len());
+                println!(
+                    "repair {} (remove {} axiom(s)){}:",
+                    i + 1,
+                    rep.remove.len(),
+                    if rep.certain { "" } else { UNCERTAIN_REPAIR }
+                );
                 for ax in &rep.remove {
                     println!("  {}", ax.as_manchester_with_prefixes(&pm));
                     if let Some(lm) = &label_map {
@@ -4455,6 +4464,9 @@ fn run() -> Result<()> {
                 // The report justifies unsatisfiable classes only: no instance check, so
                 // no depth cut (#510).
                 warn_search_gave_up(false);
+            }
+            if report.data_values_undecided {
+                eprintln!("{DATA_VALUES_NOTE}");
             }
             let html = report::render_html(&report, &pm, label_map.as_ref());
             match output {

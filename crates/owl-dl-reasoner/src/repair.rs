@@ -8,8 +8,9 @@
 
 use std::collections::BTreeSet;
 
-use horned_owl::model::{Component, ForIRI};
+use horned_owl::model::{Component, DataProperty, Datatype, ForIRI, Literal};
 use horned_owl::ontology::set::SetOntology;
+use horned_owl::visitor::immutable::{Visit, Walk};
 
 use crate::ReasonError;
 use crate::justify::{Entailment, PreparedJustifier, Verdict, entails_reporting, ontology_from};
@@ -24,6 +25,10 @@ const REPAIR_JUSTIFICATION_CAP: usize = 100;
 pub struct Repair<A: ForIRI> {
     /// Axioms to remove (sorted, minimal).
     pub remove: Vec<Component<A>>,
+    /// Whether what is left, asked for the entailment, has no data range that may need
+    /// reasoning by cases (`data_case_split_risk`), which rustdl does not do. If `false`, the
+    /// entailment may still hold by such reasoning.
+    pub certain: bool,
 }
 
 /// The result of a repair query.
@@ -39,8 +44,10 @@ pub struct Repairs<A: ForIRI> {
     /// Verified minimal repairs, smallest first, capped by the user `max`.
     pub repairs: Vec<Repair<A>>,
     /// Whether the repair set is complete (all minimal repairs found) — true iff
-    /// the underlying justification set is complete (EL/Horn) and no probe gave
-    /// up while finding it (#396).
+    /// the underlying justification set is complete (EL/Horn), no probe gave
+    /// up while finding it (#396), and no data range may need reasoning by cases
+    /// (`data_case_split_risk`), by which `η` may have more justifications: neither in the
+    /// ontology nor after a repair ([`Repair::certain`]).
     pub complete: bool,
     /// Candidate hitting sets discarded because they failed verification (an
     /// unfound justification survived). >0 signals the reported set may be partial.
@@ -133,7 +140,9 @@ pub fn find_repairs_prepared<A: ForIRI>(
         }
         // A give-up in the search can hide a justification (a pruned branch), and so
         // a repair: the set is then not known to be complete.
-        let complete = !outcome.incomplete && justifications.iter().all(|j| j.minimal_guaranteed);
+        let mut complete = !outcome.incomplete
+            && !prepared.data_case_split_risk
+            && justifications.iter().all(|j| j.minimal_guaranteed);
         let mut incomplete = outcome.incomplete;
 
         // Hitting sets over the justification axiom-sets.
@@ -157,8 +166,11 @@ pub fn find_repairs_prepared<A: ForIRI>(
         let mut repairs = Vec::new();
         let mut dropped_unverified = 0usize;
         let mut unverified_gave_up = 0usize;
+        let data = mentions_data(logical);
         for h in candidates {
             if repairs.len() >= max {
+                // Whether the others are certain is not known.
+                complete &= !data;
                 break;
             }
             if crate::case_split_limit::stuck() {
@@ -203,8 +215,16 @@ pub fn find_repairs_prepared<A: ForIRI>(
                 Verdict::NotEntailed => {}
             }
             crate::case_split_limit::progress();
+            // What is left can have the risk where the whole ontology has not. Without data
+            // there is none, and no conversion.
+            let certain = !verdict_cuts.case_risk
+                && (!data
+                    || owl_dl_core::convert::convert_ontology(&reduced)
+                        .is_ok_and(|left| !owl_dl_core::convert::data_case_split_risk(&left)));
+            complete &= certain;
             repairs.push(Repair {
                 remove: h.into_iter().collect(),
+                certain,
             });
         }
 
@@ -226,6 +246,27 @@ pub fn find_repairs_prepared<A: ForIRI>(
                 std::collections::BTreeMap::new()
             },
         })
+    })
+}
+
+/// Whether some axiom speaks of data. A rule may.
+fn mentions_data<A: ForIRI>(axioms: &[Component<A>]) -> bool {
+    struct Seen(bool);
+    impl<A: ForIRI> Visit<A> for Seen {
+        fn visit_data_property(&mut self, _: &DataProperty<A>) {
+            self.0 = true;
+        }
+        fn visit_datatype(&mut self, _: &Datatype<A>) {
+            self.0 = true;
+        }
+        fn visit_literal(&mut self, _: &Literal<A>) {
+            self.0 = true;
+        }
+    }
+    axioms.iter().any(|axiom| {
+        let mut walk = Walk::new(Seen(false));
+        walk.component(axiom);
+        matches!(axiom, Component::Rule(_)) || walk.into_visit().0
     })
 }
 

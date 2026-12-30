@@ -34,6 +34,8 @@ All notable changes to rustdl are documented here. Format is based on
   `true` and `minimal` is `false`.
 - `relies_on_trusted_consistency` is now set on every "consistent" where `data_case_split_risk` is
   set and the ontology has individuals, also after the main tableau found a model (#918).
+- `repair` no longer calls its list complete where `data_case_split_risk` is set, and marks a
+  repair that leaves such data ranges as "not certain".
 - RDF/XML: a file that was cut off, or has no root element, is now an error. Before, a file cut
   between two elements was read as a complete, smaller ontology, with nothing in `dropped` (#775).
 - `individuals` (Python: `same_individuals`, `different_individuals`) now reports an inconsistent

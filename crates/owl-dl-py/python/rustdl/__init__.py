@@ -739,10 +739,20 @@ def repair(path, query, max=10):
     may then mean unknown, and repairs may be missing. Emits
     `TrustedConsistencyWarning` (#429) when a check answered "not entailed" on
     the consistency wedge's model alone: a repair may then break the query only
-    if that model is right."""
-    repairs, incomplete, trusted, depth_capped = _repair_native(path, query, max)
+    if that model is right. Emits `DataCaseSplitWarning` with the numbers of the
+    repairs that are not certain: what they leave may still entail `query` by
+    reasoning by cases over data values, which rustdl does not do."""
+    repairs, incomplete, trusted, depth_capped, uncertain = _repair_native(path, query, max)
     _warn_if_explanation_incomplete("repair", incomplete, depth_capped)
     _warn_if_oracle_trusted("repair", trusted)
+    if uncertain:
+        _warnings.warn(
+            f"repair: repair(s) {', '.join(map(str, uncertain))} of {len(repairs)} (counted "
+            "from 1) are not certain: what they leave may still entail the query by "
+            "reasoning by cases over data values, which rustdl does not do.",
+            DataCaseSplitWarning,
+            stacklevel=2,
+        )
     return repairs
 
 

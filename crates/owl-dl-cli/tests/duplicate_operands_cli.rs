@@ -184,3 +184,75 @@ fn data_gate_off_still_only_drops_disjoint_data_properties() {
         assert_eq!(ddp, gate == "0", "{v}");
     }
 }
+
+/// `DisjointUnion(:C :D :D)` says `C ≡ D`. The laconic justification of `D ⊑ C` says so in
+/// its JSON too: the one-member axiom it kept before has no OFN form, so `ofn` was empty.
+#[test]
+fn laconic_json_of_a_one_member_disjoint_union_is_not_empty() {
+    let f = Fixture::new("laconic", "DisjointUnion(:C :D :D)");
+    for (sub, sup) in [
+        ("http://ex/#D", "http://ex/#C"),
+        ("http://ex/#C", "http://ex/#D"),
+    ] {
+        let args = [
+            "justify",
+            "--json",
+            "--laconic",
+            f.path(),
+            "subclass",
+            sub,
+            sup,
+        ];
+        let (code, out, err) = run(&[], &args);
+        assert_eq!(code, 0, "{err}");
+        let v = json(&out);
+        assert_eq!(v["status"], "entailed");
+        let ofn = v["justifications"][0]["ofn"].as_str().unwrap();
+        // Laconic: the one direction that the query needs.
+        assert!(!ofn.contains("EquivalentClasses"), "{ofn}");
+        // The document is a justification: it entails the query on its own.
+        let own = Fixture::new("laconic-own", "");
+        std::fs::write(&own.0, ofn).unwrap();
+        let (code, out, err) = run(&[], &["subclass", own.path(), sub, sup]);
+        assert_eq!((code, out.trim()), (0, "yes"), "{ofn}\n{err}");
+    }
+}
+
+/// RDF can hold a `DisjointUnion` with one member. `justify` and `prove` write it in OFN as
+/// the equivalence it is, not as an empty document.
+#[test]
+fn a_one_member_disjoint_union_from_rdf_is_in_the_json() {
+    let path = std::env::temp_dir().join(format!("rustdl-dup-one-{}.owl", std::process::id()));
+    std::fs::write(
+        &path,
+        r#"<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+    xmlns:owl="http://www.w3.org/2002/07/owl#">
+<owl:Ontology rdf:about="http://ex/o"/>
+<owl:Class rdf:about="http://ex/#D"/>
+<owl:Class rdf:about="http://ex/#C"><owl:disjointUnionOf rdf:parseType="Collection">
+<owl:Class rdf:about="http://ex/#D"/></owl:disjointUnionOf></owl:Class>
+</rdf:RDF>"#,
+    )
+    .unwrap();
+    let f = Fixture(path);
+    let (sub, sup) = ("http://ex/#D", "http://ex/#C");
+    let said = "EquivalentClasses(<http://ex/#C> <http://ex/#D>)";
+    let (code, out, err) = run(&[], &["justify", "--json", f.path(), "subclass", sub, sup]);
+    assert_eq!(code, 0, "{err}");
+    let v = json(&out);
+    assert!(
+        v["justifications"][0]["ofn"]
+            .as_str()
+            .unwrap()
+            .contains(said),
+        "{v}"
+    );
+    let (code, out, err) = run(&[], &["prove", "--json", f.path(), sub, sup]);
+    assert_eq!(code, 0, "{err}");
+    let v = json(&out);
+    assert!(
+        v["proof"]["axioms"][0].as_str().unwrap().contains(said),
+        "{v}"
+    );
+}

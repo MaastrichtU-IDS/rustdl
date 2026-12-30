@@ -423,6 +423,48 @@ fn a_key_that_comes_after_the_edges_counts() {
     assert!(!empty(&body, "Y"));
 }
 
+/// `U` and `V` have the same disjoint classes when the first count looks at them, and become
+/// disjoint before the last successor of `X` is known.
+///
+/// Sabotage: keeping the group of a filler whose classes change fails.
+#[test]
+fn fillers_that_become_disjoint_between_two_counts_count_apart() {
+    use std::fmt::Write as _;
+    // `from ⊑ to`, known after `steps` existentials.
+    let late = |from: &str, to: &str, steps: u32| {
+        let mut out = String::new();
+        let mut at = from.to_owned();
+        for i in 0..steps {
+            let next = if i + 1 == steps {
+                to.to_owned()
+            } else {
+                format!("{from}{to}{i}")
+            };
+            let _ = writeln!(
+                out,
+                "SubClassOf(:{at} ObjectSomeValuesFrom(:s :M{next})) \
+                 SubClassOf(ObjectSomeValuesFrom(:s :M{next}) :{next})"
+            );
+            at = next;
+        }
+        out
+    };
+    let body = |last: &str| {
+        format!(
+            "DisjointClasses(:G :W1 :W2) DisjointClasses(:K1 :K2)
+             SubClassOf(:U :G) SubClassOf(:V :G) SubClassOf(:X ObjectMaxCardinality(3 :r))
+             SubClassOf(:X ObjectSomeValuesFrom(:r :U)) SubClassOf(:X ObjectSomeValuesFrom(:r :V))
+             SubClassOf(:X ObjectSomeValuesFrom(:r :W1))
+             SubClassOf(:Last ObjectSomeValuesFrom(:r :{last})) {} {} {}",
+            late("U", "K1", 3),
+            late("V", "K2", 3),
+            late("X", "Last", 9)
+        )
+    };
+    assert!(!empty(&body("W1"), "X"));
+    assert!(empty(&body("W2"), "X"));
+}
+
 /// `prove` cites the at-most, also behind one on a data property that is left out: the rules
 /// are matched to their axioms by position.
 #[test]

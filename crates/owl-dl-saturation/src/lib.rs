@@ -1187,8 +1187,8 @@ struct WorklistEngine {
     in_distinct_pair: hashbrown::HashSet<ClassId>,
     /// Class ↦ its subsumers in `in_distinct_pair`, without itself.
     distinct_above: HashMap<ClassId, Vec<ClassId>>,
-    /// The sets of [`Self::distinct_classes_of`] that were asked for, numbered, and the number
-    /// of the set of a class, until that changes.
+    /// The groups of [`Self::fillers_distinct_from`] so far, numbered, and the number of the
+    /// group of a class, until its classes change.
     groups: hashbrown::HashMap<Vec<ClassId>, usize>,
     group_of: hashbrown::HashMap<ClassId, usize>,
     /// `(x, R, B)` ↦ the largest `n` with `x ⊑ MinKey(n, R, B)`.
@@ -1290,7 +1290,7 @@ struct WorklistEngine {
 ///   an edge to that union, or to a filler that has all of its atoms already.  The classes in
 ///   between have fewer atoms and nothing else, so what follows from them follows from the
 ///   last one.  For a count too: it can stand in for each of them, and two of them are not
-///   distinct unless it is empty, and `x` with it.  The merged fact is not passed on to the
+///   distinct unless it is empty, and `x` with it (see the unions below).  The merged fact is not passed on to the
 ///   subclasses of `x`, but they inherit the facts it comes from and merge them themselves, to
 ///   a set that has at least the same atoms.  So the facts differ between two orders, and the
 ///   subsumers of the classes minted here, but nothing about the classes of the input.
@@ -1314,6 +1314,8 @@ struct WorklistEngine {
 ///   empty ones out. [`WorklistEngine::join_cases`] does the same inside the engine: at the
 ///   end it has given `C` what the `C ⊓ Dᵢ` that are not empty have in common, and nothing
 ///   more, because what it gave earlier was common to more of them.
+/// - A count over the classes of a functional merge differs above empty classes too, so it is
+///   kept apart from `forall_keys_by_filler` in the same way.
 ///
 /// The list is complete for `process_subsumer`, `process_fact`, `process_unsat` and what
 /// they call: the other rules (transitivity, conjunctions, disjointness, unsatisfiability,
@@ -1322,8 +1324,11 @@ struct WorklistEngine {
 /// each premise as it is processed.  Their early exits skip repeats of the same conclusion.
 /// Extend it with any new rule that reads the absence, the number or the order of facts.
 fn order_is_free(rules: &ElRules) -> bool {
+    let merges = rules.functional_supers_of.iter().any(|s| !s.is_empty());
+    let differs_above_empty =
+        !rules.disjunctions_by_class.is_empty() || (merges && !rules.min_keys_by_role.is_empty());
     rules.poisoned_roles.is_empty()
-        && (rules.disjunctions_by_class.is_empty() || rules.forall_keys_by_filler.is_empty())
+        && !(differs_above_empty && !rules.forall_keys_by_filler.is_empty())
 }
 
 /// `class ⊑ D₁ ⊔ … ⊔ Dₙ`, all atomic.
@@ -3473,9 +3478,10 @@ impl WorklistEngine {
     }
 
     /// The fillers of the edges of `x` by roles below `s` that are distinct from `t` and count
-    /// for one of `keys`, each once, with their [`Self::told_successors`] and a group. The
-    /// fillers of a group have the same [`Self::distinct_classes_of`]. So no two of them are
-    /// distinct, or they are empty, and then `x` is too.
+    /// for one of `keys`, each once, with their [`Self::told_successors`] and a group: no two
+    /// fillers of a group are distinct. They have the same [`Self::distinct_classes_of`].  If two
+    /// of those are distinct, the filler is empty and distinct from itself, and is a group alone:
+    /// what counts must not depend on when that is found out ([`order_is_free`]).
     fn fillers_distinct_from(
         &mut self,
         (x, s, t): (ClassId, RoleId, ClassId),
@@ -3502,6 +3508,10 @@ impl WorklistEngine {
             } else {
                 let mut classes: Vec<ClassId> = self.distinct_classes_of(*u).collect();
                 classes.sort_unstable();
+                if self.provably_distinct(*u, *u, work) {
+                    // Not a set, so the key of no other group.
+                    classes = vec![*u, *u];
+                }
                 let next = self.groups.len();
                 let new = *self.groups.entry(classes).or_insert(next);
                 self.group_of.insert(*u, new);
@@ -9982,7 +9992,7 @@ mod tests {
     }
 
     /// The rules that read arrival order ([`order_is_free`]) keep the old order.
-    /// Sabotage: dropping `poisoned_roles` or `forall_keys_by_filler` from the gate fails.
+    /// Sabotage: dropping `poisoned_roles`, `forall_keys_by_filler` or `merges` from the gate fails.
     #[test]
     fn order_dependent_rules_keep_the_chain_order() {
         let poisoned = "ObjectPropertyDomain(:s owl:Nothing)
@@ -9996,8 +10006,11 @@ mod tests {
             SubClassOf(ObjectAllValuesFrom(:r :G) :Y)
             SubClassOf(ObjectAllValuesFrom(:r :H) :Z)";
         let union_and_keys = &format!("{UNION}\n{keys}");
+        let merges_counts_and_keys = &format!(
+            "FunctionalObjectProperty(:p)\nSubClassOf(:A ObjectMaxCardinality(1 :p :B))\n{keys}"
+        );
         let mut next = xorshift(0x0bad_cafe_1234_5678);
-        for src in [poisoned, union_and_keys] {
+        for src in [poisoned, union_and_keys, merges_counts_and_keys] {
             let axioms: Vec<String> = src.lines().map(str::to_owned).collect();
             for _ in 0..60 {
                 let src = shuffled(&axioms, &mut next);
@@ -10239,15 +10252,17 @@ mod tests {
             let internal = parse_internal(&src);
             let (local, mut configured, mut at_once) = as_configured_and_joined_at_once(&internal);
             // The classes minted for the steps of a merge depend on the order.
-            if src.contains(" FunctionalObject") || src.contains("\nFunctionalObject") {
+            let functional =
+                src.contains(" FunctionalObject") || src.contains("\nFunctionalObject");
+            if functional {
                 [configured, at_once] = [configured, at_once].map(|d| of_the_input(&internal, d));
                 local_functional += usize::from(local);
             }
-            if src.contains("Union") {
+            if src.contains("Union") || (functional && src.contains("Cardinality")) {
                 let [configured, at_once] =
                     [&configured, &at_once].map(|d| of_satisfiable(d.clone()));
                 assert_eq!(configured, at_once, "local={local} {src}");
-                local_unions += usize::from(local);
+                local_unions += usize::from(local && src.contains("Union"));
             } else {
                 assert_eq!(configured, at_once, "local={local} {src}");
             }

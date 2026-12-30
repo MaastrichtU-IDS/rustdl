@@ -68,6 +68,10 @@ A claim marked *unverified* has no record behind it.
 | H17 | HermiT | DL-safe rules beside an inconsistent TBox and ABox | wrong `consistent`, not on every run | reproduced locally |
 | H18 | HermiT | `≥2 r {i}` plus a DL-safe rule on other properties | wrong `consistent` | reproduced locally |
 | H19 | HermiT | a transitivity axiom written as a chain through a declared inverse | wrong `inconsistent` | reproduced locally |
+| H20 | HermiT | `≤1` over a `DataUnionOf` of overlapping ranges, beside `≥2` | misses an unsatisfiable class | reproduced locally |
+| H21 | HermiT | a rule with an empty head | wrong `consistent` | reproduced locally |
+| H22 | HermiT | rule `sameAs(x,x) → differentFrom(x,x)` | wrong `consistent` | reproduced locally |
+| H23 | HermiT | `+0` and `-0` of `xsd:float` / `xsd:double` counted as one value | wrong `consistent`, misses an unsatisfiable class | reproduced locally |
 | KM1 | KM v170 | a range axiom beside a recursive chain `r0 ∘ r0 ∘ r3 ⊑ r3` | false subsumption | fixed in KM v2.1.3 |
 | KM2 | KM v1.7.0 | converse, symmetric and sub-roles with two chains | false subsumption | fixed in KM v2.1.3 |
 | KM3 | KM v1.7.0 | `DisjointUnion` with `owl:Thing`, inverses and a chain | wrong `inconsistent` | fixed in KM v2.1.3 |
@@ -833,6 +837,116 @@ ClassAssertion(ObjectOneOf(:a :b) :c)
 - **Found.** Review of the inverse-roles branch, 2026-12-28. Status: reproduced locally; not
   reported from here.
 
+### H20. `≤1` over a union of overlapping data ranges: unsatisfiable class missed
+
+- **Shape.** A class needs two values in a range, and at most one value in a `DataUnionOf` that
+  contains that range. The union's members are integer ranges that overlap.
+- **Example:**
+  ```
+  Prefix(:=<http://e/>)
+  Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+  Ontology(<http://e/h20>
+  Declaration(Class(:A))
+  Declaration(DataProperty(:d))
+  SubClassOf(:A DataMinCardinality(2 :d DatatypeRestriction(xsd:integer xsd:maxInclusive "3"^^xsd:integer)))
+  SubClassOf(:A DataMaxCardinality(1 :d DataUnionOf(
+    DatatypeRestriction(xsd:integer xsd:minExclusive "0"^^xsd:integer)
+    DatatypeRestriction(xsd:integer xsd:maxInclusive "3"^^xsd:integer))))
+  )
+  ```
+- **Wrong vs right.** HermiT 1.4.5.456: `:A` is satisfiable. Right: `:A` is unsatisfiable.
+  - An instance of `:A` has two different `d` values that are integers `≤ 3`.
+  - Both values are in the union, because `≤ 3` is one of its members.
+  - So it has two values in the union, and at most one is allowed.
+  - rustdl says unsatisfiable.
+- **Also wrong** with `DataUnionOf(xsd:integer xsd:nonNegativeInteger)` as the union.
+- **Controls.** With `xsd:integer`, or with the `≤ 3` range alone, in place of the union, HermiT
+  reports `:A` unsatisfiable.
+- **Smallest form, two told values:**
+  ```
+  SubClassOf(:B DataHasValue(:p "0"^^xsd:integer))
+  SubClassOf(:B DataHasValue(:p "2"^^xsd:integer))
+  SubClassOf(:B DataMaxCardinality(1 :p DataUnionOf(
+    xsd:integer DatatypeRestriction(xsd:integer xsd:maxExclusive "3"^^xsd:integer))))
+  ```
+  HermiT: `:B` is satisfiable. Right: unsatisfiable, because 0 and 2 are two different integers and
+  both are in the union. With `xsd:integer` in place of the union, HermiT reports it unsatisfiable.
+- **Seen again** on 2026-12-29 and 30 in four larger generated files, also with `=1` and `=2` over
+  the union and with the `≤1` inside `owl:Thing ⊑ C ⊔ …`. In each of the four, HermiT gives the
+  right answer for that class when the union is replaced by the member that covers it.
+- **Related.** H2 is the same direction over a union of enumerations.
+- **Guard.** Check such a case by hand before reading HermiT's "satisfiable". No fixture is
+  stored.
+- **Found.** 2026-12-29, in the review of #914, on two generated files. The example above was
+  reduced by hand and run on HermiT and on rustdl `main` at `edf72f78`. Status: reproduced
+  locally; not reported from here.
+
+### H21. A rule with an empty head is ignored: wrong `consistent`
+
+- **Example:**
+  ```
+  Prefix(:=<http://e/>)
+  Ontology(<http://e/h21>
+  Declaration(Class(:C))
+  Declaration(NamedIndividual(:i))
+  ClassAssertion(:C :i)
+  DLSafeRule(Body(ClassAtom(:C Variable(<urn:swrl#x>))) Head())
+  )
+  ```
+- **Wrong vs right.** HermiT: consistent. Right: inconsistent. The SWRL submission says that an empty
+  consequent is trivially false, so the body must not hold for any binding. `x = :i` satisfies it.
+  rustdl says inconsistent.
+- **Control.** With `ClassAtom(owl:Nothing Variable(<urn:swrl#x>))` as the head, HermiT says inconsistent.
+- **Guard.** Before comparing with HermiT, write an empty head as `owl:Nothing`.
+- **Found.** Random rule files, 2026-12-30. Status: reproduced locally; not reported from here.
+
+### H22. `sameAs(x,x) → differentFrom(x,x)`: wrong `consistent`
+
+- **Example:**
+  ```
+  Prefix(:=<http://e/>)
+  Ontology(<http://e/h22>
+  Declaration(Class(:C))
+  Declaration(NamedIndividual(:i))
+  ClassAssertion(:C :i)
+  DLSafeRule(
+    Body(SameIndividualAtom(Variable(<urn:swrl#x>) Variable(<urn:swrl#x>)))
+    Head(DifferentIndividualsAtom(Variable(<urn:swrl#x>) Variable(<urn:swrl#x>))))
+  )
+  ```
+- **Wrong vs right.** HermiT: consistent. Right: inconsistent. Every individual is the same as itself,
+  so the body holds for `x = :i`, and the head then says that `:i` differs from itself. rustdl says
+  inconsistent.
+- **Controls.** HermiT says inconsistent with `ClassAtom(:C x)` as the body and the same head, and
+  with the same body and `ClassAtom(owl:Nothing x)` as the head. So it needs both parts.
+- **Found.** Random rule files, 2026-12-30. Status: reproduced locally; not reported from here.
+
+### H23. Positive and negative zero counted as one value
+
+- **Shape.** `"+0"` and `"-0"` of `xsd:float`, or `"0.0"` and `"-0.0"` of `xsd:double`, under a
+  functional data property or an at-most bound.
+- **Example** (the ontology of the OWL 2 specification, section 4.2):
+  ```
+  Prefix(:=<http://e/>)
+  Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+  Ontology(<http://e/h23>
+  Declaration(DataProperty(:p))
+  Declaration(NamedIndividual(:i))
+  DataPropertyAssertion(:p :i "+0"^^xsd:float)
+  DataPropertyAssertion(:p :i "-0"^^xsd:float)
+  FunctionalDataProperty(:p)
+  )
+  ```
+- **Wrong vs right.** HermiT: consistent. Right: inconsistent. The specification says that the two
+  zeros are equal but not identical, that equality is used only for facets, and that cardinality
+  therefore counts two values. It names this ontology inconsistent. rustdl says inconsistent.
+- **Also wrong** with `"0.0"^^xsd:double` and `"-0.0"^^xsd:double`, and on a class:
+  `DataHasValue` of both beside `DataMaxCardinality(1 :p)` stays satisfiable.
+- **Controls.** With `"1"^^xsd:float` in place of `"-0"`, HermiT says inconsistent. HermiT does keep
+  the zeros apart elsewhere: `DataPropertyAssertion(:p :i "0.0"^^xsd:double)` with
+  `NegativeDataPropertyAssertion(:p :i "-0.0"^^xsd:double)` is consistent, as it should be.
+- **Found.** 2026-12-30. Status: reproduced locally; not reported from here.
+
 ## KM
 
 KM `v170`, also written v1.7.0 (commit `b576a3a`, `~/rustdl/peers/km/km-v170-b576a3a/km classify --route auto`).
@@ -840,6 +954,9 @@ KM `v170`, also written v1.7.0 (commit `b576a3a`, `~/rustdl/peers/km/km-v170-b57
 KM v2.1.3 (released 2026-12-27, `~/rustdl/peers/km/km-v213-d9ca3f7/km`) answers all three examples below
 correctly (checked on 2026-12-28). Its release notes list many more corrected answers, so use v2.1.3 or
 later as a peer, not v1.7.0.
+
+Note, not a defect: in 5 runs on this machine (2026-12-29), KM 2.1.4 did not finish full Uberon
+within 36 to 40 GB of memory.
 
 ### KM1. A range axiom beside a recursive chain: false subsumption
 

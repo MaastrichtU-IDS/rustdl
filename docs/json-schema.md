@@ -675,6 +675,8 @@ missing and `"not-entailed"` may be wrong, so with a drop `enumeration_complete`
 `false` (with or without `--all`). `minimal` is unaffected: a dropped axiom is in no justification found. The
 command also prints a stderr warning. `universal_role_ordinary` (#543) and
 `data_case_split_risk` (#589) are the flags of `classify --json`, unmasked.
+For `justify`, `dropped` can also hold axioms that were dropped only in a check of the query,
+because of the axioms added to ask it.
 
 Each `justifications[i].ofn` is a **self-contained OFN ontology document** —
 a fresh ontology holding exactly that justification's axioms (no more, no

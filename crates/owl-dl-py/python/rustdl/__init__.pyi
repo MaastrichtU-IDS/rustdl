@@ -349,6 +349,7 @@ class Justifications(Mapping[str, object]):
     relies_on_trusted_consistency: bool
     depth_capped: bool
     data_values_undecided: bool
+    probe_dropped: tuple[tuple[str, int], ...]
     saturation_oracle: bool
     in_fragment: bool
     def to_dict(self) -> dict: ...

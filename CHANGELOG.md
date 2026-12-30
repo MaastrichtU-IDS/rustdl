@@ -139,7 +139,13 @@ All notable changes to rustdl are documented here. Format is based on
   `SubClassOf(DataHasValue(p 0) DataHasValue(q 0))`, was reported to entail `p ⊑ q`, and an inclusion
   or a disjointness that is in the ontology was reported as "not entailed" if the range of `p` excludes 0
   or `p` has no values. If the answer needs reasoning by cases over data values that rustdl does not do,
-  it is now `unknown`, with exit code 3 and the new `data_values_undecided` in the JSON and in Python.
+  it is now `unknown`, with exit code 3 and the new `data_values_undecided` in the JSON and in Python. `p ⊑ owl:topDataProperty`
+  holds in every ontology, so its justification is empty.
+- `justify` and `repair` no longer answer "not entailed" if a check lost an axiom because of the axioms
+  that it adds to ask the query. A `HasKey` is used only beside assertions, so a query about property
+  inclusion or disjointness, an object property value or disjoint classes turned it off, also where
+  the key makes the ontology inconsistent and everything is entailed. That is now found. Otherwise
+  the answer is `unknown`, and `dropped` (in Python `probe_dropped`) names the axiom.
 - `classify --saturation-only` could leave out a subsumption that follows from a union, and which one
   changed from run to run. If several unions rule out the same pair of classes (`A ⊑ B ⊔ C`,
   `B ⊑ A ⊔ D`, with `A ⊓ B` empty), the saturation engine took that into account for only one of

@@ -532,3 +532,45 @@ fn a_data_property_guard_give_up_never_reports_an_entailment() {
         assert_ne!(capped.json()["status"], "not-entailed", "cap {cap}");
     }
 }
+
+/// Conversion uses a `HasKey` only beside assertions, so the axioms that ask a property query
+/// turn it off. The answer is then open, and the output names the key.
+#[test]
+fn a_key_that_the_query_turns_off_is_reported() {
+    let key = "Prefix(:=<http://ex/k#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Ontology(<http://ex/k>
+  Declaration(DataProperty(:p)) Declaration(DataProperty(:q))
+  Declaration(NamedIndividual(:i)) Declaration(NamedIndividual(:j))
+  HasKey(owl:Thing () (:p)) DataPropertyAssertion(:p :i \"x\") DataPropertyAssertion(:p :j \"x\")
+)
+";
+    let f = Fixture::new(key, "key-open");
+    let query = ["subdata-property", "http://ex/k#p", "http://ex/k#q"];
+    let args = [&["justify", f.path(), "--json"][..], &query].concat();
+    let open = run_with("0", &[], &args);
+    assert_eq!(open.code, 3, "{}", open.stderr);
+    assert_eq!(open.json()["status"], "unknown");
+    let dropped = open.json()["dropped"].clone();
+    assert!(dropped.to_string().contains("HasKey"), "{dropped}");
+    assert!(open.stderr.contains("HasKey"), "{}", open.stderr);
+    let repair = [&["repair", f.path()][..], &query].concat();
+    let open = run_with("0", &[], &repair);
+    assert_eq!(open.code, 3, "{}", open.stderr);
+    assert!(open.stderr.contains("HasKey"), "{}", open.stderr);
+
+    // The key makes `i` and `j` the same: everything is entailed, and one axiom less is a repair.
+    let clash = key.replace("\"x\")\n)", "\"x\")\n  DifferentIndividuals(:i :j)\n)");
+    let f = Fixture::new(&clash, "key-clash");
+    let args = [&["justify", f.path(), "--json"][..], &query].concat();
+    let found = run_with("0", &[], &args);
+    assert_eq!(found.json()["status"], "entailed", "{}", found.stdout);
+    let repair = [&["repair", f.path()][..], &query].concat();
+    let found = run_with("0", &[], &repair);
+    assert_eq!(found.code, 0, "{}", found.stderr);
+    assert!(
+        !found.stdout.contains("nothing to repair"),
+        "{}",
+        found.stdout
+    );
+}

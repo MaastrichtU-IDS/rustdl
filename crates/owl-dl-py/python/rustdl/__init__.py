@@ -540,7 +540,8 @@ def _warn_if_explanation_incomplete(name: str, incomplete: bool, depth_capped: b
     elif incomplete:
         _warnings.warn(
             f"{name}: a reasoner check gave up (node cap, RUSTDL_MAX_NODES; for a data "
-            "property query also values that need reasoning by cases, #917), so an "
+            "property query also values that need reasoning by cases, #917; or an axiom "
+            "that conversion drops beside the query's own axioms), so an "
             "empty result means unknown, not 'not entailed'; justifications "
             "returned still entail but may not be minimal, and justifications or "
             "repairs may be missing. An instance check can also give up on its "
@@ -578,6 +579,7 @@ def _justifications(native: dict) -> Justifications:
         relies_on_trusted_consistency=native["relies_on_trusted_consistency"],
         depth_capped=native["depth_capped"],
         data_values_undecided=native["data_values_undecided"],
+        probe_dropped=tuple(sorted(native["probe_dropped"].items())),
         saturation_oracle=native["saturation_oracle"],
         in_fragment=native["in_fragment"],
     )

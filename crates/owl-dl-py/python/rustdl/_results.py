@@ -149,7 +149,10 @@ class Justifications(_MappingDataclass):
     may have been truncated, so it reads `False`; ask for more to tell).
     `data_values_undecided` (#917): a data property inclusion or disjointness stayed
     open because its values may need reasoning by cases; `incomplete` is `True` too, and
-    a larger budget does not help."""
+    a larger budget does not help. `probe_dropped`: axioms, as `(kind, count)` pairs, that
+    conversion dropped only beside the axioms that ask the query (a `HasKey` is used only
+    beside assertions), so a check stayed open; `incomplete` is `True` too. `dropped_axioms`
+    of the ontology does not have them."""
 
     justifications: tuple[tuple[str, ...], ...]
     minimal: tuple[bool, ...]
@@ -158,5 +161,6 @@ class Justifications(_MappingDataclass):
     relies_on_trusted_consistency: bool
     depth_capped: bool
     data_values_undecided: bool
+    probe_dropped: tuple[tuple[str, int], ...]
     saturation_oracle: bool
     in_fragment: bool

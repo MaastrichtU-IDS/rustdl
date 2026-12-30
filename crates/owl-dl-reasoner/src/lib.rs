@@ -19779,6 +19779,7 @@ mod tests {
             no_verdict: false,
             depth_capped: false,
             data_values_undecided: false,
+            probe_dropped: std::collections::BTreeMap::new(),
             saturation_oracle: false,
         };
         for (status, incomplete) in [(Verdict::NotEntailed, false), (Verdict::Unknown, true)] {
@@ -22853,6 +22854,7 @@ xsd:minInclusive \"0\"^^xsd:integer xsd:maxInclusive \"10\"^^xsd:integer)))\n)\n
             no_verdict: false,
             depth_capped: false,
             data_values_undecided: false,
+            probe_dropped: std::collections::BTreeMap::new(),
             saturation_oracle: false,
         };
         let (result, incomplete) = fallback_after_held(gave_up);
@@ -22874,6 +22876,7 @@ xsd:minInclusive \"0\"^^xsd:integer xsd:maxInclusive \"10\"^^xsd:integer)))\n)\n
             no_verdict: false,
             depth_capped: false,
             data_values_undecided: false,
+            probe_dropped: std::collections::BTreeMap::new(),
             saturation_oracle: false,
         };
         let (result, incomplete) = fallback_after_held(not_minimal);

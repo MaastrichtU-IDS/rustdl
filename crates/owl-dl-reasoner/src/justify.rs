@@ -4,7 +4,7 @@
 
 use owl_dl_core::nesting::nesting_depth;
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use horned_owl::model::{
     AnonymousIndividual, Build, Class, ClassExpression, Component, DataProperty, DeclareClass,
@@ -388,7 +388,7 @@ pub(crate) fn with_oracle_trust<T>(f: impl FnOnce() -> T) -> (T, bool) {
 
 /// Why oracle calls inside a [`with_oracle_cuts`] scope gave up, beyond the plain
 /// `Unknown` verdict every give-up answers.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct OracleCuts {
     /// #462: a deadline-free probe ended in `NoVerdict` (an internal limit, likely a
     /// reasoner bug, #449).
@@ -401,14 +401,27 @@ pub(crate) struct OracleCuts {
     /// #917: a data property query stayed open because its values may need reasoning by
     /// cases (see `crate::data_probe`).
     pub(crate) data_values: bool,
+    /// The axioms that conversion dropped only because of a check's own probe axioms
+    /// (see `without_probe_drops`), by kind.
+    pub(crate) probe_dropped: BTreeMap<String, u64>,
+}
+
+/// The larger count of each kind: checks of one search meet the same axioms again.
+pub(crate) fn merge_drops(into: &mut BTreeMap<String, u64>, from: &BTreeMap<String, u64>) {
+    for (kind, &n) in from {
+        let count = into.entry(kind.clone()).or_default();
+        *count = n.max(*count);
+    }
 }
 
 impl OracleCuts {
-    fn or(self, other: Self) -> Self {
+    fn or(mut self, other: &Self) -> Self {
+        merge_drops(&mut self.probe_dropped, &other.probe_dropped);
         Self {
             no_verdict: self.no_verdict || other.no_verdict,
             depth_capped: self.depth_capped || other.depth_capped,
             data_values: self.data_values || other.data_values,
+            probe_dropped: self.probe_dropped,
         }
     }
 }
@@ -418,14 +431,23 @@ thread_local! {
     /// scope. Read only through that scope, which clears it on entry, so one query's
     /// mark never reaches another. Justify is single-threaded, so a thread-local is
     /// exact here.
-    static ORACLE_CUTS: std::cell::Cell<OracleCuts> =
+    static ORACLE_CUTS: std::cell::RefCell<OracleCuts> =
         const {
-            std::cell::Cell::new(OracleCuts {
+            std::cell::RefCell::new(OracleCuts {
                 no_verdict: false,
                 depth_capped: false,
                 data_values: false,
+                probe_dropped: BTreeMap::new(),
             })
         };
+}
+
+/// Add `cut` to the current scope's.
+fn mark_oracle_cut(cut: &OracleCuts) {
+    ORACLE_CUTS.with(|c| {
+        let merged = c.take().or(cut);
+        c.replace(merged);
+    });
 }
 
 #[cfg(test)]
@@ -439,11 +461,9 @@ thread_local! {
 /// a reasoner bug, #449). Mark the current scope and answer `Unknown`, the oracle's
 /// existing give-up.
 fn oracle_no_verdict() -> Verdict {
-    ORACLE_CUTS.with(|c| {
-        c.set(c.get().or(OracleCuts {
-            no_verdict: true,
-            ..OracleCuts::default()
-        }));
+    mark_oracle_cut(&OracleCuts {
+        no_verdict: true,
+        ..OracleCuts::default()
     });
     Verdict::Unknown
 }
@@ -451,21 +471,17 @@ fn oracle_no_verdict() -> Verdict {
 /// #510: an oracle's instance check was cut by the decision-depth limit. Mark the
 /// current scope; the check's verdict is `Unknown` as before.
 fn mark_oracle_depth_cut() {
-    ORACLE_CUTS.with(|c| {
-        c.set(c.get().or(OracleCuts {
-            depth_capped: true,
-            ..OracleCuts::default()
-        }));
+    mark_oracle_cut(&OracleCuts {
+        depth_capped: true,
+        ..OracleCuts::default()
     });
 }
 
 /// #917: a data property query stayed open. Mark the current scope and answer `Unknown`.
 pub(crate) fn data_values_undecided() -> Verdict {
-    ORACLE_CUTS.with(|c| {
-        c.set(c.get().or(OracleCuts {
-            data_values: true,
-            ..OracleCuts::default()
-        }));
+    mark_oracle_cut(&OracleCuts {
+        data_values: true,
+        ..OracleCuts::default()
     });
     Verdict::Unknown
 }
@@ -476,7 +492,7 @@ pub(crate) fn with_oracle_cuts<T>(f: impl FnOnce() -> T) -> (T, OracleCuts) {
     let prior = ORACLE_CUTS.with(|c| c.replace(OracleCuts::default()));
     let r = f();
     let inner = ORACLE_CUTS.with(|c| c.replace(prior));
-    ORACLE_CUTS.with(|c| c.set(c.get().or(inner)));
+    mark_oracle_cut(&inner);
     (r, inner)
 }
 
@@ -510,14 +526,18 @@ pub fn entails_reporting<A: ForIRI>(
             Err(e) => Err(e),
         }
     };
-    let unsat = |o: &SetOntology<A>, class: &str| -> Result<Verdict, ReasonError> {
+    // With the number of axioms that conversion dropped.
+    let unsat = |o: &SetOntology<A>, class: &str| -> Result<(Verdict, u64), ReasonError> {
         match crate::is_class_satisfiable_with_stats(o, class) {
             Ok((sat, stats)) => {
                 note_oracle_trust(sat, &stats);
-                Ok(Verdict::from_check(!sat, stats.incomplete))
+                Ok((
+                    Verdict::from_check(!sat, stats.incomplete),
+                    stats.dropped_axioms,
+                ))
             }
-            Err(ReasonError::Inconsistent) => Ok(Verdict::Entailed),
-            Err(ReasonError::NoVerdict) => Ok(oracle_no_verdict()),
+            Err(ReasonError::Inconsistent) => Ok((Verdict::Entailed, 0)),
+            Err(ReasonError::NoVerdict) => Ok((oracle_no_verdict(), 0)),
             Err(e) => Err(e),
         }
     };
@@ -535,9 +555,10 @@ pub fn entails_reporting<A: ForIRI>(
                     ClassExpression::Class(build.class(b.as_str())),
                 ]),
             ])));
-            unsat(&probed, PROBE_IRI)
+            let (verdict, dropped) = unsat(&probed, PROBE_IRI)?;
+            without_probe_drops(onto, &probed, verdict, dropped)
         }),
-        Entailment::Unsatisfiable { class } => unsat(onto, class),
+        Entailment::Unsatisfiable { class } => Ok(unsat(onto, class)?.0),
         // is_instance_of is (class, individual) — class first.
         Entailment::InstanceOf { individual, class } => {
             // #510: never the single query's deep retry: this oracle runs once per
@@ -798,10 +819,51 @@ pub(crate) fn inconsistent_with_risk<A: ForIRI>(
         r => r?,
     };
     note_oracle_trust(consistent, &stats);
+    let verdict = Verdict::from_check(!consistent, stats.incomplete);
     Ok((
-        Verdict::from_check(!consistent, stats.incomplete),
+        without_probe_drops(onto, &probed, verdict, stats.dropped_axioms)?,
         stats.data_case_split_risk,
     ))
+}
+
+/// The verdict of a check on `probed` (`onto` and the query's probe axioms), corrected
+/// for what conversion drops only because the probe is there. How an axiom is converted can
+/// depend on the others: a `HasKey` is used only beside assertions, so a probe of another
+/// kind turns it off, and the KB can lose its inconsistency. Then `onto` alone is checked;
+/// if that is not inconsistent the query stays open, with the drops marked in the scope.
+/// Costs a conversion of `onto` where `probed` has drops, and nothing elsewhere.
+fn without_probe_drops<A: ForIRI>(
+    onto: &SetOntology<A>,
+    probed: &SetOntology<A>,
+    verdict: Verdict,
+    probed_drops: u64,
+) -> Result<Verdict, ReasonError> {
+    if verdict == Verdict::Entailed || probed_drops == 0 {
+        return Ok(verdict);
+    }
+    let before = owl_dl_core::convert::convert_ontology(onto)?.dropped;
+    if before.total() >= probed_drops {
+        return Ok(verdict);
+    }
+    match crate::is_consistent_with_stats(onto) {
+        Ok((false, _)) => return Ok(Verdict::Entailed),
+        Ok((true, _)) | Err(ReasonError::NoVerdict) => {}
+        Err(e) => return Err(e),
+    }
+    let after = owl_dl_core::convert::convert_ontology(probed)?.dropped;
+    let probe_dropped = after
+        .by_kind()
+        .iter()
+        .filter_map(|(kind, &n)| {
+            let more = n.saturating_sub(before.by_kind().get(kind).copied().unwrap_or(0));
+            (more > 0).then(|| (kind.clone(), more))
+        })
+        .collect();
+    mark_oracle_cut(&OracleCuts {
+        probe_dropped,
+        ..OracleCuts::default()
+    });
+    Ok(Verdict::Unknown)
 }
 
 fn named<A: ForIRI>(b: &Build<A>, iri: &str) -> Individual<A> {
@@ -1602,6 +1664,11 @@ pub struct JustifyOutcome<A: ForIRI> {
     /// values may need reasoning by cases (`data_case_split_risk`) and no single value decided
     /// it. `incomplete` is set too; a larger budget does not help.
     pub data_values_undecided: bool,
+    /// The axioms, by kind, that conversion dropped only in a check, because of the axioms
+    /// that the check adds to ask the query (a `HasKey` is used only beside assertions).
+    /// They are not in [`crate::dropped_axioms`] of the input. That check stayed open, so
+    /// `incomplete` is set too; empty if it is not.
+    pub probe_dropped: BTreeMap<String, u64>,
     /// #584: the search ran on the saturation-only `Inconsistent` oracle (an
     /// `inconsistent` query, or `subclass owl:Thing owl:Nothing`, whose clash the
     /// `ABox` saturator detects; `RUSTDL_JUSTIFY_SAT_ORACLE=0` turns it off). Its "not
@@ -1661,6 +1728,8 @@ struct Search<A: ForIRI> {
     depth_capped: bool,
     /// #917: see [`JustifyOutcome::data_values_undecided`].
     data_values_undecided: bool,
+    /// See [`JustifyOutcome::probe_dropped`].
+    probe_dropped: BTreeMap<String, u64>,
     /// #584: see [`JustifyOutcome::saturation_oracle`].
     saturation_oracle: bool,
 }
@@ -1675,6 +1744,7 @@ impl<A: ForIRI> Search<A> {
             no_verdict: false,
             depth_capped: false,
             data_values_undecided: false,
+            probe_dropped: BTreeMap::new(),
             saturation_oracle: false,
         }
     }
@@ -1705,6 +1775,11 @@ impl<A: ForIRI> Search<A> {
             depth_capped: self.depth_capped && incomplete,
             // As `depth_capped`: a module check that stayed open is re-decided on the full set.
             data_values_undecided: self.data_values_undecided && incomplete,
+            probe_dropped: if incomplete {
+                self.probe_dropped
+            } else {
+                BTreeMap::new()
+            },
             saturation_oracle: self.saturation_oracle,
         }
     }
@@ -1953,6 +2028,7 @@ fn search_one<A: ForIRI>(
         no_verdict: cuts.no_verdict,
         depth_capped: cuts.depth_capped,
         data_values_undecided: cuts.data_values,
+        probe_dropped: cuts.probe_dropped,
         ..s
     })
 }
@@ -1983,10 +2059,11 @@ fn search_one_inner<A: ForIRI>(
         status: Verdict::Entailed,
         found: vec![(j, give_ups.gave_up || minimality_unproven)],
         gave_up: give_ups.gave_up,
-        trusted: false,               // set by `search_one`
-        no_verdict: false,            // set by `search_one`
-        depth_capped: false,          // set by `search_one`
-        data_values_undecided: false, // set by `search_one`
+        trusted: false,                 // set by `search_one`
+        no_verdict: false,              // set by `search_one`
+        depth_capped: false,            // set by `search_one`
+        data_values_undecided: false,   // set by `search_one`
+        probe_dropped: BTreeMap::new(), // set by `search_one`
         saturation_oracle: minimality_unproven,
     })
 }
@@ -2005,6 +2082,7 @@ fn search_all<A: ForIRI>(
         no_verdict: cuts.no_verdict,
         depth_capped: cuts.depth_capped,
         data_values_undecided: cuts.data_values,
+        probe_dropped: cuts.probe_dropped,
         ..s
     })
 }
@@ -2078,10 +2156,11 @@ fn search_all_inner<A: ForIRI>(
         status: Verdict::Entailed,
         found,
         gave_up: branch_give_ups.gave_up,
-        trusted: false,               // set by `search_all`
-        no_verdict: false,            // set by `search_all`
-        depth_capped: false,          // set by `search_all`
-        data_values_undecided: false, // set by `search_all`
+        trusted: false,                 // set by `search_all`
+        no_verdict: false,              // set by `search_all`
+        depth_capped: false,            // set by `search_all`
+        data_values_undecided: false,   // set by `search_all`
+        probe_dropped: BTreeMap::new(), // set by `search_all`
         saturation_oracle: minimality_unproven,
     })
 }

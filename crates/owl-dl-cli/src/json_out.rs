@@ -2159,8 +2159,11 @@ pub(crate) fn build_justify_json(
     enumeration_complete: bool,
     universal_role_ordinary: bool,
     data_case_split_risk: bool,
-    dropped: BTreeMap<String, u64>,
+    mut dropped: BTreeMap<String, u64>,
 ) -> JustifyJson {
+    for (kind, count) in &outcome.probe_dropped {
+        *dropped.entry(kind.clone()).or_default() += count;
+    }
     let justs = &outcome.justifications;
     let minimal = justs.iter().all(|j| j.minimal_guaranteed);
     let justifications = justs

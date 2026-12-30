@@ -270,6 +270,10 @@ fn laconic_outcome<A: ForIRI>(
     // #510 review: as in `Search::into_outcome`, a depth cut is reported only on an
     // outcome that is incomplete anyway, and never makes it incomplete.
     let incomplete = regular.incomplete || give_ups.gave_up || weakening_cuts.no_verdict;
+    let mut probe_dropped = regular.probe_dropped;
+    if incomplete {
+        crate::justify::merge_drops(&mut probe_dropped, &weakening_cuts.probe_dropped);
+    }
     Ok(JustifyOutcome {
         status: regular.status,
         justifications: out,
@@ -279,6 +283,7 @@ fn laconic_outcome<A: ForIRI>(
         depth_capped: (regular.depth_capped || weakening_cuts.depth_capped) && incomplete,
         data_values_undecided: (regular.data_values_undecided || weakening_cuts.data_values)
             && incomplete,
+        probe_dropped,
         saturation_oracle: regular.saturation_oracle,
     })
 }

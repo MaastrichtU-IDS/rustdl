@@ -2233,7 +2233,9 @@ pub(crate) fn build_justify_json(
     mut dropped: BTreeMap<String, u64>,
 ) -> JustifyJson {
     for (kind, count) in &outcome.probe_dropped {
-        *dropped.entry(kind.clone()).or_default() += count;
+        // Not the sum: `probe_dropped` has what is dropped from the input too.
+        let n = dropped.entry(kind.clone()).or_default();
+        *n = (*n).max(*count);
     }
     let justs = &outcome.justifications;
     let minimal = justs.iter().all(|j| j.minimal_guaranteed);

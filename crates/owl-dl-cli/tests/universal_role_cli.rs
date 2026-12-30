@@ -20,7 +20,8 @@ use std::path::PathBuf;
 use std::process::Command;
 
 const T: &str = "http://ex.org/t#";
-const NOTE: &str = "owl:topObjectProperty is used here as the universal role";
+const NOTE: &str =
+    "owl:topObjectProperty or owl:topDataProperty is used here as the universal role";
 
 struct Fixture(PathBuf);
 

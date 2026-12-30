@@ -358,6 +358,39 @@ mod tests {
         assert_eq!(j.status, Verdict::Entailed);
     }
 
+    /// With a rule a "no" of a class query needs a check of the subset, which has the same limit.
+    #[test]
+    fn a_class_query_beside_a_rule_shares_the_limit() {
+        let rule = "DLSafeRule(Body(ClassAtom(:A1 Variable(<urn:swrl#x>)))
+            Head(ObjectPropertyAtom(:r Variable(<urn:swrl#x>) :c)))";
+        let q = Entailment::SubClassOf {
+            sub: "http://e/A1".into(),
+            sup: "http://e/A2".into(),
+        };
+        let o = onto(&format!("{} {rule}", issue(3)));
+        for search in [
+            |o: &_, q: &_| one(o, q),
+            |o: &_, q: &_| find_all_justifications_reporting(o, q, 5).expect("justify --all"),
+        ] {
+            let (all, j) = checks(ALL, 900, || search(&o, &q));
+            assert_eq!((j.status, j.incomplete), (Verdict::Entailed, false));
+            assert_eq!(j.justifications[0].axioms.len(), 4);
+            // The first give-up uses the limit up, so no check follows it.
+            for decide in 0..all {
+                let (ran, j) = checks(decide, 1000, || search(&o, &q));
+                assert_eq!(ran, decide + 1);
+                assert!(j.incomplete && j.status != Verdict::NotEntailed, "{decide}");
+                assert!(j.justifications.iter().all(|j| !j.minimal_guaranteed));
+            }
+        }
+        let consistent = issue(3).replace("DataOneOf(\"3\"", "DataOneOf(\"1\"");
+        let o = onto(&format!("{consistent} {rule}"));
+        let (_, j) = checks(ALL, 0, || one(&o, &q));
+        assert_eq!((j.status, j.incomplete), (Verdict::NotEntailed, false));
+        let (_, j) = checks(0, 1000, || one(&o, &q));
+        assert_eq!((j.status, j.incomplete), (Verdict::Unknown, true));
+    }
+
     /// The search does not go through hundreds of subsets that all stay undecided.
     #[test]
     fn a_search_that_gets_nowhere_ends() {

@@ -562,7 +562,8 @@ pub fn entails_reporting<A: ForIRI>(
         settled(|| match crate::is_subclass_of_with_stats(onto, sub, sup) {
             Ok((holds, stats)) => {
                 note_oracle_trust(!holds, &stats);
-                Ok(Verdict::from_check(holds, stats.incomplete))
+                let verdict = Verdict::from_check(holds, stats.incomplete);
+                or_inconsistent_by_rule(onto, verdict, &stats)
             }
             Err(ReasonError::Inconsistent) => Ok(Verdict::Entailed),
             Err(ReasonError::NoVerdict) => Ok(oracle_no_verdict()),
@@ -576,7 +577,8 @@ pub fn entails_reporting<A: ForIRI>(
             Ok((sat, stats)) => {
                 note_oracle_trust(sat, &stats);
                 dropped = stats.dropped_axioms;
-                Ok(Verdict::from_check(!sat, stats.incomplete))
+                let verdict = Verdict::from_check(!sat, stats.incomplete);
+                or_inconsistent_by_rule(o, verdict, &stats)
             }
             Err(ReasonError::Inconsistent) => Ok(Verdict::Entailed),
             Err(ReasonError::NoVerdict) => Ok(oracle_no_verdict()),
@@ -836,6 +838,37 @@ pub fn entails_reporting<A: ForIRI>(
     }
 }
 
+/// The verdict of a class query on `onto`, corrected for an inconsistency that needs a SWRL rule.
+/// Where the rules can change a class query only by an inconsistency, the query is asked of the
+/// ontology without them (`crate::beside_rules`), and its "no" says nothing about the rest. The
+/// lazy check that settles it for `sat` and `subclass` does not run in a search
+/// (`crate::skip_lazy_query_consistency`), so the check of `consistent` does here, unless a
+/// lent verdict of the whole ontology has the answer.
+fn or_inconsistent_by_rule<A: ForIRI>(
+    onto: &SetOntology<A>,
+    verdict: Verdict,
+    stats: &crate::QueryStats,
+) -> Result<Verdict, ReasonError> {
+    if verdict == Verdict::Entailed || stats.rules_checked_on_model || !has_rule(onto) {
+        return Ok(verdict);
+    }
+    if let Some(trusted) = crate::lent_consistency() {
+        if trusted {
+            ORACLE_TRUSTED.with(|c| c.set(true));
+        }
+        return Ok(verdict);
+    }
+    match entails_reporting(onto, &Entailment::Inconsistent)? {
+        Verdict::NotEntailed => Ok(verdict),
+        other => Ok(other),
+    }
+}
+
+fn has_rule<A: ForIRI>(onto: &SetOntology<A>) -> bool {
+    onto.iter()
+        .any(|c| matches!(c.component, Component::Rule(_)))
+}
+
 /// Is `onto ∪ extra` inconsistent? `Entailed` iff it is; `Unknown` when the
 /// consistency check gave up (reported "consistent" without a model at the usual
 /// trust level). The `extra` axioms are query-encoding probes (fresh `PROBE_*`
@@ -845,29 +878,41 @@ fn inconsistent_with<A: ForIRI>(
     onto: &SetOntology<A>,
     extra: Vec<Component<A>>,
 ) -> Result<Verdict, ReasonError> {
-    settled(|| Ok(inconsistent_with_risk(onto, extra)?.0))
+    settled(|| Ok(inconsistent_with_doubt(onto, extra)?.0))
 }
 
-/// [`inconsistent_with`], and whether the probed ontology has a data range that may need
-/// reasoning by cases (`QueryStats::data_case_split_risk`): a "no" may then be wrong, also
-/// where the check for that gave up, which is not marked.
-pub(crate) fn inconsistent_with_risk<A: ForIRI>(
+/// Why a "no" of [`inconsistent_with_doubt`] may be wrong.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Doubt {
+    /// The probed ontology has a data range that may need reasoning by cases
+    /// (`QueryStats::data_case_split_risk`).
+    pub(crate) cases: bool,
+    /// Conversion dropped some axiom of it.
+    pub(crate) dropped: bool,
+}
+
+/// [`inconsistent_with`], and what puts a "no" in doubt. That a check for
+/// reasoning by cases gave up is not marked here; it has `cases`.
+pub(crate) fn inconsistent_with_doubt<A: ForIRI>(
     onto: &SetOntology<A>,
     extra: Vec<Component<A>>,
-) -> Result<(Verdict, bool), ReasonError> {
+) -> Result<(Verdict, Doubt), ReasonError> {
     let mut probed = onto.clone();
     for c in extra {
         probed.insert(c);
     }
     let (consistent, stats) = match crate::is_consistent_with_stats(&probed) {
-        Err(ReasonError::NoVerdict) => return Ok((oracle_no_verdict(), false)),
+        Err(ReasonError::NoVerdict) => return Ok((oracle_no_verdict(), Doubt::default())),
         r => r?,
     };
     note_oracle_trust(consistent, &stats);
     let verdict = Verdict::from_check(!consistent, stats.incomplete);
     Ok((
         without_probe_drops(onto, &probed, verdict, stats.dropped_axioms)?,
-        stats.data_case_split_risk,
+        Doubt {
+            cases: stats.data_case_split_risk,
+            dropped: stats.dropped_axioms > 0,
+        },
     ))
 }
 
@@ -876,6 +921,8 @@ pub(crate) fn inconsistent_with_risk<A: ForIRI>(
 /// depend on the others: a `HasKey` is used only beside assertions, so a probe of another
 /// kind turns it off, and the KB can lose its inconsistency. Then `onto` alone is checked;
 /// if that is not inconsistent the query stays open, with the drops marked in the scope.
+/// Which rules are dropped for `RUSTDL_RULE_GROUNDING_MAX` can change with their number the
+/// same, so with rules `onto` is always checked.
 /// Costs a conversion of `onto` where `probed` has drops, and nothing elsewhere.
 fn without_probe_drops<A: ForIRI>(
     onto: &SetOntology<A>,
@@ -887,7 +934,7 @@ fn without_probe_drops<A: ForIRI>(
         return Ok(verdict);
     }
     let before = owl_dl_core::convert::convert_ontology(onto)?.dropped;
-    if before.total() >= probed_drops {
+    if before.total() >= probed_drops && !has_rule(onto) {
         return Ok(verdict);
     }
     match crate::is_consistent_with_stats(onto) {
@@ -896,14 +943,15 @@ fn without_probe_drops<A: ForIRI>(
         Err(e) => return Err(e),
     }
     let after = owl_dl_core::convert::convert_ontology(probed)?.dropped;
-    let probe_dropped = after
+    let probe_dropped: BTreeMap<String, u64> = after
         .by_kind()
         .iter()
-        .filter_map(|(kind, &n)| {
-            let more = n.saturating_sub(before.by_kind().get(kind).copied().unwrap_or(0));
-            (more > 0).then(|| (kind.clone(), more))
-        })
+        .filter(|&(kind, n)| before.by_kind().get(kind).is_none_or(|b| b < n))
+        .map(|(kind, &n)| (kind.clone(), n))
         .collect();
+    if probe_dropped.is_empty() {
+        return Ok(verdict);
+    }
     mark_oracle_cut(&OracleCuts {
         probe_dropped,
         ..OracleCuts::default()
@@ -1711,9 +1759,10 @@ pub struct JustifyOutcome<A: ForIRI> {
     /// consistent did, for the same reason, within
     /// `RUSTDL_CONSISTENCY_DATA_COUNTING_VERIFY_MS`. `incomplete` is set too.
     pub data_values_undecided: bool,
-    /// The axioms, by kind, that conversion dropped only in a check, because of the axioms
-    /// that the check adds to ask the query (a `HasKey` is used only beside assertions).
-    /// They are not in [`crate::dropped_axioms`] of the input. That check stayed open, so
+    /// The kinds of axioms of which conversion dropped more in some check, because of the
+    /// axioms that the check adds to ask the query (a `HasKey` is used only beside
+    /// assertions), each with the most that a check dropped. That includes what is dropped
+    /// from the input anyway ([`crate::dropped_axioms`]). The check stayed open, so
     /// `incomplete` is set too; empty if it is not.
     pub probe_dropped: BTreeMap<String, u64>,
     /// #584: the search ran on the saturation-only `Inconsistent` oracle (an
@@ -2057,10 +2106,21 @@ pub(crate) fn inherited_query_consistency<A: ForIRI>(
     // Lend "consistent" and "undetermined"; an inconsistent parent lends
     // nothing, since a subset of it may be consistent. An error settling the
     // parent also lends nothing: each probe then decides for itself.
-    match crate::query_consistency_of(&ontology_from(fixed, all_candidates)) {
+    let parent = ontology_from(fixed, all_candidates);
+    match crate::query_consistency_of(&parent) {
         Ok(Some(v)) if v != crate::QueryConsistency::Inconsistent => {
             Some(crate::inherit_query_consistency(v))
         }
+        // With rules a "no" needs the verdict (`or_inconsistent_by_rule`) whether or not the
+        // queries can do without the `ABox`.
+        Ok(None) if has_rule(&parent) => match crate::is_consistent_with_stats(&parent) {
+            Ok((true, stats)) if !stats.incomplete => Some(crate::inherit_query_consistency(
+                crate::QueryConsistency::Consistent {
+                    trusted: stats.relies_on_trusted_consistency,
+                },
+            )),
+            _ => None,
+        },
         _ => None,
     }
 }

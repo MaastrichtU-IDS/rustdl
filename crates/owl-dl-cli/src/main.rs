@@ -1832,8 +1832,8 @@ const DROPPED_DIAGNOSE: &str = "an unsatisfiable class or an inconsistency that 
 fn note_universal_role(flagged: bool) {
     if flagged {
         eprintln!(
-            "note: owl:topObjectProperty is used here as the universal role, which rustdl \
-             treats as an ordinary property. Positive answers are sound; a negative answer \
+            "note: owl:topObjectProperty or owl:topDataProperty is used here as the universal \
+             role, which rustdl treats as an ordinary property. Positive answers are sound; a negative answer \
              or a missing entailment may be wrong."
         );
     }
@@ -1954,9 +1954,8 @@ fn note_probe_dropped(dropped: &std::collections::BTreeMap<String, u64>) {
         .map(|(kind, count)| format!("{kind} ×{count}"))
         .collect();
     eprintln!(
-        "warning: a reasoner check could not use every axiom ({}): rustdl reads them in this \
-         ontology, but not beside the axioms that it adds to ask the query. The check stayed \
-         open, which is not a non-entailment. A justification or repair that is shown still \
+        "warning: a reasoner check could not use every axiom ({}): beside the axioms that rustdl \
+         adds to ask the query, it reads fewer of the ontology's own. The check stayed open, which is not a non-entailment. A justification or repair that is shown still \
          holds, but may not be minimal, and some may be missing.",
         kinds.join(", ")
     );

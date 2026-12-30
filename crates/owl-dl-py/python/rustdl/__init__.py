@@ -1840,8 +1840,8 @@ class UniversalRoleWarning(UserWarning):
 def _warn_if_universal_role(name: str, flagged: bool, stacklevel: int = 3) -> None:
     if flagged:
         _warnings.warn(
-            f"{name}: owl:topObjectProperty is used here as the universal role, which "
-            "rustdl treats as an ordinary property. Positive answers are sound; a "
+            f"{name}: owl:topObjectProperty or owl:topDataProperty is used here as "
+            "the universal role, which rustdl treats as an ordinary property. Positive answers are sound; a "
             "negative answer or a missing entailment may be wrong "
             "(see UniversalRoleWarning).",
             UniversalRoleWarning,

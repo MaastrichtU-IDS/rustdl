@@ -279,7 +279,7 @@ ClassAssertion(owl:Nothing :a)
         r.stdout
     );
     assert!(
-        r.stderr.contains("owl:topObjectProperty is used here"),
+        r.stderr.contains("owl:topDataProperty is used here"),
         "{}",
         r.stderr
     );
@@ -291,7 +291,7 @@ ClassAssertion(owl:Nothing :a)
     ] {
         let r = run(&args);
         assert!(
-            r.stderr.contains("owl:topObjectProperty is used here"),
+            r.stderr.contains("owl:topDataProperty is used here"),
             "{args:?}: {}",
             r.stderr
         );
@@ -313,7 +313,7 @@ SubObjectPropertyOf(t:ObjectProperty :r)
     assert_eq!(r.code, 0, "{}", r.stderr);
     assert_eq!(json(&r)["universal_role_ordinary"], true, "{}", r.stdout);
     assert!(
-        r.stderr.contains("owl:topObjectProperty is used here"),
+        r.stderr.contains("owl:topDataProperty is used here"),
         "{}",
         r.stderr
     );

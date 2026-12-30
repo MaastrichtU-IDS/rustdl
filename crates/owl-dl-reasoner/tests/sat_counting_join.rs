@@ -466,12 +466,12 @@ fn a_filler_that_comes_under_the_qualifier_late_counts() {
 fn a_few_edges_can_count_for_many() {
     let pair = |most: u32| {
         format!(
-            "DisjointClasses(:C :D) SubClassOf(:X ObjectMinCardinality(10 :r :C))
-             SubClassOf(:X ObjectMinCardinality(10 :r :D)) SubClassOf(:X ObjectMaxCardinality({most} :r))"
+            "DisjointClasses(:C :D) SubClassOf(:X ObjectMinCardinality(4 :r :C))
+             SubClassOf(:X ObjectMinCardinality(4 :r :D)) SubClassOf(:X ObjectMaxCardinality({most} :r))"
         )
     };
-    assert!(!empty(&pair(20), "X"));
-    assert!(empty(&pair(19), "X"));
+    assert!(!empty(&pair(8), "X"));
+    assert!(empty(&pair(7), "X"));
     let (one, three) = (
         "ObjectSomeValuesFrom(:r :C)",
         "ObjectMinCardinality(3 :r :D)",

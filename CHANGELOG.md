@@ -115,6 +115,9 @@ All notable changes to rustdl are documented here. Format is based on
 - RDF/XML: `:P owl:equivalentClass :Q`, where `:P` is an `rdfs:Class` or has no type, no longer
   makes the file fail to load. It is read under the same conditions, if something says that one of the two is a class, and
   otherwise counted in `dropped` (#775).
+- RDF/XML: a file cut off between two elements, or without a root element, is now an error. It
+  was read as a complete, smaller ontology, with nothing in `dropped` (#775).
+- RDF/XML: many expressions that share a malformed list no longer take quadratic time (#775).
 - `classify` no longer misses superclasses of a class that needs several values of a data
   property, where they follow from counting the values of a data range. It asked the main
   tableau for the class but went on to discard candidate superclasses by the hypertableau's

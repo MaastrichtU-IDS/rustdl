@@ -7,9 +7,11 @@
 //! Then definitions stay as they are, and the reader reports them. Equivalences are left
 //! out, and counted.
 
-use super::{Cells, spine};
+use super::{Cells, Lists, Walk};
 use oxrdf::vocab::{rdf, rdfs};
-use oxrdf::{NamedNode, NamedNodeRef, NamedOrBlankNode, NamedOrBlankNodeRef, Term, Triple};
+use oxrdf::{
+    BlankNode, NamedNode, NamedNodeRef, NamedOrBlankNode, NamedOrBlankNodeRef, Term, Triple,
+};
 use std::collections::{HashMap, HashSet};
 
 const OWL: &str = "http://www.w3.org/2002/07/owl#";
@@ -201,6 +203,8 @@ impl<'a> Uses<'a> {
 struct Properties<'a> {
     logical: HashSet<&'a NamedNode>,
     data: HashSet<&'a NamedNode>,
+    /// The restrictions whose values are literals, as those on several properties always are.
+    restrictions: HashSet<&'a BlankNode>,
 }
 
 impl<'a> Properties<'a> {
@@ -251,6 +255,17 @@ impl<'a> Properties<'a> {
                 .into_iter()
                 .filter(|p| !annotation.contains(p) && !object.contains(p)),
         );
+        for t in graph {
+            if let NamedOrBlankNode::BlankNode(b) = &t.subject
+                && match owl(t.predicate.as_str()) {
+                    "onProperty" => p.is_data(&t.object),
+                    "onProperties" => true,
+                    _ => false,
+                }
+            {
+                p.restrictions.insert(b);
+            }
+        }
         p
     }
 
@@ -260,13 +275,7 @@ impl<'a> Properties<'a> {
 }
 
 /// Record what the triple says without looking into lists.
-fn record<'a>(
-    t: &'a Triple,
-    cells: &Cells,
-    graph: &[Triple],
-    properties: &Properties<'_>,
-    uses: &mut Uses<'a>,
-) {
+fn record<'a>(t: &'a Triple, properties: &Properties<'_>, uses: &mut Uses<'a>) {
     let subject = t.subject.as_ref();
     uses.rejected.insert(&t.predicate);
     if let Term::Literal(l) = &t.object {
@@ -352,14 +361,7 @@ fn record<'a>(
         "onDataRange" | "dataRange" => uses.data(&t.object),
         "someValuesFrom" | "allValuesFrom" => {
             if let NamedOrBlankNode::BlankNode(b) = &t.subject
-                && cells.get(b).into_iter().flatten().any(|&i| {
-                    let t = &graph[i];
-                    match owl(t.predicate.as_str()) {
-                        "onProperty" => properties.is_data(&t.object),
-                        "onProperties" => true,
-                        _ => false,
-                    }
-                })
+                && properties.restrictions.contains(b)
             {
                 uses.data(&t.object);
             }
@@ -385,10 +387,9 @@ fn record<'a>(
 /// look at all lists, so that nothing is known.
 fn record_list<'a>(
     t: &'a Triple,
-    cells: &Cells,
+    lists: &mut Lists<'_>,
     graph: &'a [Triple],
     different: &HashSet<&NamedOrBlankNode>,
-    remaining: &mut usize,
     uses: &mut Uses<'a>,
 ) -> Option<()> {
     let predicate = owl(t.predicate.as_str());
@@ -397,12 +398,14 @@ fn record_list<'a>(
         uses.reject_subject(t);
         return Some(());
     };
-    let Some(path) = spine(head, cells, graph, *remaining) else {
-        uses.reject_subject(t);
-        // A list has no more cells than the graph has triples.
-        return (*remaining > graph.len()).then_some(());
+    let path = match lists.walk(head, graph) {
+        Walk::Members(path) => path,
+        Walk::Malformed => {
+            uses.reject_subject(t);
+            return Some(());
+        }
+        Walk::Exhausted => return None,
     };
-    *remaining -= path.len();
     for member in path.into_iter().map(|i| &graph[i].object) {
         match predicate {
             "intersectionOf" | "unionOf" => {
@@ -479,7 +482,7 @@ pub(super) fn declare(graph: &mut Vec<Triple>, cells: &Cells) -> bool {
     let properties = Properties::new(graph);
     let mut uses = Uses::default();
     for t in graph.iter() {
-        record(t, cells, graph, &properties, &mut uses);
+        record(t, &properties, &mut uses);
     }
     let typed = |name: &str| -> HashSet<_> {
         graph
@@ -494,14 +497,14 @@ pub(super) fn declare(graph: &mut Vec<Triple>, cells: &Cells) -> bool {
     // Members of these are classes, so they say nothing about a candidate.
     let disjoint_classes = typed("AllDisjointClasses");
     let different = typed("AllDifferent");
-    let mut remaining = graph.len().saturating_mul(4).max(1024);
+    let mut lists = Lists::new(cells, graph);
     for t in graph.iter() {
         let known = match owl(t.predicate.as_str()) {
             "intersectionOf" | "unionOf" | "oneOf" | "distinctMembers" | "propertyChainAxiom" => {
-                record_list(t, cells, graph, &different, &mut remaining, &mut uses)
+                record_list(t, &mut lists, graph, &different, &mut uses)
             }
             "members" if !disjoint_classes.contains(&t.subject) => {
-                record_list(t, cells, graph, &different, &mut remaining, &mut uses)
+                record_list(t, &mut lists, graph, &different, &mut uses)
             }
             "complementOf" | "equivalentClass" => {
                 if !uses.class_operand(&t.object) {

@@ -388,8 +388,8 @@ benchmark runner retry with separate list cells, preserving the members and
 their order. The retry handles blank nodes with one `rdf:first` and one
 `rdf:rest` per cell, optionally typed `rdf:List`. It redirects matching
 axiom annotations to the copy and skips malformed or cyclic lists individually.
-The copy budget is the larger of 1,024 cells and four times the original
-triple count. Shared `owl:withRestrictions` lists are outside this repair
+The budget for copies and malformed lists is the larger of 1,024 cells and four
+times the original triple count. Shared `owl:withRestrictions` lists are outside this repair
 because the parser also consumes the facet nodes.
 
 The retry can also supply missing annotation declarations for plain or
@@ -401,7 +401,10 @@ It also reads definitions in the OWL 1 style (`:P owl:unionOf ( :A :B )`, and
 `intersectionOf`, `oneOf`, `complementOf`) and `:P owl:equivalentClass …` of a name that is
 an `rdfs:Class` or has no type, as if it were an `owl:Class`. If the file also uses the name
 as a datatype or a property (or, if nothing types it as a class, as an individual), or if an
-operand does not fit, they stay unmapped (#775).
+operand does not fit, they stay unmapped (#775). A place in `owl:hasKey` or `owl:onProperties`
+does not count as use as a property: OWL 2 allows a name to be a class and a property.
+
+A file that ends before its root element does is an error, as is one without a root element.
 
 If the parser reports unmapped content, rustdl reasons over the axioms it could read.
 Check `dropped` for `RDF/XML: unmapped triples` and, separately, `RDF/XML:

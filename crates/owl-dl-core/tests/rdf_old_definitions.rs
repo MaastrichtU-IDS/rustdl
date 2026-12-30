@@ -369,6 +369,183 @@ fn an_equivalence_carries_the_class_over() {
     }
 }
 
+/// The first error is repaired, so the message must be about the second.
+#[test]
+fn an_error_after_the_repair_is_the_one_reported() {
+    let equivalent = about("P", "<owl:equivalentClass rdf:resource='urn:A'/>");
+    let undeclared = about("p1", "<owl:equivalentProperty rdf:resource='urn:p2'/>");
+    let error = |body: &str| try_read(body).unwrap_err().to_string();
+    for body in [
+        format!("{equivalent}{undeclared}"),
+        format!("{undeclared}{equivalent}"),
+    ] {
+        let message = error(&body);
+        assert!(
+            message.contains("urn:p1") && !message.contains("urn:P"),
+            "{message}"
+        );
+    }
+    assert!(error(&undeclared).contains("urn:p1"));
+}
+
+#[test]
+fn two_names_can_share_a_list() {
+    let list = format!(
+        "<rdf:Description rdf:nodeID='l'><rdf:first rdf:resource='urn:A'/><rdf:rest>{}</rdf:rest>\
+         </rdf:Description>",
+        iris(&["urn:B"])
+    );
+    let body = about("P", "<owl:unionOf rdf:nodeID='l'/>")
+        + &about("Q", "<owl:unionOf rdf:nodeID='l'/>")
+        + &list;
+    let declared = read(&format!("{OWL_CLASS}<owl:Class rdf:about='urn:Q'/>{body}"));
+    let o = read(&body);
+    assert_eq!(axioms(&o), axioms(&declared));
+    assert_eq!((dropped(&o), dropped(&declared)), (0, 0));
+    let definitions = o
+        .iter()
+        .filter(|a| matches!(a.component, Component::EquivalentClasses(_)));
+    assert_eq!(definitions.count(), 2);
+}
+
+#[test]
+fn the_order_of_type_and_definition_does_not_matter() {
+    let individual = typed("http://www.w3.org/2002/07/owl#NamedIndividual");
+    for definition in [
+        about("P", OR),
+        about("P", "<owl:equivalentClass rdf:resource='urn:A'/>"),
+    ] {
+        // As an individual, `:P` depends on the type.
+        let before = read(&format!("{RDFS_CLASS}{definition}{individual}"));
+        for body in [
+            format!("{definition}{RDFS_CLASS}{individual}"),
+            format!("{individual}{definition}{RDFS_CLASS}"),
+        ] {
+            let after = read(&body);
+            assert_eq!(axioms(&after), axioms(&before));
+            assert_eq!(dropped(&after), 0);
+        }
+        let datatype = typed("http://www.w3.org/2000/01/rdf-schema#Datatype");
+        let after = read(&format!("{definition}{datatype}"));
+        let before = read(&format!("{datatype}{definition}"));
+        assert_eq!(axioms(&after), axioms(&before));
+        assert_eq!(dropped(&after), dropped(&before));
+        assert!(!format!("{after:?}").contains("Class(Class(IRI(\"urn:P\")))"));
+    }
+}
+
+#[test]
+fn annotations_stay_with_the_axiom() {
+    let annotated = |property: &str, target: &str| {
+        format!(
+            "<owl:Axiom><owl:annotatedSource rdf:resource='urn:P'/><owl:annotatedProperty \
+             rdf:resource='http://www.w3.org/2002/07/owl#{property}'/><owl:annotatedTarget {target}/>\
+             <rdfs:comment>note</rdfs:comment></owl:Axiom>"
+        )
+    };
+    let list = "<rdf:Description rdf:nodeID='l'><rdf:first rdf:resource='urn:A'/><rdf:rest \
+         rdf:resource='http://www.w3.org/1999/02/22-rdf-syntax-ns#nil'/></rdf:Description>";
+    for body in [
+        about("P", "<owl:unionOf rdf:nodeID='l'/>")
+            + list
+            + &annotated("unionOf", "rdf:nodeID='l'"),
+        about("P", "<owl:equivalentClass rdf:resource='urn:A'/>")
+            + &annotated("equivalentClass", "rdf:resource='urn:A'"),
+    ] {
+        let declared = read(&format!("{OWL_CLASS}{body}"));
+        for kind in ["", RDFS_CLASS] {
+            let o = read(&format!("{kind}{body}"));
+            assert_eq!(axioms(&o), axioms(&declared), "{kind}{body}");
+            assert_eq!(dropped(&o), 0, "{kind}{body}");
+            assert!(
+                o.iter()
+                    .any(|a| matches!(a.component, Component::EquivalentClasses(_))
+                        && a.ann.len() == 1),
+                "{o:?}"
+            );
+        }
+    }
+    // Left out with its annotation, and both are counted.
+    let untyped = about("P", "<owl:equivalentClass rdf:resource='urn:Q'/>");
+    let note = annotated("equivalentClass", "rdf:resource='urn:Q'");
+    assert_unread("annotated", &format!("{untyped}{note}"));
+    assert!(dropped(&read(&format!("{untyped}{note}"))) > dropped(&read(&untyped)));
+}
+
+#[test]
+fn a_deprecated_class_is_a_class() {
+    let deprecated = typed("http://www.w3.org/2002/07/owl#DeprecatedClass");
+    // With an untyped name, only the type can say so. And it outweighs use as an individual.
+    let equivalent = about("P", "<owl:equivalentClass rdf:resource='urn:Q'/>");
+    let individual = about("P", "<u:r rdf:resource='urn:x'/>");
+    for body in [equivalent, about("P", OR)] {
+        let o = read(&format!("{deprecated}{body}{individual}"));
+        let declared = read(&format!("{OWL_CLASS}{deprecated}{body}{individual}"));
+        assert_eq!(axioms(&o), axioms(&declared));
+        assert_eq!(dropped(&o), dropped(&declared));
+        assert!(format!("{o:?}").contains("EquivalentClasses"));
+    }
+}
+
+/// OWL 2 allows a name to be a class and a property. These two uses do not count against a class.
+#[test]
+fn a_key_or_a_restriction_on_several_properties_is_no_objection() {
+    let or = about("P", OR);
+    let members = iris(&["urn:P"]);
+    for other in [
+        about("A", &format!("<owl:hasKey>{members}</owl:hasKey>")),
+        about(
+            "A",
+            &format!(
+                "<rdfs:subClassOf><owl:Restriction><owl:onProperties>{members}</owl:onProperties>\
+                 <owl:someValuesFrom rdf:resource='{XSD_INT}'/></owl:Restriction></rdfs:subClassOf>"
+            ),
+        ),
+    ] {
+        let o = read(&format!("{or}{other}"));
+        let declared = read(&format!("{OWL_CLASS}{or}{other}"));
+        assert_eq!(axioms(&o), axioms(&declared));
+        assert_eq!(dropped(&o), dropped(&declared));
+        assert!(format!("{o:?}").contains("EquivalentClasses"));
+    }
+    // The values of such a restriction are literals, so `:P` is a datatype here.
+    let values = format!(
+        "<rdfs:subClassOf><owl:Restriction><owl:onProperties>{}</owl:onProperties>\
+         <owl:someValuesFrom rdf:resource='urn:P'/></owl:Restriction></rdfs:subClassOf>",
+        iris(&["urn:d"])
+    );
+    assert_unread(
+        "values",
+        &format!("{RDFS_CLASS}{or}{}", about("A", &values)),
+    );
+}
+
+/// What is said about an ontology is not a definition of a class, also if there are two.
+#[test]
+fn ontology_headers_do_not_become_classes() {
+    let header = |name: &str| format!("<owl:Ontology rdf:about='urn:{name}'/>");
+    let or = about("P", OR);
+    for headers in [
+        header("P"),
+        header("P") + &header("o"),
+        header("o") + &header("P"),
+    ] {
+        for kind in ["", RDFS_CLASS] {
+            let o = read(&format!("{headers}{kind}{or}"));
+            assert!(!format!("{o:?}").contains("DeclareClass(Class(IRI(\"urn:P\")))"));
+            assert!(dropped(&o) > 0);
+        }
+    }
+    // Two other headers do not keep a definition from being read.
+    let headers = header("o") + &header("o2");
+    let o = read(&format!("{headers}{or}"));
+    assert_eq!(
+        axioms(&o),
+        axioms(&read(&format!("{headers}{OWL_CLASS}{or}")))
+    );
+    assert!(format!("{o:?}").contains("EquivalentClasses"));
+}
+
 /// The reader needs no declaration for these. Only the type itself is reported.
 #[test]
 fn other_axioms_about_an_undeclared_class_are_read() {
@@ -511,6 +688,12 @@ fn a_malformed_list_is_not_read() {
             assert_unread(what, &format!("{RDFS_CLASS}{body}{list}{}", about("P", OR)));
         }
     }
+    // It costs only its own definition.
+    let bad = "<rdf:Description rdf:nodeID='l'><rdf:first rdf:resource='urn:A'/></rdf:Description>";
+    let bad = about("P", "<owl:unionOf rdf:nodeID='l'/>") + bad;
+    let o = format!("{:?}", read(&format!("{bad}{}", about("Q", OR))));
+    assert!(o.contains("DeclareClass(Class(IRI(\"urn:Q\")))"), "{o}");
+    assert!(!o.contains("DeclareClass(Class(IRI(\"urn:P\")))"), "{o}");
     let nil = "http://www.w3.org/1999/02/22-rdf-syntax-ns#nil";
     for op in ["intersectionOf", "unionOf", "oneOf"] {
         for object in [nil, "urn:l"] {

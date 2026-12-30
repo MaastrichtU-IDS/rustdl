@@ -3,6 +3,7 @@
 
 mod definitions;
 mod header;
+mod xml_end;
 
 use horned_owl::error::HornedError;
 use horned_owl::io::RDFParserConfiguration;
@@ -50,6 +51,8 @@ pub fn read_rdf_xml(src: &[u8]) -> Result<SetOntology<RcStr>, HornedError> {
                 repaired = Some(read);
                 pending = repair.withheld;
             }
+            // What kept the first read from succeeding is repaired. This is something else.
+            Err(e) if first.is_err() => return Err(e),
             Err(_) => pending = repair.pending,
         }
     }
@@ -57,6 +60,8 @@ pub fn read_rdf_xml(src: &[u8]) -> Result<SetOntology<RcStr>, HornedError> {
         Some(read) => read,
         None => first?,
     };
+    // The reader takes the end of the file for the end of every open element.
+    xml_end::check(src)?;
     let mut result: SetOntology<RcStr> = ontology.into();
     let unresolved = header::recover(&mut result);
     // A literal on an annotation/data collision may have disappeared
@@ -234,22 +239,63 @@ fn list_predicate(iri: &str) -> bool {
 
 type Cells = HashMap<BlankNode, Vec<usize>>;
 
-// Validate before changing any reference. Keep indices so members retain
-// their original identities, including anonymous individuals.
-fn spine<'a>(
-    mut id: &'a BlankNode,
-    cells: &Cells,
-    graph: &'a [Triple],
-    limit: usize,
-) -> Option<Vec<usize>> {
-    let mut path = Vec::new();
-    let mut visited = HashSet::new();
-    loop {
-        if path.len() == limit || !visited.insert(id) {
-            return None;
+enum Walk {
+    /// The `rdf:first` triples of the list.
+    Members(Vec<usize>),
+    Malformed,
+    /// The graph is too repetitive to look at all lists.
+    Exhausted,
+}
+
+// Many names can refer to one list, or into it. So limit the cells visited, and
+// never follow a malformed list twice.
+struct Lists<'g> {
+    cells: &'g Cells,
+    remaining: usize,
+    malformed: HashSet<BlankNode>,
+}
+
+impl<'g> Lists<'g> {
+    fn new(cells: &'g Cells, graph: &[Triple]) -> Self {
+        Self {
+            cells,
+            remaining: graph.len().saturating_mul(4).max(1024),
+            malformed: HashSet::new(),
         }
+    }
+
+    // Validate before changing any reference. Keep indices so members retain
+    // their original identities, including anonymous individuals.
+    fn walk(&mut self, head: &BlankNode, graph: &[Triple]) -> Walk {
+        let mut path = Vec::new();
+        let mut visited = HashSet::new();
+        let mut id = head;
+        loop {
+            if self.malformed.contains(id) || !visited.insert(id) {
+                break;
+            }
+            if self.remaining == 0 {
+                return Walk::Exhausted;
+            }
+            self.remaining -= 1;
+            let Some((first, rest)) = self.cell(id, graph) else {
+                break;
+            };
+            path.push(first);
+            match rest {
+                Term::NamedNode(end) if *end == rdf::NIL => return Walk::Members(path),
+                Term::BlankNode(next) => id = next,
+                _ => break,
+            }
+        }
+        // Each of these cells leads to the same place.
+        self.malformed.extend(visited.into_iter().cloned());
+        Walk::Malformed
+    }
+
+    fn cell<'a>(&self, id: &BlankNode, graph: &'a [Triple]) -> Option<(usize, &'a Term)> {
         let (mut first, mut rest) = (None, None);
-        for &i in cells.get(id)? {
+        for &i in self.cells.get(id)? {
             let triple = &graph[i];
             if triple.predicate == rdf::FIRST && first.is_none() {
                 first = Some(i);
@@ -261,12 +307,7 @@ fn spine<'a>(
                 return None;
             }
         }
-        path.push(first?);
-        match rest? {
-            Term::NamedNode(end) if *end == rdf::NIL => return Some(path),
-            Term::BlankNode(next) => id = next,
-            _ => return None,
-        }
+        first.zip(rest)
     }
 }
 
@@ -415,17 +456,11 @@ fn retry_graph(src: &[u8], refused: bool) -> Result<Option<Repair>, HornedError>
     changed |= restore_annotation_declarations(&mut triples);
     if !repeats.is_empty() {
         let mut targets = annotation_targets(&cells, &triples);
-        let mut remaining = triples.len().saturating_mul(4).max(1024);
-        let mut invalid = HashSet::new();
+        let mut lists = Lists::new(&cells, &triples);
         for (index, head) in repeats {
-            if invalid.contains(&head) {
-                continue;
-            }
-            let Some(path) = spine(&head, &cells, &triples, remaining) else {
-                invalid.insert(head);
+            let Walk::Members(path) = lists.walk(&head, &triples) else {
                 continue;
             };
-            remaining -= path.len();
             let mut tail = Term::from(rdf::NIL);
             for i in path.into_iter().rev() {
                 let fresh = BlankNode::default();
@@ -518,6 +553,63 @@ mod tests {
         Ok(())
     }
 
+    fn cells(graph: &[Triple]) -> Cells {
+        let mut cells = Cells::new();
+        for (i, t) in graph.iter().enumerate() {
+            if let NamedOrBlankNode::BlankNode(id) = &t.subject {
+                cells.entry(id.clone()).or_default().push(i);
+            }
+        }
+        cells
+    }
+
+    /// A list of `n` cells, with the last `rdf:rest` as given.
+    fn list(n: usize, end: &Term) -> (Vec<BlankNode>, Vec<Triple>) {
+        let ids: Vec<_> = (0..n).map(|_| BlankNode::default()).collect();
+        let mut graph = Vec::new();
+        for (i, id) in ids.iter().enumerate() {
+            graph.push(Triple::new(id.clone(), rdf::FIRST, rdf::NIL));
+            let rest = ids
+                .get(i + 1)
+                .map_or_else(|| end.clone(), |n| n.clone().into());
+            graph.push(Triple::new(id.clone(), rdf::REST, rest));
+        }
+        (ids, graph)
+    }
+
+    #[test]
+    fn a_malformed_list_is_followed_once() {
+        const N: usize = 1000;
+        let (ids, open) = list(N, &rdf::TYPE.into_owned().into());
+        let mut cycle = open.clone();
+        cycle[2 * N - 1].object = ids[N / 2].clone().into();
+        for graph in [open, cycle] {
+            let cells = cells(&graph);
+            let mut lists = Lists::new(&cells, &graph);
+            let before = lists.remaining;
+            // From the end, from the start, and all from the same cell.
+            for id in ids.iter().rev().chain(&ids).chain([&ids[0]; N]) {
+                assert!(matches!(lists.walk(id, &graph), Walk::Malformed));
+            }
+            assert_eq!(before - lists.remaining, N);
+        }
+    }
+
+    #[test]
+    fn walks_over_one_good_list_are_limited() {
+        const N: usize = 1000;
+        let (ids, graph) = list(N, &rdf::NIL.into_owned().into());
+        let cells = cells(&graph);
+        let mut lists = Lists::new(&cells, &graph);
+        for i in 0..20 {
+            match lists.walk(&ids[0], &graph) {
+                Walk::Members(path) => assert!(i < 8 && path.len() == N),
+                Walk::Exhausted => assert!(i >= 8),
+                Walk::Malformed => unreachable!(),
+            }
+        }
+    }
+
     #[test]
     fn cycle_and_copy_limit_are_independent() {
         let id = BlankNode::default();
@@ -526,9 +618,14 @@ mod tests {
             Triple::new(id.clone(), rdf::REST, id.clone()),
         ];
         let cells = HashMap::from([(id.clone(), vec![0, 1])]);
-        assert!(spine(&id, &cells, &graph, 16).is_none());
+        let walk = |graph: &[Triple], remaining| {
+            let mut lists = Lists::new(&cells, graph);
+            lists.remaining = remaining;
+            lists.walk(&id, graph)
+        };
+        assert!(matches!(walk(&graph, 16), Walk::Malformed));
         graph[1].object = rdf::NIL.into();
-        assert!(spine(&id, &cells, &graph, 0).is_none());
-        assert_eq!(spine(&id, &cells, &graph, 1), Some(vec![0]));
+        assert!(matches!(walk(&graph, 0), Walk::Exhausted));
+        assert!(matches!(walk(&graph, 1), Walk::Members(p) if p == [0]));
     }
 }

@@ -126,8 +126,8 @@ KM v2.1.3 did not finish full Uberon in 900 s; its author's run with an unreleas
 - **Inverse roles in saturation** (`RUSTDL_SAT_INVERSE=1`, off by default): on full Uberon it finds
   48 of the 169 and 352 of the 495, for about 8 CPU-minutes instead of one, and 2.8 GB.
 - **Union elimination** in saturation (`RUSTDL_SAT_UNION=1`, off by default, turns on the inverse roles
-  too): 165 of the 169 and 486 of the 495, for about the same time and 3.1 GB. Three of the
-  subsumptions and the nine classes need counting, one what all cases have in common.
+  too): 165 of the 169 and 486 of the 495, for about the same time and 3.1 GB. With the counting of
+  successors and what all members of a union have in common, both always on, it finds all of them.
 - **SWRL rules** (pull request [#905](https://github.com/MaastrichtU-IDS/rustdl/pull/905), open).
 
 ## Rules for all work below

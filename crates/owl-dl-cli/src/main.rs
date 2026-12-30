@@ -2602,6 +2602,12 @@ fn print_inverse_cuts() {
              have missed some. A larger time limit gives it more."
         );
     }
+    if owl_dl_reasoner::saturation_count_cuts() > 0 {
+        eprintln!(
+            "note: the saturation stopped at a bound while it counted distinct successors: what \
+             it found is entailed, but it may have missed what follows from a cardinality."
+        );
+    }
     let unions = owl_dl_reasoner::saturation_union_cuts();
     if unions.bound > 0 {
         eprintln!(

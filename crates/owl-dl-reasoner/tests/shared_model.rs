@@ -118,13 +118,16 @@ fn certified_classes_need_no_search() {
 
 /// `:A` and `:Q` are below `:Up`, `:Def`, `:P` by cases, which saturation does not see.
 const BY_CASES: &str = "
-    SubClassOf(:A ObjectUnionOf(:B :C)) SubClassOf(:A :G)
-    SubClassOf(ObjectIntersectionOf(:B :G) :Up) SubClassOf(ObjectIntersectionOf(:C :G) :Up)
+    SubClassOf(:A ObjectUnionOf(:B :C)) SubClassOf(:A :G) SubClassOf(:A ObjectUnionOf(:M :N))
+    SubClassOf(ObjectIntersectionOf(:B :G) :Up) SubClassOf(ObjectIntersectionOf(:C :M) :Up)
+    SubClassOf(ObjectIntersectionOf(:C :N) :Up)
     EquivalentClasses(:Def ObjectSomeValuesFrom(:r :D))
     SubClassOf(ObjectIntersectionOf(:B :G) ObjectSomeValuesFrom(:r :D))
-    SubClassOf(ObjectIntersectionOf(:C :G) ObjectSomeValuesFrom(:r :D))
-    SubClassOf(:Q ObjectUnionOf(:B :C)) SubClassOf(:Q :G) SubClassOf(:P :Q)
-    SubClassOf(ObjectIntersectionOf(:B :G) :P) SubClassOf(ObjectIntersectionOf(:C :G) :P)
+    SubClassOf(ObjectIntersectionOf(:C :M) ObjectSomeValuesFrom(:r :D))
+    SubClassOf(ObjectIntersectionOf(:C :N) ObjectSomeValuesFrom(:r :D))
+    SubClassOf(:Q ObjectUnionOf(:B :C)) SubClassOf(:Q :G) SubClassOf(:Q ObjectUnionOf(:M :N)) SubClassOf(:P :Q)
+    SubClassOf(ObjectIntersectionOf(:B :G) :P) SubClassOf(ObjectIntersectionOf(:C :M) :P)
+    SubClassOf(ObjectIntersectionOf(:C :N) :P)
 ";
 
 /// The checker and conversion number the classes differently: names connect them, not

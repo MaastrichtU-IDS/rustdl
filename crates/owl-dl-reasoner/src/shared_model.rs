@@ -566,16 +566,19 @@ mod tests {
         (made.expect("a model"), internal)
     }
 
+    /// `B ⊑ E` takes the cases of both unions together: the saturation joins each on its own.
     const BODY: &str = "SubClassOf(:A :B) SubClassOf(:B ObjectUnionOf(:C :D)) SubClassOf(:B :G)
+                        SubClassOf(:B ObjectUnionOf(:P :Q))
                         SubClassOf(ObjectIntersectionOf(:C :G) :E)
-                        SubClassOf(ObjectIntersectionOf(:D :G) :E)";
+                        SubClassOf(ObjectIntersectionOf(:D :P) :E)
+                        SubClassOf(ObjectIntersectionOf(:D :Q) :E)";
 
     #[test]
     fn labels_are_the_superclasses_left() {
         let (report, internal) = report(BODY);
         let model = SharedModel::read(&report, &internal);
         assert_eq!(model.stats.not_used, None);
-        assert_eq!(model.stats.certified, 6);
+        assert_eq!(model.stats.certified, 8);
         // `A ⊑ E` and `B ⊑ E`: no saturation rule, no countermodel.
         assert_eq!(model.stats.open_pairs, 2);
         let id = |c: &str| {

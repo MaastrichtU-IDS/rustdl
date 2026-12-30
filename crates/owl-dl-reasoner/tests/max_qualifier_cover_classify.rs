@@ -144,12 +144,14 @@ fn flag_off_reverts() {
 /// #91's shape (`≤1 r.(B ⊓ C)` with `≥2 r.(B ⊓ C)`) is unsat, and with the cover
 /// the wedge sees it on its own: `≥2` names its qualifier `Q₁ ⊑ B ⊓ C`, `≤1` names
 /// its `B ⊓ C ⊑ Q₂`, so the two successors carry `Q₂` and must merge. Before #554
-/// only `RUSTDL_COMPLEX_QUALIFIER_VERIFY`'s main-tableau probe found it.
+/// only `RUSTDL_COMPLEX_QUALIFIER_VERIFY`'s main-tableau probe found it. The saturation counts
+/// against a told `≤n` too now, so that is off here: this test is about the wedge.
 #[test]
 fn cover_alone_finds_issue_91_unsat() {
     let _g = lock();
     let body = "SubClassOf(:A ObjectMaxCardinality(1 :r ObjectIntersectionOf(:B :C))) \
                 SubClassOf(:A ObjectMinCardinality(2 :r ObjectIntersectionOf(:B :C)))";
+    let _count_off = SetEnvGuard::set("RUSTDL_SAT_DISTINCT_MIN", "0");
     let _verify_off = SetEnvGuard::set("RUSTDL_COMPLEX_QUALIFIER_VERIFY", "0");
     assert_eq!(unsat(&classify(body)), ["A"], "HermiT/Konclude: A unsat");
     let _cover_off = SetEnvGuard::set("RUSTDL_MAX_QUALIFIER_COVER", "0");

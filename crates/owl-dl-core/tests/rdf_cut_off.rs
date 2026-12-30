@@ -48,6 +48,18 @@ fn the_message_says_what_is_missing() {
     let equivalent = "<rdf:Description rdf:about='urn:P'>\
          <owl:equivalentClass rdf:resource='urn:A'/></rdf:Description>";
     assert!(error(&format!("{START}{CLASS}{equivalent}")).contains("cut off"));
+    // And where the declarations are gone, so that the reader objects to what is left.
+    let undeclared = "<rdf:Description rdf:about='urn:p'>\
+         <owl:equivalentProperty rdf:resource='urn:q'/></rdf:Description>";
+    let whole = error(&format!("{START}{undeclared}</rdf:RDF>"));
+    assert!(!whole.contains("cut off"), "{whole}");
+    for cut in ["", START, &format!("{START}{undeclared}")] {
+        let message = error(cut);
+        assert!(message.ends_with("is it cut off?"), "{message}");
+    }
+    // An error in the XML is not about the end.
+    let mismatch = error(&format!("{START}<owl:Class></owl:Clas>"));
+    assert!(!mismatch.contains("cut off"), "{mismatch}");
 }
 
 #[test]

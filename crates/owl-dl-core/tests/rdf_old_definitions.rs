@@ -408,6 +408,52 @@ fn two_names_can_share_a_list() {
     assert_eq!(definitions.count(), 2);
 }
 
+/// A long list with too many users to be copied for all is reported. A short one still is read.
+#[test]
+fn a_long_shared_list_does_not_cost_a_short_one() {
+    use std::fmt::Write as _;
+    let nil = "http://www.w3.org/1999/02/22-rdf-syntax-ns#nil";
+    let mut body = String::new();
+    for i in 0..12 {
+        write!(
+            body,
+            "<owl:Class rdf:about='urn:P{i}'><owl:unionOf rdf:nodeID='l0'/></owl:Class>"
+        )
+        .unwrap();
+    }
+    for i in 0..2 {
+        write!(
+            body,
+            "<owl:Class rdf:about='urn:Q{i}'><owl:unionOf rdf:nodeID='s0'/></owl:Class>"
+        )
+        .unwrap();
+    }
+    for (name, n) in [("l", 400), ("s", 2)] {
+        for i in 0..n {
+            let rest = if i + 1 < n {
+                format!("rdf:nodeID='{name}{}'", i + 1)
+            } else {
+                format!("rdf:resource='{nil}'")
+            };
+            write!(
+                body,
+                "<rdf:Description rdf:nodeID='{name}{i}'><rdf:first rdf:resource='urn:A'/>\
+                 <rdf:rest {rest}/></rdf:Description>"
+            )
+            .unwrap();
+        }
+    }
+    let o = read(&body);
+    let of = |name: &str| {
+        o.iter()
+            .filter(|a| matches!(a.component, Component::EquivalentClasses(_)))
+            .filter(|a| format!("{a:?}").contains(&format!("IRI(\"urn:{name}")))
+            .count()
+    };
+    assert_eq!(of("Q"), 2);
+    assert!(of("P") < 12 && dropped(&o) > 0);
+}
+
 #[test]
 fn the_order_of_type_and_definition_does_not_matter() {
     let individual = typed("http://www.w3.org/2002/07/owl#NamedIndividual");

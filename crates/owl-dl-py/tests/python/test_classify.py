@@ -506,6 +506,21 @@ def test_complex_disjoint_unverified_is_its_own_signal(tmp_path, monkeypatch):
     assert not any("#613" in str(w.message) for w in rec)
 
 
+def test_empty_or_cut_off_rdf_is_a_parse_error():
+    start = b"""<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+        xmlns:owl="http://www.w3.org/2002/07/owl#">
+      <owl:Class rdf:about="http://ex/X"/>"""
+    end = b"</rdf:RDF>"
+    result = rustdl.classify_bytes(start + end, format="rdf-xml")
+    assert "http://ex/X" in result.classes
+    for data in (b"", start, start + b"<!-- </rdf:RDF> -->"):
+        with pytest.raises(rustdl.ParseError, match="is it cut off"):
+            rustdl.classify_bytes(data, format="rdf-xml")
+    # Inside a tag, the XML parser itself refuses it.
+    with pytest.raises(rustdl.ParseError):
+        rustdl.classify_bytes(start + end[:-1], format="rdf-xml")
+
+
 def test_unmapped_rdf_does_not_certify_partial_ontology(tmp_path):
     data = b"""<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
         xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#"

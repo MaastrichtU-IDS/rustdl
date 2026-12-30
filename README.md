@@ -388,9 +388,10 @@ benchmark runner retry with separate list cells, preserving the members and
 their order. The retry handles blank nodes with one `rdf:first` and one
 `rdf:rest` per cell, optionally typed `rdf:List`. It redirects matching
 axiom annotations to the copy and skips malformed or cyclic lists individually.
-The budget for copies and malformed lists is the larger of 1,024 cells and four
-times the original triple count. Shared `owl:withRestrictions` lists are outside this repair
-because the parser also consumes the facet nodes.
+The copy budget is the larger of 1,024 cells and four times the original
+triple count. A list that no longer fits is left out, and shorter ones can still
+follow. Shared `owl:withRestrictions` lists are outside this repair because the
+parser also consumes the facet nodes.
 
 The retry can also supply missing annotation declarations for plain or
 language-tagged strings on declared schema entities or the ontology. It checks

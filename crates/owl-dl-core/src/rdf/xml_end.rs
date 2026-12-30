@@ -2,7 +2,7 @@
 //! match, but takes the end of the file for the end of every element that is still open.
 //! A file cut off between two elements then reads as a smaller ontology (#775).
 
-use horned_owl::error::HornedError;
+use horned_owl::error::{HornedError, Location};
 
 fn find(src: &[u8], from: usize, end: &[u8]) -> Option<usize> {
     let rest = src.get(from..)?;
@@ -77,13 +77,13 @@ fn open_elements(src: &[u8]) -> Option<usize> {
 }
 
 pub(super) fn check(src: &[u8]) -> Result<(), HornedError> {
-    match open_elements(src) {
-        Some(0) => Ok(()),
-        Some(n) => Err(HornedError::invalid(format!(
+    let message = match open_elements(src) {
+        Some(0) => return Ok(()),
+        Some(n) => format!(
             "the file ends before its root element does ({n} element(s) are open): is it cut off?"
-        ))),
-        None => Err(HornedError::invalid(
-            "the file has no root element: is it cut off?",
-        )),
-    }
+        ),
+        None => "the file has no root element: is it cut off?".to_owned(),
+    };
+    // Unlike a validity error, this one does not print the location.
+    Err(HornedError::ParserError(message.into(), Location::Unknown))
 }

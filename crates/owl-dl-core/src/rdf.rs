@@ -23,6 +23,11 @@ use std::collections::{HashMap, HashSet};
 pub fn read_rdf_xml(src: &[u8]) -> Result<SetOntology<RcStr>, HornedError> {
     let first: Result<(ConcreteRcRDFOntology, _), _> =
         reader::read(&mut &src[..], RDFParserConfiguration::default());
+    // The reader takes the end of the file for the end of every open element. What it says about
+    // the rest of the ontology is then beside the point. A parser error is about the XML itself.
+    if !matches!(first, Err(HornedError::ParserError(..))) {
+        xml_end::check(src)?;
+    }
     // A failed optional repair must not turn a usable parse into an error.
     let config = RDFParserConfiguration {
         format: Some(RdfFormat::NTriples),
@@ -60,8 +65,6 @@ pub fn read_rdf_xml(src: &[u8]) -> Result<SetOntology<RcStr>, HornedError> {
         Some(read) => read,
         None => first?,
     };
-    // The reader takes the end of the file for the end of every open element.
-    xml_end::check(src)?;
     let mut result: SetOntology<RcStr> = ontology.into();
     let unresolved = header::recover(&mut result);
     // A literal on an annotation/data collision may have disappeared
@@ -243,16 +246,19 @@ enum Walk {
     /// The `rdf:first` triples of the list.
     Members(Vec<usize>),
     Malformed,
-    /// The graph is too repetitive to look at all lists.
+    /// The graph is too repetitive to look at all lists, and this one is too long for the rest.
     Exhausted,
 }
 
-// Many names can refer to one list, or into it. So limit the cells visited, and
-// never follow a malformed list twice.
+// Many names can refer to one list, or into it. So limit the cells handed out, and
+// follow every cell only once to know which lists are malformed, or too long.
 struct Lists<'g> {
     cells: &'g Cells,
     remaining: usize,
-    malformed: HashSet<BlankNode>,
+    /// The number of cells up to `rdf:nil`, or `None` if the list does not get there.
+    lengths: HashMap<BlankNode, Option<usize>>,
+    #[cfg(test)]
+    steps: usize,
 }
 
 impl<'g> Lists<'g> {
@@ -260,37 +266,60 @@ impl<'g> Lists<'g> {
         Self {
             cells,
             remaining: graph.len().saturating_mul(4).max(1024),
-            malformed: HashSet::new(),
+            lengths: HashMap::new(),
+            #[cfg(test)]
+            steps: 0,
         }
+    }
+
+    fn length(&mut self, head: &BlankNode, graph: &[Triple]) -> Option<usize> {
+        let mut path = Vec::new();
+        let mut id = head;
+        let mut length = loop {
+            if let Some(&known) = self.lengths.get(id) {
+                break known;
+            }
+            #[cfg(test)]
+            {
+                self.steps += 1;
+            }
+            // Until the end is known. A list that comes back here is a cycle.
+            self.lengths.insert(id.clone(), None);
+            path.push(id);
+            match self.cell(id, graph) {
+                Some((_, Term::NamedNode(end))) if *end == rdf::NIL => break Some(0),
+                Some((_, Term::BlankNode(next))) => id = next,
+                _ => break None,
+            }
+        };
+        if length.is_some() {
+            for id in path.into_iter().rev() {
+                length = length.map(|n| n + 1);
+                self.lengths.insert(id.clone(), length);
+            }
+        }
+        length
     }
 
     // Validate before changing any reference. Keep indices so members retain
     // their original identities, including anonymous individuals.
     fn walk(&mut self, head: &BlankNode, graph: &[Triple]) -> Walk {
-        let mut path = Vec::new();
-        let mut visited = HashSet::new();
+        let Some(length) = self.length(head, graph) else {
+            return Walk::Malformed;
+        };
+        // A list that does not fit must not use up what shorter ones need.
+        let Some(remaining) = self.remaining.checked_sub(length) else {
+            return Walk::Exhausted;
+        };
+        self.remaining = remaining;
+        let mut path = Vec::with_capacity(length);
         let mut id = head;
-        loop {
-            if self.malformed.contains(id) || !visited.insert(id) {
-                break;
-            }
-            if self.remaining == 0 {
-                return Walk::Exhausted;
-            }
-            self.remaining -= 1;
-            let Some((first, rest)) = self.cell(id, graph) else {
-                break;
-            };
+        while let Some((first, rest)) = self.cell(id, graph) {
             path.push(first);
-            match rest {
-                Term::NamedNode(end) if *end == rdf::NIL => return Walk::Members(path),
-                Term::BlankNode(next) => id = next,
-                _ => break,
-            }
+            let Term::BlankNode(next) = rest else { break };
+            id = next;
         }
-        // Each of these cells leads to the same place.
-        self.malformed.extend(visited.into_iter().cloned());
-        Walk::Malformed
+        Walk::Members(path)
     }
 
     fn cell<'a>(&self, id: &BlankNode, graph: &'a [Triple]) -> Option<(usize, &'a Term)> {
@@ -591,22 +620,54 @@ mod tests {
             for id in ids.iter().rev().chain(&ids).chain([&ids[0]; N]) {
                 assert!(matches!(lists.walk(id, &graph), Walk::Malformed));
             }
-            assert_eq!(before - lists.remaining, N);
+            assert_eq!((lists.steps, lists.remaining), (N, before));
         }
     }
 
     #[test]
-    fn walks_over_one_good_list_are_limited() {
+    fn a_long_list_leaves_room_for_a_short_one() {
         const N: usize = 1000;
-        let (ids, graph) = list(N, &rdf::NIL.into_owned().into());
+        let nil = rdf::NIL.into_owned().into();
+        let (long, mut graph) = list(N, &nil);
+        let (short, more) = list(2, &nil);
+        graph.extend(more);
         let cells = cells(&graph);
         let mut lists = Lists::new(&cells, &graph);
         for i in 0..20 {
-            match lists.walk(&ids[0], &graph) {
+            match lists.walk(&long[0], &graph) {
                 Walk::Members(path) => assert!(i < 8 && path.len() == N),
                 Walk::Exhausted => assert!(i >= 8),
                 Walk::Malformed => unreachable!(),
             }
+        }
+        for _ in 0..2 {
+            assert!(matches!(lists.walk(&short[0], &graph), Walk::Members(p) if p.len() == 2));
+        }
+        assert_eq!(lists.steps, N + 2);
+    }
+
+    #[test]
+    fn many_heads_into_one_long_list_take_linear_time() {
+        const N: usize = 1000;
+        let (ids, graph) = list(N, &rdf::NIL.into_owned().into());
+        let cells = cells(&graph);
+        for backwards in [false, true] {
+            let mut lists = Lists::new(&cells, &graph);
+            let budget = lists.remaining;
+            let mut members = 0;
+            for i in 0..N {
+                let i = if backwards { N - 1 - i } else { i };
+                match lists.walk(&ids[i], &graph) {
+                    Walk::Members(path) => {
+                        assert_eq!(path.len(), N - i);
+                        members += path.len();
+                    }
+                    Walk::Exhausted => {}
+                    Walk::Malformed => unreachable!(),
+                }
+            }
+            assert_eq!(lists.steps, N);
+            assert_eq!(members, budget - lists.remaining);
         }
     }
 

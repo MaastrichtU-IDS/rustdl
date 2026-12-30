@@ -43,6 +43,7 @@
 mod abox_check;
 pub mod abox_saturation;
 mod case_split_limit;
+mod check_limit;
 mod class_expr_query;
 mod classify;
 pub use classify::session;
@@ -68,6 +69,7 @@ mod shared_model;
 mod union_find;
 mod unlowered_guard;
 
+pub use check_limit::{CheckLimit, one_check_limit};
 pub use class_expr_query::{
     CeInstances, CeVerdict, class_expression_entailed_subclass, class_expression_instances,
     class_expression_satisfiable,
@@ -81,7 +83,7 @@ pub use classify::{
     classify_with_timeout, closure_yields_something_for_test,
 };
 pub use complex_disjoint::complex_disjoint_verify_ms;
-pub use diagnose::{DerivedClass, Diagnosis, diagnose};
+pub use diagnose::{DerivedClass, Diagnosis, classify_and_diagnose, diagnose};
 pub use disjointness::{
     Disjointness, disjoint_classes, disjoint_data_properties, disjoint_data_properties_reporting,
     disjoint_object_properties, disjoint_object_properties_reporting,
@@ -2286,7 +2288,7 @@ where
     use rayon::iter::ParallelIterator;
     match loop_place() {
         LoopPlace::InPlace => {
-            let _aside = case_split_limit::aside();
+            let _aside = (case_split_limit::aside(), check_limit::enter(None));
             items.into_par_iter().map(f).collect()
         }
         LoopPlace::Install(pool) => pool.install(|| items.into_par_iter().map(f).collect()),
@@ -2301,7 +2303,7 @@ where
 pub(crate) fn in_reasoner_pool<R: Send>(op: impl FnOnce() -> R + Send) -> Option<R> {
     match loop_place() {
         LoopPlace::InPlace => {
-            let _aside = case_split_limit::aside();
+            let _aside = (case_split_limit::aside(), check_limit::enter(None));
             Some(op())
         }
         LoopPlace::Install(pool) => Some(pool.install(op)),
@@ -6024,6 +6026,8 @@ pub(crate) struct InvalidModelRepair {
     gap_us: std::sync::atomic::AtomicU64,
     /// [`Self::max_gap_time`], read once.
     gap_limit: std::sync::OnceLock<std::time::Duration>,
+    /// The limit of the command this run is a part of ([`mod@crate::check_limit`]).
+    command: Option<std::sync::Arc<owl_dl_tableau::check_time::CheckTime>>,
 }
 
 /// Charges its lifetime to [`InvalidModelRepair::MAX_GAP_TIME`].
@@ -6096,12 +6100,18 @@ impl InvalidModelRepair {
         };
         let spent =
             std::time::Duration::from_micros(spent.load(std::sync::atomic::Ordering::Relaxed));
-        let left = limit.saturating_sub(spent);
+        let mut left = limit.saturating_sub(spent);
+        if let Some(command) = &self.command {
+            left = left.min(command.left());
+        }
         budget.map_or(left, |b| b.min(left))
     }
 
     /// Whether to put another retry into `class`; `uncovered`: because of a gap.
     pub(crate) fn may_retry(&self, class: owl_dl_core::ir::ClassId, uncovered: bool) -> bool {
+        if self.command.as_ref().is_some_and(|c| c.left().is_zero()) {
+            return false;
+        }
         let gap_us = self.gap_us.load(std::sync::atomic::Ordering::Relaxed);
         if uncovered && std::time::Duration::from_micros(gap_us) >= self.max_gap_time() {
             return false;
@@ -6144,6 +6154,11 @@ impl InvalidModelRepair {
     /// Charge what follows, until the value is dropped, to the retries for gaps.
     pub(crate) fn gap_retry(&self) -> GapRetry<'_> {
         GapRetry(self, std::time::Instant::now())
+    }
+
+    /// Charge what follows, a retry, to the command.
+    pub(crate) fn charge_command(&self) -> Option<owl_dl_tableau::check_time::Charge<'_>> {
+        self.command.as_deref().map(|c| c.charge())
     }
 
     /// A class or pair left undecided without a retry.
@@ -7143,6 +7158,8 @@ pub(crate) struct HyperCache {
     distrust_invalid: bool,
     /// #896: that, and [`owl_dl_tableau::wedge_invalid_repair_enabled`].
     repair_invalid: bool,
+    /// #896: what repairs may take ([`mod@crate::check_limit`]).
+    check_time: Option<std::sync::Arc<owl_dl_tableau::check_time::CheckTime>>,
     /// #896: a graph that satisfies the clauses is a model of the ontology
     /// ([`clauses_cover`]). Read only with `repair_invalid`.
     clauses_cover: bool,
@@ -7538,6 +7555,9 @@ impl HyperCache {
         }
         if self.repair_invalid {
             engine.enable_invalid_repair(self.clauses_cover);
+        }
+        if let Some(time) = &self.check_time {
+            engine.limit_repair_time(std::sync::Arc::clone(time));
         }
     }
 
@@ -7991,6 +8011,7 @@ impl HyperCache {
             fresh_q,
             distrust_invalid: wedge_distrust_invalid_enabled(),
             repair_invalid,
+            check_time: check_limit::current(),
             clauses_cover,
             gaps,
             distrust_unjudged: level
@@ -9922,6 +9943,8 @@ pub(crate) struct ConsistencyCache {
     distrust_invalid: bool,
     /// #896: whether to repair, and if so [`clauses_cover`].
     repair_invalid: Option<bool>,
+    /// #896: what repairs may take ([`mod@crate::check_limit`]).
+    check_time: Option<std::sync::Arc<owl_dl_tableau::check_time::CheckTime>>,
     check_unravelling: bool,
     /// The deeper guarded pass found a candidate requiring #661 verification.
     /// Never a consistency verdict, and only valid for this exact input.
@@ -10045,6 +10068,7 @@ impl ConsistencyCache {
             invalid_model: std::sync::atomic::AtomicBool::new(false),
             distrust_invalid,
             repair_invalid,
+            check_time: check_limit::current(),
             check_unravelling: owl_dl_tableau::wedge_check_unravelling_enabled(),
             retry_candidate: std::sync::OnceLock::new(),
             hard_deadline: None,
@@ -10264,6 +10288,9 @@ impl ConsistencyCache {
         }
         if let Some(clauses_cover) = self.repair_invalid {
             engine.enable_invalid_repair(clauses_cover);
+        }
+        if let Some(time) = &self.check_time {
+            engine.limit_repair_time(std::sync::Arc::clone(time));
         }
     }
 
@@ -16606,7 +16633,10 @@ impl PreparedOntology {
         let prepared = Self {
             stall_gauge: StallTailGauge::default(),
             prune_gauge: PruneVerifyGauge::default(),
-            invalid_models: InvalidModelRepair::default(),
+            invalid_models: InvalidModelRepair {
+                command: check_limit::current(),
+                ..InvalidModelRepair::default()
+            },
             pool: internal.concepts,
             vocabulary,
             tbox,

@@ -38,6 +38,8 @@ All notable changes to rustdl are documented here. Format is based on
   missed without a sign (#896). On 1,920 ORE files `classify` gave the same answers for 3.3% more CPU
   time (`consistent` and `realize`: about 1% more); 5 files had such models. Retries that do not
   finish (in `classify`, 20 s of them in all) show as `incomplete`, also with `--pair-timeout-ms 0`.
+  In `realize`, `diagnose` and `report` the 20 s are for all that the check adds, so the few files
+  with many wrong models can take that much longer there.
   `RUSTDL_WEDGE_DISTRUST_INVALID=0` turns the check off, `RUSTDL_WEDGE_INVALID_REPAIR=0` only the
   repair.
 - `classify --json` and `consistent --json` now always have `wedge_block_validation`: how many models
@@ -78,9 +80,9 @@ All notable changes to rustdl are documented here. Format is based on
 - Missed subsumptions, empty classes and inconsistencies when a property is reflexive or functional
   only through several inverse declarations (#883).
 - `classify` missed subsumptions and empty classes where the hypertableau's model was no model, such
-  as a subsumption through an endless chain of inverse successors (#896). Still missed, without a
-  sign beyond `unvalidatable`: such answers in an ontology where some axiom reads two or more steps
-  at once (#892), and some cases with nominals; the check cannot judge those models.
+  as a subsumption through an endless chain of inverse successors (#896). One axiom
+  that reads two or more steps at once (#892) or a nominal leaves the blocked models of the whole
+  ontology unjudged, so such answers are still missed there, with no sign beyond `unvalidatable`.
 - `classify` missed empty classes and subsumptions where blocking hid a successor that an inverse
   rule, a union or a maximum needed (#876, #877, #880). If such a recheck does not finish, the
   result now says `incomplete`.

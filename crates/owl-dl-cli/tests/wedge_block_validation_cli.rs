@@ -586,7 +586,8 @@ fn the_controls_hold_with_the_block_check_on() {
 }
 
 /// Per answer: `(fixture dir, file, classes HermiT finds unsatisfiable that classify reports
-/// satisfiable with the parent-label guard off)`. [`STILL_WRONG`] has the default's misses.
+/// satisfiable with the parent-label guard off)`. [`STILL_WRONG`] has the misses
+/// with it on.
 const WRONG_CLASSES: &[(&str, &str, &[&str])] = &[
     ("wedge_block_validation", "pair2", &["Q"]),
     ("wedge_block_validation", "v_mark", &["Q"]),
@@ -707,14 +708,16 @@ fn the_default_check_finds_them_with_the_guard_off() {
     }
 }
 
-/// What the defaults still miss of [`WRONG_CLASSES`] (`HermiT`), with the guard on (#754).
+/// What the parent-label guard (#754) still misses of [`WRONG_CLASSES`] (`HermiT`) without the
+/// default check (`RUSTDL_WEDGE_DISTRUST_INVALID=0`).
 const STILL_WRONG: &[(&str, &[&str])] = &[];
 
-/// At the default blocking, every class of [`WRONG_CLASSES`] is found except [`STILL_WRONG`],
+/// With the default blocking and no check of the models (`=0`), every class of [`WRONG_CLASSES`]
+/// is found except [`STILL_WRONG`],
 /// and each of those is answered from an exit the check flags. A class that starts reading
 /// unsat is a fix: take it out of the table.
 #[test]
-fn the_default_guard_finds_the_rest_and_the_check_flags_what_is_left() {
+fn the_guard_alone_finds_the_rest_and_the_diagnostic_flags_what_is_left() {
     for &(dir, name, classes) in WRONG_CLASSES {
         let left = STILL_WRONG
             .iter()

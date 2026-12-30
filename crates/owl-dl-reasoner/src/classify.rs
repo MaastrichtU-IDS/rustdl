@@ -6322,6 +6322,7 @@ fn classify_top_down_internal_impl(
             }
         }
         let _charge = uncovered.map(|_| prepared.invalid_models.gap_retry());
+        let _command = started.and_then(|_| prepared.invalid_models.charge_command());
         // Use effective_deadline so that a global wall-clock budget
         // bounds the unsat probe just as it bounds pair probes. The per-class
         // budget is additionally capped by `RUSTDL_UNSAT_PROBE_MS` (inert when
@@ -8327,6 +8328,7 @@ fn subsumes_via_tableau(
     let _charge = uncovered.then(|| prepared.invalid_models.gap_retry());
     let retry_started =
         (uncovered || verdict == crate::HyperVerdict::InvalidModel).then(Instant::now);
+    let _command = retry_started.and_then(|_| prepared.invalid_models.charge_command());
     let tableau_budget = if retry_started.is_some() {
         let repair = &prepared.invalid_models;
         Some(repair.retry_budget(per_pair_timeout, uncovered))

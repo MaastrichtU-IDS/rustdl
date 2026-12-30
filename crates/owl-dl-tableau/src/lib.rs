@@ -41,6 +41,7 @@
 //! - Phase 4 optimisation stack (dependency-directed backtracking,
 //!   lazy unfolding integration, priority queue over rules).
 
+pub mod check_time;
 #[cfg(feature = "counters")]
 mod counters;
 mod deps;

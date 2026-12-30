@@ -163,8 +163,8 @@ pub(crate) fn justify_all<'py>(
 /// (`relies_on_trusted_consistency` is #429's, the last three #752's).
 /// `incomplete` (#396): the consistency check of an all-classes-unsatisfiable
 /// ontology gave up (`consistent` is not witnessed), or a class's
-/// unsatisfiability check hit the node cap (unsatisfiable classes may be
-/// missing). `unsat_list_may_be_incomplete` (#752): consistent, and the unsat list is
+/// unsatisfiability check hit the node cap, or stayed undecided because the
+/// hypertableau's model of it is wrong (#896; unsatisfiable classes may be missing). `unsat_list_may_be_incomplete` (#752): consistent, and the unsat list is
 /// not guaranteed complete (`Diagnosis::completeness_guaranteed` is false).
 #[pyfunction]
 #[allow(clippy::type_complexity)]

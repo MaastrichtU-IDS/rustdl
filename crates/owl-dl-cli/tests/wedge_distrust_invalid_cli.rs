@@ -800,6 +800,15 @@ fn refused_retries_are_not_called_timeouts() {
     let text = notes("refused", UNJUDGED, &env);
     assert!(text.contains("were not decided again"), "{text}");
     assert!(!text.contains("per-pair timeout"), "{text}");
+    // Removing the timeouts does not remove that limit.
+    assert!(!text.contains("--pair-timeout-ms 0"), "{text}");
+    assert!(text.contains("RUSTDL_WEDGE_DISTRUST_INVALID=0"), "{text}");
+    // `diagnose` and `report` name the same cause.
+    for cmd in ["diagnose", "report"] {
+        let text = output(&[cmd], cmd, UNJUDGED, &env);
+        assert!(text.contains("stay undecided"), "{cmd}: {text}");
+        assert!(!text.contains("RUSTDL_MAX_NODES"), "{cmd}: {text}");
+    }
 }
 
 /// Past that limit a class is used like any class with a wedge model, with the marks its

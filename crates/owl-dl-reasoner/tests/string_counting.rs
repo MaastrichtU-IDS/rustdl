@@ -588,17 +588,20 @@ fn derived_and_pattern_limits_count_asserted_values() {
 }
 
 /// The sabotage for this stage's map entry: with the language keys left out of the
-/// range map (`RUSTDL_STRING_LANG_COUNT=0`, stage 2's map), the `xsd:token` limit
-/// goes unchecked again and the ontology reads consistent. If this starts failing, the
-/// keys are counted elsewhere too: re-attribute before deleting it.
+/// range map (`RUSTDL_STRING_LANG_COUNT=0`, stage 2's map), the `xsd:token` limit does not
+/// ask for #344's check. Since #918 `data_case_split_risk` asks for the same check, and the
+/// main tableau finds the two values without the map. With the check off as well, the
+/// ontology reads consistent again.
 #[test]
-fn without_the_keys_in_the_map_the_token_limit_is_missed() {
+fn without_the_keys_in_the_map_only_the_case_split_check_finds_the_token_limit() {
     let _l = lock();
     let _off = Var::set("RUSTDL_STRING_LANG_COUNT", "0");
     let onto = parse(
         "SubClassOf(owl:Thing DataMaxCardinality(1 :p xsd:token)) \
          DataPropertyAssertion(:p :x \"a\") DataPropertyAssertion(:p :x \"b\")",
     );
+    assert!(!owl_dl_reasoner::is_consistent(&onto).expect("consistent"));
+    let _unchecked = Var::set("RUSTDL_CONSISTENCY_DATA_COUNTING_VERIFY", "0");
     assert!(owl_dl_reasoner::is_consistent(&onto).expect("consistent"));
 }
 

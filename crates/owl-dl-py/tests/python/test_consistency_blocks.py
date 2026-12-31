@@ -5,7 +5,8 @@ main tableau, and `consistency_wedge_blocks_reverified()` counts it (process-wid
 has the same block, so the main tableau verifies it and no trust warning is raised.
 
 With the parent-label guard on (#754, the default) the wedge finds `pair2_abox`'s clash
-itself, so the tests of the block check turn the guard off.
+itself, and so does the check of its models (#896), so the tests of the block check turn both
+off.
 """
 import os
 import warnings
@@ -51,6 +52,7 @@ def test_a_subset_block_is_not_trusted(tmp_path, monkeypatch):
     for k in [k for k in os.environ if k.startswith("RUSTDL_")]:
         monkeypatch.delenv(k)
     monkeypatch.setenv("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "0")
+    monkeypatch.setenv("RUSTDL_WEDGE_DISTRUST_INVALID", "0")
     result, counted, _ = _run(tmp_path, "SubClassOf(ObjectSomeValuesFrom(:S :X) owl:Nothing)")
     assert result is False
     assert counted >= 1
@@ -68,6 +70,7 @@ def test_the_consistent_control_is_verified(tmp_path, monkeypatch):
 def test_the_check_off_counts_nothing(tmp_path, monkeypatch):
     monkeypatch.setenv("RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS", "0")
     monkeypatch.setenv("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "0")
+    monkeypatch.setenv("RUSTDL_WEDGE_DISTRUST_INVALID", "0")
     result, counted, _ = _run(tmp_path, "SubClassOf(ObjectSomeValuesFrom(:S :X) owl:Nothing)")
     assert counted == 0
     assert result is True, "the pre-#661 trusted reading, with the check off"

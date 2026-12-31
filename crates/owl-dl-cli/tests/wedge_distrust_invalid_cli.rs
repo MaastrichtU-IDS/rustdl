@@ -121,6 +121,8 @@ const DEEP3: &str = include_str!("fixtures/wedge_distrust_invalid/deep3.txt");
 const MERGED_BLOCKER: &str = include_str!("fixtures/wedge_distrust_invalid/merged_blocker.txt");
 const ROLE2: &str = include_str!("fixtures/wedge_distrust_invalid/role2.txt");
 
+/// `i1` is a `C5`.
+const REALIZE_GAIN: &str = include_str!("fixtures/wedge_distrust_invalid/realize_gain.txt");
 const CUT_PAIR: &str = include_str!("fixtures/wedge_distrust_invalid/cut_pair.txt");
 const SAME_TIER: &str = include_str!("fixtures/wedge_distrust_invalid/same_tier.txt");
 
@@ -227,8 +229,41 @@ fn the_other_surfaces_keep_their_answers() {
         let refused = output(&["realize"], "surface_realize", &empty, env);
         assert!(refused.contains("ontology is inconsistent"), "{refused}");
     }
+    // The individual is a nominal of the graph. Its model is invalid and prunes nothing.
     let types = |env| run("realize", "surface_types", &member, &[], env);
-    assert_eq!(types(DEFAULT), types(OFF));
+    let (with, without) = (types(DEFAULT), types(OFF));
+    assert_eq!(with["individuals"], without["individuals"]);
+    assert_eq!(with["incomplete"], false, "{with}");
+    assert_eq!(without["witness_prune_active"], true, "{without}");
+    assert_eq!(with["witness_prune_active"], false, "{with}");
+}
+
+/// `realize` and `consistent` read such models too, with every individual as a nominal: a type
+/// is found that was missed, and a wrong model no longer proves consistency when the main
+/// tableau is stopped.
+#[test]
+fn wrong_models_beside_individuals_are_not_used_by_realize_and_consistent() {
+    let types = |env| run("realize", "realize_gain", REALIZE_GAIN, &[], env)["individuals"].clone();
+    let gained = |v: &serde_json::Value| v.to_string().contains("http://t/C5");
+    assert!(gained(&types(DEFAULT)));
+    assert!(!gained(&types(OFF)));
+
+    let member = format!(
+        "{} ClassAssertion(:C10 :a0) ObjectPropertyAssertion(:q :a0 :a0)
+         SubClassOf(:C7 ObjectUnionOf(:U0 :V0))",
+        frame(Form::Subrole, 2)
+    );
+    let cut = ("RUSTDL_WEDGE_BLOCK_VERIFY_MS", "0");
+    let off = [cut, OFF[0]];
+    for (env, incomplete) in [(DEFAULT, false), (&[cut][..], true), (&off[..], false)] {
+        let v = run("consistent", "recheck_cut", &member, &[], env);
+        assert_eq!(v["incomplete"], incomplete, "{env:?}: {v}");
+        assert_eq!(
+            v["relies_on_trusted_consistency"],
+            env.len() == 2,
+            "{env:?}: {v}"
+        );
+    }
 }
 
 /// The same frame as an empty class.
@@ -499,11 +534,11 @@ fn found_invalid(v: &serde_json::Value) -> bool {
     v["wedge_block_validation"]["invalid"].as_u64().unwrap() > 0
 }
 
-/// With a nominal the check cannot judge a blocked model, and says so. So none is repaired or
-/// lent, and what the result rests on is never swapped for a model whose missing `ABox` facts
-/// go unreported.
+/// With a nominal the check cannot say that a blocked model is right. So no graph is repaired or
+/// lent (only an `Unsat` of the second search counts), and what the result rests on is never
+/// swapped for a model whose missing `ABox` facts go unreported.
 #[test]
-fn a_model_with_a_nominal_is_not_repaired_and_stays_blind() {
+fn a_model_with_a_nominal_is_decided_again_and_stays_blind() {
     let body = format!(
         "{}\nSubClassOf(:C0 ObjectSomeValuesFrom(:r :C7))
          SubClassOf(:C0 ObjectSomeValuesFrom(:p ObjectOneOf(:a)))
@@ -511,8 +546,8 @@ fn a_model_with_a_nominal_is_not_repaired_and_stays_blind() {
         frame(Form::Subrole, 2)
     );
     let v = classify("nominal", &body, DEFAULT);
-    assert!(!found_invalid(&v), "{v}");
-    assert_eq!(repaired(&v), 0, "{v}");
+    assert!(found_invalid(&v), "{v}");
+    assert!(has(&v, "C10", "C0"), "{v}");
     let unjudged = &v["wedge_block_validation"]["unvalidatable"];
     assert!(unjudged.as_u64().unwrap() > 0, "{v}");
     assert_eq!(v["wedge_abox_blind"], true, "{v}");
@@ -723,6 +758,26 @@ fn one_two_step_body_anywhere_blinds_the_default_check() {
     }
 }
 
+/// One nominal, about other names: the check cannot say that a blocked model of the ontology is
+/// right, but it still finds the clause that shows this one is wrong.
+#[test]
+fn a_wrong_model_is_found_beside_a_nominal() {
+    let beside = "SubClassOf(:A ObjectSomeValuesFrom(:r :A))
+        SubClassOf(:A ObjectSomeValuesFrom(:q ObjectOneOf(:i)))";
+    let control = classify("beside_nominal", beside, DEFAULT);
+    assert!(check_count(&control, "unvalidatable") > 0, "{control}");
+    assert_eq!(check_count(&control, "invalid"), 0, "{control}");
+    for form in FORMS {
+        let body = format!("{beside} {}", frame(form, 2));
+        let v = classify("nominal_off", &body, OFF);
+        assert!(!has(&v, "C10", "C0"), "{v}");
+        let v = classify("nominal_found", &body, DEFAULT);
+        assert!(has(&v, "C10", "C0"), "{v}");
+        assert!(check_count(&v, "invalid") > 0, "{v}");
+        assert_eq!(v["incomplete"], false, "{v}");
+    }
+}
+
 /// What `classify` prints on stderr without `--json`.
 fn notes(name: &str, body: &str, env: &[(&str, &str)]) -> String {
     output(&["classify", "--pair-timeout-ms", "60000"], name, body, env)
@@ -858,14 +913,16 @@ const ALL_GAPS: &[(&str, &str)] = &[
 ];
 
 /// `A` starts an endless `s⁻`-chain of its own kind, and the functional `s` leads back over
-/// it. The graph cannot be judged. It has a node for `b`, which only `=2` counts as a gap.
+/// it. The graph has a node for `b`, which only `=2` counts as a gap. Without the check that is
+/// what finds `C`: with it, the graph is seen to be invalid beside the nominal, at every level.
 #[test]
 fn a_model_that_names_an_individual_is_not_trusted_at_the_second_level() {
     let body = "SubObjectPropertyOf(:u ObjectInverseOf(:s))
         SubClassOf(:A ObjectSomeValuesFrom(:u :A)) SubClassOf(:A ObjectAllValuesFrom(:s :B))
         SubClassOf(:B ObjectMaxCardinality(1 :s)) SubClassOf(:B ObjectHasValue(:u :b))
         SubClassOf(:B ObjectSomeValuesFrom(:s ObjectSomeValuesFrom(:s
-            ObjectIntersectionOf(:B ObjectSomeValuesFrom(:s :C)))))";
+            ObjectIntersectionOf(:B ObjectSomeValuesFrom(:s :C)))))
+        SubClassOf(ObjectSomeValuesFrom(:q ObjectSomeValuesFrom(:q :Y)) :D)";
     for env in [ON, GAPS] {
         let v = classify("named", body, env);
         assert!(!has(&v, "A", "C"), "{v}");

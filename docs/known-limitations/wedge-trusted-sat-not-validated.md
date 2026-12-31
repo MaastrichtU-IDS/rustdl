@@ -271,10 +271,13 @@ trusted; `=2` judges most of them on the unravelled model, at a high cost on som
 [Blocking obligations](../assurance/blocking-obligations.md#not-using-an-invalid-model)
 lists the places and what a cut reports.
 
-One clause body that reads two or more steps, or a nominal, leaves *every* blocked model of the
-ontology unvalidatable, also where the wrong step has nothing to do with it (test
+One clause body that reads two or more steps leaves *every* blocked model of the ontology
+unvalidatable, also where the wrong step has nothing to do with it (test
 `one_two_step_body_anywhere_blinds_the_default_check`). So the default finds nothing new in such an
-ontology.
+ontology. A nominal did the same in 0.9.0. Since then a blocked model there is still never validated,
+but one that breaks a clause is found (`a_wrong_model_is_found_beside_a_nominal`), unless it breaks only by
+what copies add to an individual. Some models without a block are now counted as `validated` where
+0.9.0 said `unvalidatable`: beside a nominal its check saw blocks that the search had refused.
 
 ## Diagnostic: `RUSTDL_WEDGE_BLOCK_VALIDATE=1` (default off)
 
@@ -298,7 +301,7 @@ half. The check is in
   neighbours or has no match plan (`gp4a`, `d2`, transitive and chain roles), or (unless a block is
   found invalid) some head puts an `∃`/`≥`/`≤` on a variable other than the centre (`x1`, `x2`:
   `P ⊑ ∀R.∃R⁻.K` read at the parent), in a pool with nominal
-  classes, or under single blocking; and per block: different parent-edge role sets, a merged-away or
+  classes (also only unless found invalid), or under single blocking; and per block: different parent-edge role sets, a merged-away or
   pruned blocker, a pruned parent (one merged away is read as the node it was merged into),
   an edge outside the tree, a `≤` the copy may push onto the parent (`im1`),
   or the check's step budget running out (`truncated`).

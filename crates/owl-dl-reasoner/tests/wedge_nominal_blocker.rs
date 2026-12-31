@@ -301,6 +301,8 @@ fn issue_376_flag_off_restores_the_old_answer() {
 fn reseed_net_off_is_covered_by_the_675_guard() {
     let _l = lock();
     let _off = SetEnvGuard::set("RUSTDL_RESEED_VERIFY", "0");
+    // #896's check of the wedge's models finds it too, and would hide a missing guard.
+    let _o896 = SetEnvGuard::set("RUSTDL_WEDGE_DISTRUST_INVALID", "0");
     assert!(
         !consistent(
             "SubClassOf(:A ObjectSomeValuesFrom(ObjectInverseOf(:s) ObjectOneOf(:a)))\n\

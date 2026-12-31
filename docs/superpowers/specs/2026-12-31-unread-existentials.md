@@ -1,7 +1,8 @@
 # Unread existentials: leaving out `A ⊑ ∃r.F` when nothing can use it
 
-**Date:** 2026-12-31 · **Status:** design with proof, corrected after an independent review. Nothing
-is built. **Evidence:** `~/rustdl/tmp/kmprof/REPORT.md` (proposal 1), scratch in
+**Date:** 2026-12-31 · **Status:** the first step is built (`crates/owl-dl-reasoner/src/unread.rs`,
+`RUSTDL_UNREAD_ROLES=1`, default OFF); see "What was built". The proof was corrected after two
+independent reviews. **Evidence:** `~/rustdl/tmp/kmprof/REPORT.md` (proposal 1), scratch in
 `~/rustdl/tmp/unread`. "Changed after the review" at the end lists what the first version had wrong.
 
 ## Statement
@@ -41,12 +42,13 @@ fewer), `±` (only if unchanged). Every rule below says what happens to the role
 | `DisjointClasses` | each: `−` | none |
 | `ClassAssertion(C a)` | `C`: `+` | none |
 | `Domain(r C)`, `Range(r C)` | `C`: `+` | `r` read, unless `C` is `⊤` |
+| `DataPropertyDomain(d C)` | `C`: `+` | none |
 | functional, inverse functional, irreflexive, asymmetric, `DisjointObjectProperties` | none | read |
 | `NegativeObjectPropertyAssertion` | none | read |
 | `owl:bottomObjectProperty`, wherever it stands | none | read |
 | transitive, symmetric, reflexive, role assertion | none | not read |
 | `r ⊑ s`; chain `r₁ … rₙ ⊑ s`; equivalent; declared inverse | none | see closure |
-| data axioms, `SameIndividual`, `DifferentIndividuals` | none | none |
+| other data axioms, `SameIndividual`, `DifferentIndividuals` | none | none |
 | `HasKey`, rule | none | file refused (C3) |
 
 `r⁻` counts as `r`. **Closure:** if `s` is read, so is `r` for `r ⊑ s`; *every* `rᵢ` of a chain with
@@ -56,7 +58,8 @@ whose IRI is also used as a data property is read. A role that is not read is **
 
 ### C2. Which axioms may go
 
-`SubClassOf(A E)`, `A` a class name (`owl:Thing` included), every role in `E` unread, and
+`SubClassOf(A E)`, `A` a class name (the proof covers `owl:Thing`; the code admits neither it nor
+`owl:Nothing`), every role in `E` unread, and
 
 - `E` is `∃r.F` or `HasValue(r a)`. No cardinality, not even `≥1`.
 - `F` is one of: `⊤`; a class name; `{a, …}` with one or more **named** individuals **and nothing else
@@ -67,10 +70,12 @@ The code should be a match without a wildcard: anything else stays in `K`.
 
 ### C3. When the whole file is refused
 
-- `ObjectOneOf` or `ObjectHasValue` in a class axiom, domain or range **of `K`**. Harmless in a
-  `ClassAssertion`.
+- `ObjectOneOf` or `ObjectHasValue` in a class axiom, or in the domain or range of an object or data
+  property, **of `K`**. Harmless in a `ClassAssertion`.
 - `owl:topObjectProperty` anywhere, except as the super-role of an inclusion.
-  `owl:topDataProperty` likewise.
+- `owl:topDataProperty` anywhere: conversion joins all properties below it, object properties
+  included, so a dropped `∃` could decide `data_case_split_risk`.
+- a data cardinality with a data range other than `rdfs:Literal`, for the same flag ("Signals").
 - any `HasKey`, any rule, any import that is not resolved.
 - the nesting depth of `O` is over the limit of the conversion (`nesting_depth` on `O`, *before*).
 
@@ -149,10 +154,14 @@ unless the first item holds.
 | all decided | proven | as good as those of the run on `K` | the same |
 | some undecided | proven | hold for `K`; for `O` only if the undecided `B` have members | see below |
 
-Today a missed emptiness of `B` costs `B ⊑ ⊥`, and `A ⊑ ⊥` only if the search for `A` misses it as
-well. With the reduction the second follows from the first, and with it what follows from `A ⊑ ⊥`
-(case 3 below). So **the reduced run can miss more than the full run, but only below a class whose
-`Sat` was not proved.** Today a trusted one shows in `trusted_sat_refutations` and a cut one in
+"As good as" and "the same" are about what the two ontologies entail. Two runs of an incomplete engine
+with different gates, search orders and time limits can still find different parts of it.
+
+**If all fillers are decided, `K` and `O` have the same semantic answers. If one is not, and is empty,
+any consequence can be lost.** Today a missed emptiness of `B` costs `B ⊑ ⊥`, and `A ⊑ ⊥` only if the
+search for `A` misses it as well. With the reduction the second follows from the first, and with it
+everything that follows from `A ⊑ ⊥`: `Y ⊑ Z` for classes that are not below `A` or `B` (case 3
+below), or the inconsistency of `O`, if an individual is in `A`. Today a trusted one shows in `trusted_sat_refutations` and a cut one in
 `incomplete`, but a main-tableau `Sat` that is no model shows nowhere on `classify`. What is new is that a refutation *checked* by the shared model on `K` rests on a trusted
 filler. Therefore:
 
@@ -165,11 +174,13 @@ filler. Therefore:
 **Diagnostics describe `O` by construction.** C2 and C3 are chosen so that a dropped axiom can never be
 reported: it has only names, `∃`, `HasValue` and named individuals, all of which conversion takes; no
 cardinality, so `nonsimple_out_of_profile` cannot count it; no data and no role shared with a data
-property (`data_case_split_risk`); no universal role or role above it (`universal_role_ordinary`);
+property (but that is not enough for `data_case_split_risk`, see below); no universal role or role above it (`universal_role_ordinary`);
 `collapsed_operands` never counts a `SubClassOf`. `HasKey` is refused because `convert/keys.rs::lower`
 accepts a key only when the file has no class axiom, so leaving out the last one can erase the report.
 So `dropped(K) = dropped(O)`, and nothing has to be converted twice. The notes of the RDF reader are
-components of `K`. In debug builds and in the tests convert `O` too and compare all five fields.
+components of `K`. The first version of this paragraph overlooked one way: `A ⊑ ∃r.B` makes the
+conversion see `B` as demanded of a filler, and then a count of `B` such as `≤2 d.xsd:integer` or
+`≥2 d.xsd:integer` can set `data_case_split_risk`. Hence the refusal of such counts in C3. In debug builds and in the tests convert `O` too and compare all five fields.
 
 **A second run** must start clean: drop the first result with its thread-local consistency signals
 (`with_classify_stats` does it), keep the *original* deadline `t0 + global_budget`, and keep
@@ -276,11 +287,21 @@ refused for a key or a universal property. Leaving out `≥n` costs no file: 13 
 - Sabotage: remove one row at a time; a named test must fail for each.
 - Two-arm sweep over the pool, closures compared, before the default changes.
 
-## Smallest first step
+## What was built
 
-`unread::reduce` with C1 to C4, without domain and range and without dropping role assertions, behind
-`RUSTDL_UNREAD_ROLES=1`, default OFF, and only if at least 300 axioms go. If a filler is empty, classify
-`O`. Report the number of axioms left out, `unread_fillers_undecided`, and whether the full run was needed.
+`unread::reduce` with C1 to C4, without domain and range and without dropping role assertions, called
+in `classify_with_budget` only, if at least 300 distinct axioms go. Where it differs from the text above:
+
+- `owl:Nothing` in a filler: the axiom stays. It says by itself that `A` is empty.
+- Class expressions nested more than 100 deep: refused.
+- Fillers: a main-tableau `Sat` counts as undecided, since the record of the probe does not tell a
+  verdict from a give-up. Proven rows count only if consistency is decided and nothing was dropped.
+- With a global time limit nothing is left out. After a filler is found empty, the full run would have
+  less time than today's only run. So Python needs `global_timeout_ms=0`: its default is 60 s.
+- An error in the run on `K` leads to the run on `O`.
+- After a full run the counters that the process keeps (`saturation_inverse_cuts`,
+  `wedge_block_validation`, ...) are set back in the command line program, so `classify --json` reports
+  those of the full run. In a library they are cumulative and stay so.
 
 ## Changed after the review
 
@@ -288,3 +309,7 @@ The first version admitted `B ⊓ {a}`; its proof said that an intersection with
 which is false with an individual beside it. Its table did not say what happens to the filler of `=n`
 or to the class of a key. It said that no failing case for `∃r.Self` was known (case 10 is one), that the
 shared model certifies the same number of classes, and that `incomplete` covers an undecided filler.
+
+The second review found that the domain of a data property is a class expression too, that
+`data_case_split_risk` can depend on a dropped axiom, and that the note gave a bound on what a missed
+empty filler costs that does not hold.

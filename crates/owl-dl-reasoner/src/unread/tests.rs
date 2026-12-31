@@ -19,9 +19,10 @@ fn pool() {
     let mut differ = 0;
     for path in list.split_whitespace() {
         let mut reader = BufReader::new(std::fs::File::open(path).expect("open"));
-        let Ok((onto, _)) =
-            read_ofn::<RcStr, SetOntology<RcStr>, _>(&mut reader, ParserConfiguration::default())
-        else {
+        let Ok((onto, _)) = read_ofn::<RcStr, _, SetOntology<RcStr>, _>(
+            &mut reader,
+            ParserConfiguration::default(),
+        ) else {
             println!("{path}\tUNPARSED");
             continue;
         };
@@ -43,4 +44,34 @@ fn pool() {
         }
     }
     assert_eq!(differ, 0, "diagnostics differ");
+}
+
+/// Shapes that the functional-syntax reader refuses but another reader or a caller can make: a
+/// conjunction of one or of none, and an empty enumeration. The axioms stay.
+#[test]
+fn malformed_operands_stay() {
+    use horned_owl::model::{Build, ClassExpression as CE, MutableOntology, SubClassOf};
+    let b: Build<RcStr> = Build::new_rc();
+    let c = |n: &str| CE::Class(b.class(format!("http://t/{n}")));
+    let left_out = |filler: CE<RcStr>| {
+        let mut onto = SetOntology::<RcStr>::new();
+        for i in 0..300 {
+            let sup = CE::ObjectSomeValuesFrom {
+                ope: b.object_property("http://t/r").into(),
+                bce: Box::new(filler.clone()),
+            };
+            onto.insert(SubClassOf::new(sup, c(&format!("A{i}"))));
+        }
+        super::reduce(&onto).map(|r| r.left_out)
+    };
+    let few = Err("too few existentials");
+    assert_eq!(left_out(c("B")), Ok(300));
+    let two = CE::ObjectIntersectionOf(vec![c("B"), c("B")]);
+    assert_eq!(left_out(two.clone()), Ok(300));
+    assert_eq!(left_out(CE::ObjectIntersectionOf(vec![c("B")])), few);
+    assert_eq!(left_out(CE::ObjectIntersectionOf(vec![])), few);
+    let nested = CE::ObjectIntersectionOf(vec![]);
+    assert_eq!(left_out(CE::ObjectIntersectionOf(vec![two, nested])), few);
+    let refused = Err("a class axiom names an individual");
+    assert_eq!(left_out(CE::ObjectOneOf(vec![])), refused);
 }

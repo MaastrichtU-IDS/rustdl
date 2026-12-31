@@ -193,7 +193,7 @@ class Classification:
         ...
     @property
     def unread_existentials(self) -> tuple[int, bool] | None:
-        """`RUSTDL_UNREAD_ROLES=1` (experimental) with `global_deadline_ms` 0 or None:
+        """`RUSTDL_UNREAD_ROLES=1` (experimental) with `global_timeout_ms` 0 or None:
         `(left_out, full_run)`, how many axioms `A ⊑ ∃r.F` were left out because
         nothing reads them, and whether a class they refer to was empty, so that the whole
         ontology was classified after all. `None` with the flag off."""

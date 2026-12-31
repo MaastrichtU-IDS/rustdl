@@ -294,7 +294,7 @@ impl PyClassification {
         self.inner.stats().derived_same_undecided
     }
 
-    /// `RUSTDL_UNREAD_ROLES=1` (experimental) and `global_deadline_ms=None` or 0 only:
+    /// `RUSTDL_UNREAD_ROLES=1` (experimental) and `global_timeout_ms=None` or 0 only:
     /// `(left_out, full_run)`: how many axioms `A ⊑ ∃r.F` were left out because nothing reads
     /// them, and whether a class they refer to was empty, so that the whole ontology was
     /// classified after all. `None` with the flag off, `(0, False)` if nothing was left out.

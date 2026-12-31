@@ -19,8 +19,12 @@ fn write(name: &str, body: &str) -> PathBuf {
 
 fn run(on: bool, env: &[(&str, &str)], args: &[&str]) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_rustdl"));
-    cmd.args(args)
-        .env_remove("RUSTDL_SHARED_MODEL")
+    cmd.args(args);
+    if args[0] == "classify" {
+        // The default of 5 ms makes the answer depend on the load of the machine.
+        cmd.args(["--pair-timeout-ms", "0"]);
+    }
+    cmd.env_remove("RUSTDL_SHARED_MODEL")
         .env_remove("RUSTDL_UNREAD_ROLES")
         .env("RUSTDL_UNREAD_ROLES_MIN", "1")
         .envs(env.iter().copied());
@@ -136,28 +140,12 @@ fn the_other_commands_keep_all_axioms() {
     let file = path.to_str().unwrap();
     let commands: &[&[&str]] = &[
         &["classify", "--json", "--saturation-only", file],
-        &["classify", "--json", "--n2-classify", "--pair-timeout-ms", "20000", file],
+        &["classify", "--json", "--n2-classify", file],
         &["realize", "--json", file],
         &["consistent", "--json", file],
-        &[
-            "subclass-expr",
-            "--json",
-            file,
-            ":A",
-            "ObjectSomeValuesFrom(:r :B)",
-        ],
-        &[
-            "instances-expr",
-            "--json",
-            file,
-            "ObjectSomeValuesFrom(:r :B)",
-        ],
-        &[
-            "sat-expr",
-            "--json",
-            file,
-            "ObjectIntersectionOf(:A ObjectAllValuesFrom(:r owl:Nothing))",
-        ],
+        &["subclass-expr", "--json", file, ":A", ":r some :B"],
+        &["instances-expr", "--json", file, ":r some :B"],
+        &["sat-expr", "--json", file, ":A and (:r only owl:Nothing)"],
         &["subclass", file, "http://t/A", "http://t/B"],
         &["verify-el", "--json", file],
     ];

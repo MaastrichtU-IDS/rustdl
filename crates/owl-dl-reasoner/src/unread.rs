@@ -672,16 +672,22 @@ pub(crate) fn reduce<A: ForIRI>(ontology: &SetOntology<A>) -> Result<Reduced<'_,
     scan.close();
 
     let mut left_out: Vec<usize> = Vec::new();
-    let mut distinct: HashSet<&C<A>> = HashSet::new();
+    // Axioms without annotations are distinct already.
+    let mut plain = 0;
+    let mut annotated: HashSet<&C<A>> = HashSet::new();
     let mut classes: HashSet<&Class<A>> = HashSet::new();
-    let mut need: HashSet<(&str, &str)> = HashSet::new();
+    let mut need: Vec<(&str, &str)> = Vec::new();
     for (at, ac) in candidates {
         let Some((a, e)) = existential(&ac.component) else {
             continue;
         };
         if e.roles.iter().all(|r| scan.unread(r)) {
             left_out.push(at);
-            distinct.insert(&ac.component);
+            if ac.ann.is_empty() {
+                plain += 1;
+            } else {
+                annotated.insert(&ac.component);
+            }
             classes.insert(a);
             classes.extend(&e.names);
             need.extend(e.names.iter().map(|b| (iri(a), iri(b))));
@@ -690,7 +696,13 @@ pub(crate) fn reduce<A: ForIRI>(ontology: &SetOntology<A>) -> Result<Reduced<'_,
             return Err("a class axiom names an individual");
         }
     }
-    if distinct.is_empty() || distinct.len() < min {
+    if !annotated.is_empty() {
+        for ac in ontology.iter().filter(|ac| ac.ann.is_empty()) {
+            annotated.remove(&ac.component);
+        }
+    }
+    let distinct = plain + annotated.len();
+    if distinct < min.max(1) {
         return Err("too few unread existentials");
     }
     if owl_dl_core::nesting::nesting_depth(ontology) > MAX_DEPTH {
@@ -710,8 +722,8 @@ pub(crate) fn reduce<A: ForIRI>(ontology: &SetOntology<A>) -> Result<Reduced<'_,
     }
     Ok(Reduced {
         ontology: kept,
-        left_out: distinct.len(),
-        need: need.into_iter().collect(),
+        left_out: distinct,
+        need,
     })
 }
 

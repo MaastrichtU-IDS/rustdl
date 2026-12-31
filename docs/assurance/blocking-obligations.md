@@ -259,7 +259,9 @@ only what hangs in the tree below it. Four things differ from a forest.
    both. In such a pool the search takes no merged node as blocker, and the check follows it.
 2. *Which nodes are blocked.* The search refuses more blockers here (a parent or a blocker
    that carries a nominal, a counted witness). The check uses the same refusals. Otherwise it
-   would replace a node that was expanded, and judge an interpretation nobody proposed.
+   would replace a node that was expanded, and judge an interpretation nobody proposed. One
+   refusal is left out, with or without nominals: `blocker_ro` does not ask `owes_its_parent`.
+   A node that the search expanded only for that reason can be read as a copy.
 3. *A copy next to an individual.* If $m$ has an edge to the individual $o$, each copy of $m$
    has one too. That adds neighbours to $o$ with the labels of $m$. An existing binding stays,
    a class at $o$ stays absent, an $\exists$ or $\forall$ sees no new kind of neighbour and a
@@ -268,16 +270,23 @@ only what hangs in the tree below it. Four things differ from a forest.
 4. *Edges outside the tree.* An individual can have a neighbour that is itself blocked or
    hangs below a blocked node. The graph holds it, $U(G, b)$ does not. A failure that binds
    one is not counted. A blocked node with an edge outside the tree is not read as a copy in
-   rules (A) and (B).
+   rules (A) and (B), so an exit with one is not validated. Where the copy of such a node could
+   meet the head of a clause at its parent, rule (A) reports no failure
+   (`a_head_met_by_a_copy_that_is_left_out_is_no_violation`).
 
 What copies add to an individual (3, a maximum exceeded only by them) is not looked for, so
-an exit with a block is `validated` in no such pool.
+an exit with a block is `validated` in no such pool. A graph without a block is its own
+unravelling, is checked in full and can be `validated`. Some such exits were `unvalidatable` in
+0.9.0: the check did not know the refusals in 2, so it saw blocks that the search had refused, or
+ran out of steps looking for them.
 
 A deep body is different: around a block it cannot be matched on the graph at all, so an exit
 with a block stays unjudged as a whole where the pool has one.
 
-So up to the minimum in 3, an `invalid` here is a clause that fails in the unravelling. Nothing
-rests on that, though. An `invalid` verdict is never a premise, on any path in the table above:
+So an `invalid` is meant to be a clause that fails in the unravelling, but there are three
+exceptions: the minimum in 3, a node read as a copy because of the refusal left out in 2, and rule
+(B), which reads the blocked children of a blocker with their own labels, so that it does not see
+a head met only by one of their copies. Nothing rests on that, though. An `invalid` verdict is never a premise, on any path in the table above:
 the graph is only dropped. What replaces it is an `Unsat` of a search that refused some blocks
 (sound, since a refusal only creates work), a graph that is `validated` (impossible here with a
 block), or the main tableau's own verdict. So a false `invalid` cannot make a wrong subsumption, an
@@ -346,7 +355,8 @@ would have to repair the graph: refuse the blocks used by the broken clause and 
 the search.
 
 **Known misses that remain.** All have an unvalidatable exit and no sign but that count.
-An independent review ran 480 small mutations of the four test frames (role hierarchy,
+The figures are of 2026-12-27, before the check read pools with nominals, and were not renewed:
+`=1` now misses fewer. An independent review ran 480 small mutations of the four test frames (role hierarchy,
 inverses, nominals, symmetry, chains, ABox) against HermiT. Files with a miss: 310 with
 the flag off, 245 at `=1`, 58 at `=2`, with no false positive at any level. Every one of
 the 58 names an individual (`ObjectOneOf`), and without those axioms `=2` misses none of

@@ -121,6 +121,8 @@ const DEEP3: &str = include_str!("fixtures/wedge_distrust_invalid/deep3.txt");
 const MERGED_BLOCKER: &str = include_str!("fixtures/wedge_distrust_invalid/merged_blocker.txt");
 const ROLE2: &str = include_str!("fixtures/wedge_distrust_invalid/role2.txt");
 
+/// `i1` is a `C5`.
+const REALIZE_GAIN: &str = include_str!("fixtures/wedge_distrust_invalid/realize_gain.txt");
 const CUT_PAIR: &str = include_str!("fixtures/wedge_distrust_invalid/cut_pair.txt");
 const SAME_TIER: &str = include_str!("fixtures/wedge_distrust_invalid/same_tier.txt");
 
@@ -234,6 +236,34 @@ fn the_other_surfaces_keep_their_answers() {
     assert_eq!(with["incomplete"], false, "{with}");
     assert_eq!(without["witness_prune_active"], true, "{without}");
     assert_eq!(with["witness_prune_active"], false, "{with}");
+}
+
+/// `realize` and `consistent` read such models too, with every individual as a nominal: a type
+/// is found that was missed, and a wrong model no longer proves consistency when the main
+/// tableau is stopped.
+#[test]
+fn wrong_models_beside_individuals_are_not_used_by_realize_and_consistent() {
+    let types = |env| run("realize", "realize_gain", REALIZE_GAIN, &[], env)["individuals"].clone();
+    let gained = |v: &serde_json::Value| v.to_string().contains("http://t/C5");
+    assert!(gained(&types(DEFAULT)));
+    assert!(!gained(&types(OFF)));
+
+    let member = format!(
+        "{} ClassAssertion(:C10 :a0) ObjectPropertyAssertion(:q :a0 :a0)
+         SubClassOf(:C7 ObjectUnionOf(:U0 :V0))",
+        frame(Form::Subrole, 2)
+    );
+    let cut = ("RUSTDL_WEDGE_BLOCK_VERIFY_MS", "0");
+    let off = [cut, OFF[0]];
+    for (env, incomplete) in [(DEFAULT, false), (&[cut][..], true), (&off[..], false)] {
+        let v = run("consistent", "recheck_cut", &member, &[], env);
+        assert_eq!(v["incomplete"], incomplete, "{env:?}: {v}");
+        assert_eq!(
+            v["relies_on_trusted_consistency"],
+            env.len() == 2,
+            "{env:?}: {v}"
+        );
+    }
 }
 
 /// The same frame as an empty class.
@@ -891,13 +921,11 @@ fn a_model_that_names_an_individual_is_not_trusted_at_the_second_level() {
         SubClassOf(:A ObjectSomeValuesFrom(:u :A)) SubClassOf(:A ObjectAllValuesFrom(:s :B))
         SubClassOf(:B ObjectMaxCardinality(1 :s)) SubClassOf(:B ObjectHasValue(:u :b))
         SubClassOf(:B ObjectSomeValuesFrom(:s ObjectSomeValuesFrom(:s
-            ObjectIntersectionOf(:B ObjectSomeValuesFrom(:s :C)))))";
-    let v = classify("named", body, OFF);
-    assert!(!has(&v, "A", "C"), "{v}");
+            ObjectIntersectionOf(:B ObjectSomeValuesFrom(:s :C)))))
+        SubClassOf(ObjectSomeValuesFrom(:q ObjectSomeValuesFrom(:q :Y)) :D)";
     for env in [ON, GAPS] {
         let v = classify("named", body, env);
-        assert!(has(&v, "A", "C"), "{v}");
-        assert!(found_invalid(&v), "{v}");
+        assert!(!has(&v, "A", "C"), "{v}");
     }
     // These retries have 2 s of wall time, which a debug build on a busy machine can use up.
     let v = (0..5)

@@ -12,7 +12,10 @@ All notable changes to rustdl are documented here. Format is based on
   blocked one. Now a model that breaks an axiom is found there too, and not used. One that is wrong
   only in what is copied next to an individual is still trusted, with no sign beyond
   `unvalidatable`, and so is every blocked model if some axiom reads two or more steps at once
-  (#892).
+  (#892). The same models are used elsewhere: `realize` can find types that it missed, and
+  `consistent` can answer "unknown" where it said "consistent" on the strength of such a model,
+  namely when its second check on the main tableau is stopped by its time limit (every individual
+  counts as a nominal there).
 
 ## [0.9.0] — 2026-12-30
 

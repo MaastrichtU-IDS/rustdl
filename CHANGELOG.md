@@ -10,16 +10,29 @@ All notable changes to rustdl are documented here. Format is based on
 - Two settings that were opt-in in 0.9.0 are now on by default. `RUSTDL_SHARED_MODEL=0` and
   `RUSTDL_SAT_INVERSE=0` turn them off again.
   - `classify` rules out subsumptions with one checked model for all classes where the ontology
-    allows it (no data axioms, `ObjectHasValue` or `SameIndividual`). Building it now stops after
+    allows it (no data axioms, `ObjectHasValue` or `SameIndividual`). Building it stops after
     two minutes, or 6 ms for each class that needs a search if that is longer
-    (`RUSTDL_SHARED_MODEL_MAX_MS`, `0` for no limit).
-  - The saturation engine follows inverse properties, in every command.
+    (`RUSTDL_SHARED_MODEL_MAX_MS`, `0` for no limit). Proofs that follow may take as long again.
+  - In `classify` (also with `--saturation-only`, and in Python) and `consistent`, the saturation
+    engine follows inverse properties. All other commands work as before;
+    `RUSTDL_SAT_INVERSE=1` turns it on for them too.
 
   On 1,920 ORE files (60 s and 8 GB each), `classify` now answers 1,822 instead of 1,777, none is
   lost, and the 1,777 take 7% less CPU in all. Some files take longer, up to twice as long in one case.
-  `classify --json` has the new field `shared_model`, and all JSON outputs except `verify-el`'s have
-  `saturation_inverse_cuts`, which says if the reasoning with inverse properties stopped early (a note
-  on stderr says so too).
+  `classify --saturation-only` can take much longer where inverse properties matter: on full Uberon
+  454 instead of 54 CPU-seconds and 2.9 instead of 0.4 GB, and it finds 361 empty classes instead of
+  none.
+- Both settings have a limit that grows with the ontology, so that a small one cannot take minutes and
+  gigabytes (an ontology of 30 classes can). When inverse properties reach it (or the time limit),
+  `saturation_inverse_cuts` in the JSON of `classify` and `consistent` and a note on stderr say so.
+  `RUSTDL_SAT_INVERSE_MAX` sets another limit. `classify --json` also has the new field `shared_model`,
+  with what the model decided, why it was not used (`not_used`), or what stopped it halfway (`cut`).
+- Preparing an ontology takes less CPU, with the same result (same axioms, order and ids). Its
+  components are sorted by precomputed keys instead of by comparing whole class expressions,
+  repeated told subclass axioms are removed in one pass, the scans for data axioms are skipped
+  when nothing can come from them, and language-tagged values are no longer compared pair by
+  pair. On 72 ontologies conversion took 41 instead of 73 CPU-seconds, and `classify` as a whole
+  302 instead of 335; one ORE file went from 36 to 21 and needs 23% less memory.
 
 ### Fixed
 - `classify` missed subsumptions and empty classes in ontologies with a nominal, also one that has
@@ -31,14 +44,6 @@ All notable changes to rustdl are documented here. Format is based on
   `consistent` can answer "unknown" where it said "consistent" on the strength of such a model,
   namely when its second check on the main tableau is stopped by its time limit (every individual
   counts as a nominal there).
-
-### Changed
-- Preparing an ontology takes less CPU, with the same result (same axioms, order and ids). Its
-  components are sorted by precomputed keys instead of by comparing whole class expressions,
-  repeated told subclass axioms are removed in one pass, the scans for data axioms are skipped
-  when nothing can come from them, and language-tagged values are no longer compared pair by
-  pair. On 72 ontologies conversion took 41 instead of 73 CPU-seconds, and `classify` as a whole
-  302 instead of 335; one ORE file went from 36 to 21 and needs 23% less memory.
 
 ## [0.9.0] — 2026-12-30
 

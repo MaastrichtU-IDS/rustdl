@@ -8,6 +8,8 @@
 
 #![allow(clippy::unwrap_used)]
 
+mod early;
+
 use std::process::Command;
 
 fn run(
@@ -30,16 +32,11 @@ fn run(
             c.env_remove(k);
         }
     }
-    // On by default since the version after 0.9.0; they answer before the engine under test.
-    c.env("RUSTDL_SHARED_MODEL", "0")
-        .env("RUSTDL_SAT_INVERSE", "0");
-    let out = c
-        .args([cmd, "--json"])
+    c.args([cmd, "--json"])
         .args(args)
         .arg(&path)
-        .envs(env.iter().copied())
-        .output()
-        .unwrap();
+        .envs(env.iter().copied());
+    let out = early::output(&mut c);
     std::fs::remove_file(&path).unwrap();
     serde_json::from_slice(&out.stdout)
         .unwrap_or_else(|e| panic!("{name}: {e}: {}", String::from_utf8_lossy(&out.stderr)))
@@ -149,6 +146,7 @@ fn the_lost_subsumption_is_found_at_every_depth() {
 /// default is `=1` exactly.
 #[test]
 fn on_by_default_and_switched_off_as_before() {
+    early::off();
     for (name, body, sup) in [
         ("off_c0", frame(Form::Subrole, 2), "C0"),
         ("off_c2", MIN_C2.to_owned(), "C2"),
@@ -287,6 +285,7 @@ fn the_lost_empty_class_is_found_at_every_depth() {
 /// stay trusted, are counted, and do not make the result `incomplete`.
 #[test]
 fn a_violation_beyond_one_block_is_found() {
+    early::off();
     for (name, body) in [("deep3", DEEP3), ("role2", ROLE2)] {
         let v = classify(name, body, ON);
         assert!(unsat(&v).is_empty(), "{name}: {v}");
@@ -418,6 +417,7 @@ fn the_main_tableaus_labels_replace_the_invalid_ones() {
 /// dropped, and the frame beside it is still repaired.
 #[test]
 fn proven_rows_are_left_alone() {
+    early::off();
     let body = format!(
         "{} SubClassOf(:A :B) SubClassOf(:B ObjectSomeValuesFrom(:s :D))
          SubClassOf(ObjectSomeValuesFrom(:s :D) :F)",
@@ -647,6 +647,7 @@ const NODE_CAP: &str = include_str!("fixtures/wedge_distrust_invalid/node_cap.tx
 /// A class repair cut by the node cap, with no deadline and the older marker switched off.
 #[test]
 fn a_class_repair_cut_without_a_deadline_is_reported() {
+    early::off();
     let env = [
         ON2[0],
         ("RUSTDL_MAX_NODES", "1"),
@@ -801,15 +802,7 @@ fn output(command: &[&str], name: &str, body: &str, env: &[(&str, &str)]) -> Str
             c.env_remove(k);
         }
     }
-    // On by default since the version after 0.9.0; they answer before the engine under test.
-    c.env("RUSTDL_SHARED_MODEL", "0")
-        .env("RUSTDL_SAT_INVERSE", "0");
-    let out = c
-        .args(command)
-        .arg(&path)
-        .envs(env.iter().copied())
-        .output()
-        .unwrap();
+    let out = early::output(c.args(command).arg(&path).envs(env.iter().copied()));
     std::fs::remove_file(&path).unwrap();
     String::from_utf8(out.stderr).unwrap()
 }
@@ -818,6 +811,7 @@ fn output(command: &[&str], name: &str, body: &str, env: &[(&str, &str)]) -> Str
 /// (beside an invalid one it is: `mention_unchecked_models` in `main.rs`).
 #[test]
 fn a_model_that_cannot_be_checked_is_mentioned_where_it_matters() {
+    early::off();
     let said = |name: &str, body: &str, env: &[(&str, &str)]| {
         notes(name, body, env).contains("the block check could not judge")
     };
@@ -853,6 +847,7 @@ fn at_the_third_level_only_the_consistency_model_is_mentioned() {
 /// nothing hit.
 #[test]
 fn refused_retries_are_not_called_timeouts() {
+    early::off();
     let env = [
         ON[0],
         ("RUSTDL_WEDGE_DISTRUST_GAPS", "3"),
@@ -876,6 +871,7 @@ fn refused_retries_are_not_called_timeouts() {
 /// model has: what the check could not judge, and what the `ABox` it did not see may add.
 #[test]
 fn a_class_past_the_limit_keeps_the_marks_of_its_model() {
+    early::off();
     let limited = ["--pair-timeout-ms", "60000"];
     let cut = [
         ON[0],
@@ -946,6 +942,7 @@ fn a_model_that_names_an_individual_is_not_trusted_at_the_second_level() {
 /// judge goes to the main tableau.
 #[test]
 fn a_model_that_was_not_judged_is_not_trusted_at_the_third_level() {
+    early::off();
     let strict = [ON[0], ("RUSTDL_WEDGE_DISTRUST_GAPS", "3")];
     for (name, body) in [("strict3", DEEP3), ("strict2", ROLE2)] {
         let v = classify(name, body, ALL_GAPS);
@@ -1004,6 +1001,7 @@ fn gaps_not_asked_about_are_reported() {
 /// definition with too many cases (deferred), and two values of a functional data property.
 #[test]
 fn a_model_that_touches_a_gap_is_not_trusted() {
+    early::off();
     let ors = "ObjectUnionOf(:Aa :Ab :Ac) ObjectUnionOf(:Ba :Bb :Bc)
         ObjectUnionOf(:Ca :Cb :Cc) ObjectUnionOf(:Da :Db :Dc)";
     let wide = format!(

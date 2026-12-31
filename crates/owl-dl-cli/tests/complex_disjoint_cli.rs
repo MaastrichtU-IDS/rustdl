@@ -14,6 +14,8 @@
 #![allow(clippy::unwrap_used)]
 #![allow(clippy::doc_markdown)]
 
+mod early;
+
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -62,14 +64,11 @@ impl Drop for Fixture {
 
 fn run(args: &[&str], env: &[(&str, &str)]) -> std::process::Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_rustdl"));
-    // On by default since the version after 0.9.0; they answer before the engine under test.
-    cmd.env("RUSTDL_SHARED_MODEL", "0")
-        .env("RUSTDL_SAT_INVERSE", "0");
     cmd.args(args);
     for (k, v) in env {
         cmd.env(k, v);
     }
-    cmd.output().unwrap()
+    early::output(&mut cmd)
 }
 
 fn json(args: &[&str], env: &[(&str, &str)]) -> serde_json::Value {
@@ -193,7 +192,7 @@ fn unsatisfiable_classes_are_found() {
             "{tag}: classify misses D ⊑ ⊥"
         );
         assert!(
-            !unsat(&classify(&f, &[OFF]), "D"),
+            !unsat(&early::without(|| classify(&f, &[OFF])), "D"),
             "{tag}: `=0` shows the old miss"
         );
         // Control through the main tableau: `sat` decides it either way.
@@ -447,8 +446,8 @@ fn the_dnf_cap_deferral_is_reported_at_default_flags() {
     );
 }
 
-fn chain_with_one_trigger_less_axiom() -> Fixture {
-    chain_with("", "cost-sentinel")
+fn chain_with_one_trigger_less_axiom(tag: &str) -> Fixture {
+    chain_with("", tag)
 }
 
 /// The sentinel's chain (one trigger-less axiom, a 200-class `∃t` chain) plus `extra`.
@@ -476,7 +475,8 @@ fn chain_with(extra: &str, tag: &str) -> Fixture {
 /// here (a 2 s budget) and says so in `complex_disjoint_unverified`, not `incomplete`.
 #[test]
 fn a_long_chain_with_one_trigger_less_axiom_keeps_mains_answers() {
-    let f = chain_with_one_trigger_less_axiom();
+    early::off();
+    let f = chain_with_one_trigger_less_axiom("keeps");
     let args = [
         "classify",
         "--json",
@@ -503,11 +503,22 @@ fn a_long_chain_with_one_trigger_less_axiom_keeps_mains_answers() {
 /// with the full run deciding every pair (`complex_disjoint_unverified == 0`) within
 /// the default budget. Needs the wedge's blocking-check cost fixed (#613's part B: the
 /// full run spends its time in `find_open_disjunction` → `is_blocked`).
-/// `#[ignore]`d because it fails today (with a 120 s global deadline, so it ends).
+/// `#[ignore]`d because it fails today (with a 120 s global deadline, so it ends). The next test
+/// is the same without `early::off`: with a shared model there is nothing left for the wedge.
 #[test]
 #[ignore = "fails until the wedge's blocking cost is fixed (#613 part B)"]
+fn the_wedge_alone_verifies_a_long_chain_with_one_trigger_less_axiom() {
+    early::off();
+    long_chain_is_verified("wedge");
+}
+
+#[test]
 fn a_long_chain_with_one_trigger_less_axiom_is_verified() {
-    let f = chain_with_one_trigger_less_axiom();
+    long_chain_is_verified("default");
+}
+
+fn long_chain_is_verified(tag: &str) {
+    let f = chain_with_one_trigger_less_axiom(tag);
     let args = [
         "classify",
         "--json",
@@ -533,7 +544,7 @@ fn a_skipped_full_run_is_counted_on_every_surface() {
          SubClassOf(:D :A) SubClassOf(:D ObjectAllValuesFrom(:r :B))",
         "skip-classify",
     );
-    let v = classify(&f, &[NO_FULL_RUN]);
+    let v = early::without(|| classify(&f, &[NO_FULL_RUN]));
     assert!(!unsat(&v, "D"), "the weaker run's answer: {v}");
     assert!(
         v["complex_disjoint_unverified"].as_u64().unwrap() > 0,

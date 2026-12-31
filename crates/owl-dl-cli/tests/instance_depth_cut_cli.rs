@@ -14,6 +14,8 @@
 //! so `realize` doesn't pay a depth cut for each of 560 named classes.
 #![allow(clippy::unwrap_used)]
 
+mod early;
+
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::process::Command;
@@ -163,9 +165,7 @@ fn run(env: &[(&str, &str)], args: &[&str]) -> Out {
             cmd.env_remove(var);
         }
     }
-    // On by default since the version after 0.9.0; they answer before the engine under test.
-    cmd.env("RUSTDL_SHARED_MODEL", "0")
-        .env("RUSTDL_SAT_INVERSE", "0");
+    cmd.envs(early::vars().iter().copied());
     let out = cmd.envs(env.iter().copied()).args(args).output().unwrap();
     Out {
         code: out.status.code().unwrap_or(-1),
@@ -370,6 +370,7 @@ fn a_budget_cut_after_a_depth_cap_hit_says_both_remedies_may_help() {
 /// #424's `depth_capped_pairs`, whose banner says a larger budget does not help.
 #[test]
 fn classify_does_not_count_a_depth_cap_hit_as_a_depth_cut() {
+    early::off();
     let f = Fixture::forall("classify-hit", false);
     let env = [("RUSTDL_TABLEAU_EARLY_ABANDON_HITS", "1000000")];
     let r = run(&env, &["classify", "--pair-timeout-ms", "10000", f.path()]);
@@ -670,6 +671,7 @@ fn justify_json_names_a_depth_cut() {
 
 #[test]
 fn classify_json_counts_depth_capped_pairs() {
+    early::off();
     let f = Fixture::forall("json-classify", false);
     let count = |v: &serde_json::Value| {
         v["depth_capped_pairs"]

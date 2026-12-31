@@ -644,8 +644,8 @@ pub(crate) fn unencoded_chain_block_sats() -> u64 {
     owl_dl_reasoner::unencoded_chain_block_sats()
 }
 
-/// How often `RUSTDL_SAT_INVERSE` (on by default) stopped early in this process: `(at a bound, at a
-/// deadline)`, like `saturation_inverse_cuts` in `rustdl classify --json`.
+/// How often `RUSTDL_SAT_INVERSE` stopped early in this process: `(at a bound, at a deadline)`. By
+/// default only classification and the consistency check have it. Like `saturation_inverse_cuts` in `rustdl classify --json`.
 #[pyfunction]
 pub(crate) fn saturation_inverse_cuts() -> (u64, u64) {
     owl_dl_reasoner::saturation_inverse_cuts()

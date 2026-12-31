@@ -530,7 +530,7 @@ fn update_rows(
         ));
     }
     index.include(&mut module, &axioms, &symbols);
-    let part = super::classify(&module).map_err(|_| Rebuild::Module)?;
+    let part = crate::classify_step(&module).map_err(|_| Rebuild::Module)?;
     if !clean(&part) {
         return Err(Rebuild::Module);
     }

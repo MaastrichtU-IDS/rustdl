@@ -57,7 +57,7 @@ Three gaps follow from this table:
 | [#904](https://github.com/MaastrichtU-IDS/rustdl/pull/904) | Fixes [#902](https://github.com/MaastrichtU-IDS/rustdl/issues/902): an inconsistency through an inverse role over two or more edges was missed. GALEN CPU 8.3 to 6.5 s. | on |
 | [#905](https://github.com/MaastrichtU-IDS/rustdl/pull/905) | SWRL rules are read and applied as DL-safe rules. Built-in atoms and shared data variables are still dropped, and reported. | on |
 | [#907](https://github.com/MaastrichtU-IDS/rustdl/pull/907) | The shared model works in batches and proves classes empty. Full Uberon without its three `ObjectOneOf` axioms, in the `shared-model` command: 7,356 CPU-s, 2.1 GB, 25,916 of 26,739 classes certified, 352 of the 495 empty classes proved, no conflict with KM. | on since the version after 0.9.0 (`RUSTDL_SHARED_MODEL=0`: off) |
-| [#908](https://github.com/MaastrichtU-IDS/rustdl/pull/908) | The saturation engine follows inverse roles. | on since the version after 0.9.0 (`RUSTDL_SAT_INVERSE=0`: off) |
+| [#908](https://github.com/MaastrichtU-IDS/rustdl/pull/908) | The saturation engine follows inverse roles. | on in `classify` and `consistent` since the version after 0.9.0 (`RUSTDL_SAT_INVERSE=1`: every command, `=0`: off) |
 | [#909](https://github.com/MaastrichtU-IDS/rustdl/pull/909) | Nested exact cardinalities no longer take exponential time and memory ([#900](https://github.com/MaastrichtU-IDS/rustdl/issues/900), closed). | on |
 | [#910](https://github.com/MaastrichtU-IDS/rustdl/pull/910) | The check of [#899](https://github.com/MaastrichtU-IDS/rustdl/pull/899) is much cheaper on most files and can repair a model that has invalid blocks. Also fixes a miss with data-value counting. | on |
 | [#911](https://github.com/MaastrichtU-IDS/rustdl/pull/911) | The saturation engine rules out members of a union by cases. | off: `RUSTDL_SAT_UNION=1` (turns on the inverse roles too) |
@@ -83,7 +83,8 @@ Shared model, CPU seconds with the flag off and on, as measured in [#903](https:
 It needs an ontology without data axioms, `ObjectHasValue` and `SameIndividual`.
 
 **On by default since the version after 0.9.0:** the shared model and the inverse roles in saturation
-(`RUSTDL_SHARED_MODEL=0` and `RUSTDL_SAT_INVERSE=0` turn them off). Full run over the 1,920 ORE files
+(`RUSTDL_SHARED_MODEL=0` and `RUSTDL_SAT_INVERSE=0` turn them off). The inverse roles are on in `classify` and
+`consistent` only, since the other commands would pay for them in every query (`=1`: in all). Full run over the 1,920 ORE files
 at main `128ae278`, `classify --json`, 60 s and 8 GB per file: 1,822 files answered instead of 1,777, none
 lost, and 4,560 instead of 4,925 CPU-s on the 1,777. Of the 45 new answers 42 equal those of Konclude
 and KM, two have no answer to compare with, and `ore_ont_1508` misses 5 subsumptions and says

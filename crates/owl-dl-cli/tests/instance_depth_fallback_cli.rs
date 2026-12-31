@@ -169,9 +169,6 @@ fn run(env: &[(&str, &str)], args: &[&str]) -> Out {
             cmd.env_remove(var);
         }
     }
-    // On by default since the version after 0.9.0; they answer before the engine under test.
-    cmd.env("RUSTDL_SHARED_MODEL", "0")
-        .env("RUSTDL_SAT_INVERSE", "0");
     let out = cmd.envs(env.iter().copied()).args(args).output().unwrap();
     Out {
         code: out.status.code().unwrap_or(-1),

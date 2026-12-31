@@ -30,9 +30,9 @@ use unions::{Cases, Union, Unions};
 use wanted::Wanted;
 
 use crate::{
-    AtomicSubsumption, ConjunctiveTrigger, ElRules, ExistentialTrigger, InverseDeadline,
-    TseitinAllocator, WorklistEngine, build_signed_role_hierarchy, has_polarity_axioms,
-    self_or_conjuncts, self_restriction_roles_on_right,
+    AtomicSubsumption, ConjunctiveTrigger, ContextLimits, ElRules, ExistentialTrigger,
+    InverseDeadline, TseitinAllocator, WorklistEngine, build_signed_role_hierarchy,
+    has_polarity_axioms, self_or_conjuncts, self_restriction_roles_on_right,
 };
 
 /// `2·i` for the named role `i`, `2·i + 1` for its inverse.
@@ -336,6 +336,11 @@ impl Inverse {
     pub(crate) fn has_unions(&self) -> bool {
         !self.unions.is_empty()
     }
+
+    /// The number of rules.
+    pub(crate) fn size(&self) -> usize {
+        self.triggers.len()
+    }
 }
 
 /// Classes the compilation may add. Full Uberon needs 141,440.
@@ -385,6 +390,8 @@ struct Compiler<'a> {
     rules: &'a mut ElRules,
     tseitin: &'a mut TseitinAllocator,
     supers: Vec<FixedBitSet>,
+    /// See [`possible_roles`].
+    possible: FixedBitSet,
     /// The least signed role equivalent to each one.
     canon: Vec<Signed>,
     /// Chains `(σ₁…σₙ, τ)` over canonical roles, by `τ`.
@@ -536,7 +543,8 @@ impl Compiler<'_> {
         let tops = if let Some(tops) = self.tops_below.get(&s) {
             tops.clone()
         } else {
-            let below = |t: &Signed| *t != s && self.is_sub(*t, s);
+            let below =
+                |t: &Signed| *t != s && self.possible.contains(*t as usize) && self.is_sub(*t, s);
             let tops: Rc<[Signed]> = self.tops.iter().copied().filter(below).collect();
             self.tops_below.insert(s, tops.clone());
             tops
@@ -717,16 +725,18 @@ fn compile_rules(
     for (top, parts) in chains {
         by_top.entry(top).or_default().push(parts);
     }
+    // `r` reflexive, `r ⊑ σ`: every element is its own σ-successor.
+    let mut own = FixedBitSet::with_capacity(n);
+    for &r in &reflexive {
+        own.union_with(&supers[r as usize]);
+    }
+
+    let possible = possible_roles(internal, rules, &supers, &own, &mut by_top);
     let mut tops: Vec<Signed> = by_top.keys().copied().collect();
     tops.sort_unstable();
     let mut above_tops = FixedBitSet::with_capacity(n);
     for &t in &tops {
         above_tops.union_with(&supers[t as usize]);
-    }
-    // `r` reflexive, `r ⊑ σ`: every element is its own σ-successor.
-    let mut own = FixedBitSet::with_capacity(n);
-    for &r in &reflexive {
-        own.union_with(&supers[r as usize]);
     }
 
     // The rules as written. `true`: the engine has the trigger already.
@@ -797,6 +807,7 @@ fn compile_rules(
         rules,
         tseitin,
         supers,
+        possible,
         canon,
         chains: by_top.into_iter().map(|(t, c)| (t, c.into())).collect(),
         tops,
@@ -825,7 +836,8 @@ fn compile_rules(
         if !in_engine {
             compiler.engine_trigger(t.role, t.guard, t.head);
         }
-        if compiler.has_chains(t.role)
+        if compiler.possible.contains(t.role as usize)
+            && compiler.has_chains(t.role)
             && let Some(e) = compiler.exists(t.role, t.guard)
         {
             compiler.sub(e, t.head);
@@ -890,6 +902,59 @@ fn compile_rules(
         cut: compiler.cut || unions.cut,
         late: compiler.clock.late.get(),
     })
+}
+
+/// The roles that some element can have an edge of: those above an edge of the rules or of the
+/// `ABox`, one from an element to itself, or a chain of such roles. A rule for any other role
+/// cannot fire, so `chains` keeps only those of possible roles. Without this, large role boxes
+/// with few edges (`ro`: 751 roles) got 200,000 classes for chains that never occur.
+fn possible_roles(
+    internal: &InternalOntology,
+    rules: &ElRules,
+    supers: &[FixedBitSet],
+    own: &FixedBitSet,
+    chains: &mut HashMap<Signed, Vec<Vec<Signed>>>,
+) -> FixedBitSet {
+    let mut roles: HashSet<u32> = HashSet::new();
+    roles.extend(rules.existential_facts.iter().map(|f| f.role.index()));
+    for ax in &internal.axioms {
+        // The edges of nominals come after the compilation.
+        if let Axiom::ObjectPropertyAssertion { role, .. } = ax {
+            roles.insert(role.role_id().index());
+        }
+    }
+    for e in internal.concepts.iter_exprs() {
+        if let ConceptExpr::SelfRestriction(r) = e {
+            roles.insert(r.role_id().index());
+        }
+    }
+    let mut possible = own.clone();
+    for r in roles {
+        possible.union_with(&supers[2 * r as usize]);
+        possible.union_with(&supers[2 * r as usize + 1]);
+    }
+    let mut left: Vec<(Signed, &Vec<Signed>)> = Vec::new();
+    for (&top, parts) in &*chains {
+        left.extend(parts.iter().map(|p| (top, p)));
+    }
+    loop {
+        let before = left.len();
+        left.retain(|(top, parts)| {
+            let occurs = parts.iter().all(|&p| possible.contains(p as usize));
+            if occurs {
+                possible.union_with(&supers[*top as usize]);
+            }
+            !occurs
+        });
+        if left.len() == before {
+            break;
+        }
+    }
+    for parts in chains.values_mut() {
+        parts.retain(|p| p.iter().all(|&s| possible.contains(s as usize)));
+    }
+    chains.retain(|_, parts| !parts.is_empty());
+    possible
 }
 
 /// `C ⊑ ∃r.Self`, `r ⊑ σ`: a member of `C` is its own σ-successor. One class for each role
@@ -1131,10 +1196,6 @@ pub(crate) struct Found {
     pub(crate) cases: usize,
 }
 
-/// How much memory the contexts of a round may take for each one allowed, by the estimate in
-/// [`Found::bytes`]: 4 GB by default. The closure they are built over comes on top.
-const BYTES_PER_CONTEXT: usize = 1_000;
-
 /// Looks at the time only now and then.
 struct Clock {
     deadline: Option<Instant>,
@@ -1210,15 +1271,14 @@ struct Round<'a> {
     pushing: bool,
     reported: HashSet<(u32, u32)>,
     found: Found,
-    max_contexts: usize,
-    max_bytes: usize,
+    limits: ContextLimits,
 }
 
 impl<'a> Round<'a> {
     fn new(
         engine: &'a WorklistEngine,
         inverse: &'a Inverse,
-        max_contexts: usize,
+        limits: ContextLimits,
         clock: Clock,
     ) -> Self {
         let n = engine.num_total_classes;
@@ -1293,8 +1353,7 @@ impl<'a> Round<'a> {
             pushing: false,
             reported: HashSet::new(),
             found: Found::default(),
-            max_contexts,
-            max_bytes: max_contexts.saturating_mul(BYTES_PER_CONTEXT).max(1 << 20),
+            limits,
         }
     }
 
@@ -1618,7 +1677,7 @@ impl<'a> Round<'a> {
     }
 
     fn new_context(&mut self, base: u32, class: bool) -> Option<u32> {
-        if self.contexts.len() >= self.max_contexts {
+        if self.contexts.len() >= self.limits.contexts {
             self.found.cut = true;
             return None;
         }
@@ -2099,7 +2158,7 @@ impl<'a> Round<'a> {
             if self.clock.tick() {
                 return false;
             }
-            if self.found.bytes + self.lists.bytes > self.max_bytes {
+            if self.found.bytes + self.lists.bytes > self.limits.bytes {
                 self.found.cut = true;
                 return false;
             }
@@ -2144,7 +2203,7 @@ impl<'a> Round<'a> {
 pub(crate) fn round(
     engine: &WorklistEngine,
     inverse: &Inverse,
-    max_contexts: usize,
+    limits: ContextLimits,
     deadline: Option<Instant>,
 ) -> Found {
     let clock = Clock::until(deadline);
@@ -2156,7 +2215,7 @@ pub(crate) fn round(
             ..Found::default()
         };
     }
-    let mut r = Round::new(engine, inverse, max_contexts, clock);
+    let mut r = Round::new(engine, inverse, limits, clock);
     r.unions(&inverse.unions);
     let _ = r.find_wanted().is_some() && r.run();
     r.found.late = r.clock.late.get();
@@ -2244,6 +2303,21 @@ pub(crate) mod tests {
          SubClassOf(ObjectSomeValuesFrom(:s :A) :D)\n\
          SubClassOf(ObjectIntersectionOf(:T :D) :E)\n\
          SubClassOf(ObjectSomeValuesFrom(:r :E) :F)\n";
+
+    #[test]
+    fn the_usual_limit_follows_the_size() {
+        let usual = |size, aside| ContextLimits::usual(size, false, aside);
+        let limit = |contexts, bytes| ContextLimits { contexts, bytes };
+        assert_eq!(usual(30, false), limit(100_000, 400_000_000));
+        assert_eq!(usual(3_000, false), limit(100_000, 400_000_000));
+        assert_eq!(usual(8_000, false), limit(240_000, 960_000_000));
+        assert_eq!(usual(8_000, true), limit(240_000, 250_000_000));
+        // The most that any ontology gets, and what unions get.
+        assert_eq!(usual(1_000_000, false), limit(4_000_000, 4_000_000_000));
+        assert_eq!(usual(1_000_000, true), limit(250_000, 250_000_000));
+        let unions = ContextLimits::usual(30, true, false);
+        assert_eq!(unions, limit(4_000_000, 4_000_000_000));
+    }
 
     #[test]
     fn a_push_does_not_reach_another_parents_successor() {
@@ -2745,7 +2819,7 @@ pub(crate) mod tests {
         let mut e = engine(&input);
         e.run();
         let inverse = e.rules.inverse.clone().expect("has an inverse");
-        let found = round(&e, &inverse, 100, None);
+        let found = round(&e, &inverse, ContextLimits::of(100), None);
         let id = |c: &str| {
             let c = input
                 .vocabulary
@@ -2863,7 +2937,7 @@ pub(crate) mod tests {
             let c = format!("http://rustdl.test/{c}");
             input.vocabulary.class_id(&c).expect("declared").index()
         };
-        let found = round(&e, &inverse, 100, None);
+        let found = round(&e, &inverse, ContextLimits::of(100), None);
         found.subsumers.contains(&(id(sub), id(sup)))
     }
 
@@ -2948,7 +3022,7 @@ pub(crate) mod tests {
             let mut e = engine(&input);
             e.run();
             let inverse = e.rules.inverse.clone().expect("has an inverse");
-            let found = round(&e, &inverse, 1000, None);
+            let found = round(&e, &inverse, ContextLimits::of(1000), None);
             let id = |c: &str| {
                 let c = input
                     .vocabulary
@@ -3080,11 +3154,11 @@ pub(crate) mod tests {
         let mut e = engine(&input);
         e.run();
         let inverse = e.rules.inverse.clone().expect("has an inverse");
-        let all = round(&e, &inverse, 100, None);
+        let all = round(&e, &inverse, ContextLimits::of(100), None);
         assert!(!all.cut && !all.late);
         let mut sizes = Vec::new();
         for max in 0..all.contexts {
-            let some = round(&e, &inverse, max, None);
+            let some = round(&e, &inverse, ContextLimits::of(max), None);
             assert!(some.cut);
             assert!(some.subsumers.iter().all(|s| all.subsumers.contains(s)));
             sizes.push(some.subsumers.len());
@@ -3131,12 +3205,46 @@ pub(crate) mod tests {
         assert!(prepared());
         // Irregular chains nest without end.
         let input = ontology(&format!(
-            "{INV}SubObjectPropertyOf(ObjectPropertyChain(:q :r :q) :r)\n{ROUND_TRIP}"
+            "{INV}SubObjectPropertyOf(ObjectPropertyChain(:q :r :q) :r)\n{ROUND_TRIP}\
+             SubClassOf(:B ObjectSomeValuesFrom(:q :T))"
         ));
         let mut e = engine(&input);
         e.run();
         e.run_inverse();
         assert!(e.subsumers.inverse_cut());
+    }
+
+    /// Chains get classes only if each of their roles can have an edge.
+    #[test]
+    fn chains_that_cannot_occur_are_left_out() {
+        const CHAIN: &str = "SubObjectPropertyOf(ObjectPropertyChain(:q :t) :r)";
+        let body = |chain: &str, edges: &str| {
+            format!(
+                "{INV}{chain} SubClassOf(:A ObjectSomeValuesFrom(:r :T))
+                 SubClassOf(ObjectSomeValuesFrom(:r :E) :F) {edges}"
+            )
+        };
+        let added = |edges: &str| {
+            let classes = |chain| engine(&ontology(&body(chain, edges))).num_total_classes;
+            classes(CHAIN) - classes("")
+        };
+        let q = "SubClassOf(:B ObjectSomeValuesFrom(:q :T))";
+        assert_eq!((added(""), added(q)), (0, 0));
+        // An edge can also come from a subrole, an inverse, the ABox, a loop or another chain.
+        for t in [
+            "SubClassOf(:T ObjectSomeValuesFrom(:t :E))",
+            "SubObjectPropertyOf(:u :t) SubClassOf(:T ObjectSomeValuesFrom(:u :E))",
+            "InverseObjectProperties(:t :u) SubClassOf(:T ObjectSomeValuesFrom(:u :E))",
+            "ObjectPropertyAssertion(:t :a :b)",
+            "SubClassOf(:T ObjectHasSelf(:t))",
+            "ReflexiveObjectProperty(:t)",
+            "SubObjectPropertyOf(ObjectPropertyChain(:u :u) :t)
+             SubClassOf(:T ObjectSomeValuesFrom(:u :E))",
+        ] {
+            assert!(added(&format!("{q} {t}")) > 0, "{t}");
+        }
+        let two = "SubClassOf(:T ObjectSomeValuesFrom(:t :E))";
+        assert!(Closure::of(&body(CHAIN, &format!("{q} {two}"))).has("B", "F"));
     }
 
     /// `r∘q∘r ⊑ r` is irregular, but a chain with `r` at both ends is not transitivity.
@@ -3248,7 +3356,7 @@ pub(crate) mod tests {
         let mut e = engine(&input);
         e.run();
         let inverse = e.rules.inverse.clone().expect("has one");
-        let round = Round::new(&e, &inverse, 100, Clock::until(None));
+        let round = Round::new(&e, &inverse, ContextLimits::of(100), Clock::until(None));
         let a = input
             .vocabulary
             .class_id("http://rustdl.test/A")
@@ -3296,7 +3404,8 @@ pub(crate) mod tests {
             .class_id("http://rustdl.test/A")
             .expect("declared");
         let edges = |deadline| {
-            let mut round = Round::new(&e, &inverse, 100, Clock::until(deadline));
+            let mut round =
+                Round::new(&e, &inverse, ContextLimits::of(100), Clock::until(deadline));
             (round.edges(a.index()).len(), round.clock.late.get())
         };
         assert_eq!(edges(None), (500, false));

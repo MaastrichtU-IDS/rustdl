@@ -1,6 +1,6 @@
 # Inverse roles in the saturation engine
 
-**Date:** 2026-12-28 · **Flag:** `RUSTDL_SAT_INVERSE`, default OFF at first, ON since the version after 0.9.0 (`=0`: off) · **Step 1 of 2**
+**Date:** 2026-12-28 · **Flag:** `RUSTDL_SAT_INVERSE`, default OFF at first; since the version after 0.9.0 ON in `classify` and `consistent` (`=1`: every command, `=0`: off) · **Step 1 of 2**
 (step 2 is union elimination and is only kept possible here).
 
 ## Problem
@@ -114,8 +114,8 @@ exponentially many. What is derived before a stop stays, and it is always told:
 
 | bound | default | signal |
 |---|---|---|
-| contexts of a round, `RUSTDL_SAT_INVERSE_MAX` | 4,000,000 | `bound` |
-| memory of a round, by an estimate, 1 kB for each context allowed | 4 GB | `bound` |
+| contexts of a round, `RUSTDL_SAT_INVERSE_MAX` | 30 for each class and existential fact, at least 100,000, at most 4,000,000 | `bound` |
+| memory of a round, by an estimate | 4 kB for each context allowed, at most 4 GB (with `RUSTDL_SAT_INVERSE_MAX`: 1 kB) | `bound` |
 | classes made from chains (full Uberon: 141,440) | 500,000 | `bound` |
 | a role that comes up again inside its own chains (irregular role boxes only) | once | `bound` |
 | rules made by the compilation | 5,000,000 | `bound` |
@@ -123,7 +123,12 @@ exponentially many. What is derived before a stop stays, and it is always told:
 | object properties, since their hierarchy is a table with a bit for each pair | 30,000 | `bound`; the module does nothing |
 | the time limit of the caller | none | `deadline` |
 
-`consistent` allows a sixteenth of the contexts and of the memory (250,000 and 250 MB), since the
+The bound on contexts follows the size, because 30 axioms are enough for millions of contexts (each
+of `B0`…`B20` passed down through two inverse roles). Full Uberon needs 731,518 contexts
+and 2.2 GB, the bounds give it 2.6 million and 4 GB. Of 1,920 ORE files `ore_ont_11553` comes closest,
+with 163,014 of 879,000 contexts (three did not finish their closure in 180 s, so they made none).
+
+`consistent` allows at most 250,000 contexts and 250 MB, since the
 closure only helps it: its answer comes from the other engines. `RUSTDL_SAT_INVERSE_MAX`, if set,
 holds there too. With a time limit it keeps the full bounds.
 

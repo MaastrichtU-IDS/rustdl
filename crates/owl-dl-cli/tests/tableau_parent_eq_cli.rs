@@ -7,6 +7,8 @@
 
 #![allow(clippy::unwrap_used)]
 
+mod early;
+
 use std::process::Command;
 
 fn sat_q(fixture: &str, env: &[(&str, &str)]) -> String {
@@ -20,9 +22,7 @@ fn sat_q(fixture: &str, env: &[(&str, &str)]) -> String {
             cmd.env_remove(k);
         }
     }
-    // On by default since the version after 0.9.0; they answer before the engine under test.
-    cmd.env("RUSTDL_SHARED_MODEL", "0")
-        .env("RUSTDL_SAT_INVERSE", "0");
+    cmd.envs(early::vars().iter().copied());
     let out = cmd
         .envs(env.iter().copied())
         .args(["sat", &path, "http://ex/#Q"])
@@ -87,9 +87,7 @@ fn infinite_chains_still_terminate() {
                 cmd.env_remove(k);
             }
         }
-        // On by default since the version after 0.9.0; they answer before the engine under test.
-        cmd.env("RUSTDL_SHARED_MODEL", "0")
-            .env("RUSTDL_SAT_INVERSE", "0");
+        cmd.envs(early::vars().iter().copied());
         let mut child = cmd
             .args(["consistent", &path])
             .stdout(std::process::Stdio::piped())
@@ -184,9 +182,7 @@ fn run_bounded(args: &[&str], env: &[(&str, &str)], secs: u64) -> (Option<i32>, 
             cmd.env_remove(key);
         }
     }
-    // On by default since the version after 0.9.0; they answer before the engine under test.
-    cmd.env("RUSTDL_SHARED_MODEL", "0")
-        .env("RUSTDL_SAT_INVERSE", "0");
+    cmd.envs(early::vars().iter().copied());
     let mut child = cmd
         .envs(env.iter().copied())
         .args(args)
@@ -892,11 +888,14 @@ fn the_retry_fallbacks_match_hermit() {
             assert_eq!(v["unencoded_chain_block_sats"], 0, "{f} {c}: {v}");
             assert!(!err.contains(NOTE), "{f} {c}: {err}");
         }
-        let v = cli_json(&["classify", "--json", &fixture(f)], &[], 120);
+        let classify = || cli_json(&["classify", "--json", &fixture(f)], &[], 120);
         // HermiT finds P, Q and X empty.
         let expected = serde_json::json!(["http://ex/#P", "http://ex/#Q", "http://ex/#X"]);
+        let v = classify();
         assert_eq!(v["unsatisfiable"], expected, "{f}: {v}");
         assert_eq!(v["completeness_guaranteed"], false, "{f}: {v}");
+        let v = early::without(classify);
+        assert_eq!(v["unsatisfiable"], expected, "{f}: {v}");
         assert!(
             v["trusted_sat_refutations"].as_u64().unwrap() > 0,
             "{f}: {v}"

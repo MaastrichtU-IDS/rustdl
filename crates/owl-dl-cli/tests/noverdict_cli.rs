@@ -25,6 +25,8 @@
 //! under them; `a_budgeted_instance_depth_cut_is_not_a_no_verdict` guards the depth cut.
 #![allow(clippy::unwrap_used)]
 
+mod early;
+
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -108,9 +110,7 @@ fn run_with(forced: bool, env: &[(&str, &str)], args: &[&str]) -> Run {
             cmd.env_remove(key);
         }
     }
-    // On by default since the version after 0.9.0; they answer before the engine under test.
-    cmd.env("RUSTDL_SHARED_MODEL", "0")
-        .env("RUSTDL_SAT_INVERSE", "0");
+    cmd.envs(early::vars().iter().copied());
     cmd.env("RUSTDL_HYPERTABLEAU", "0")
         .env("RUSTDL_WEDGE_CONSISTENCY", "0");
     if forced {
@@ -264,6 +264,7 @@ fn query_json_keeps_its_object() {
 
 #[test]
 fn hierarchy_json_with_no_pair_budget_keeps_its_object() {
+    early::off();
     let f = Fixture::new("hierarchy");
     assert_json_flags_no_verdict(
         &f,
@@ -371,6 +372,7 @@ fn text_commands_give_up_in_their_own_format() {
 /// control arm, unforced at the same budget, gets a definite answer and no signal.
 #[test]
 fn a_budgeted_stall_is_a_no_verdict() {
+    early::off();
     let f = Fixture::new("budgeted");
     let a = Fixture::with("budgeted-abox", SRC_ABOX);
     let pt = ["--pair-timeout-ms", "20000"];
@@ -421,6 +423,7 @@ fn a_budgeted_stall_is_a_no_verdict() {
 /// a reasoner bug (PMD core and several ORE ontologies hit this at the default).
 #[test]
 fn a_budgeted_depth_cut_is_not_a_no_verdict() {
+    early::off();
     let body: Vec<String> = (0..280)
         .map(|k| format!("ObjectUnionOf(:A{k} :B{k})"))
         .collect();
@@ -504,6 +507,7 @@ fn a_budgeted_consistency_stall_is_a_no_verdict() {
 /// `no_verdict_pairs` never comes with `incomplete: false` (Fable's review of #471).
 #[test]
 fn a_no_verdict_cut_is_incomplete_whatever_the_cut_flag_says() {
+    early::off();
     let f = Fixture::new("cut-flag-off");
     let off = [("RUSTDL_UNSAT_PROBE_CUT_INCOMPLETE", "0")];
     for driver in [&[][..], &["--n2-classify"][..]] {

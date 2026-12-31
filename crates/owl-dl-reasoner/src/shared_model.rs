@@ -57,8 +57,8 @@ use owl_dl_core::ClassId;
 use owl_dl_core::ir::{ConceptExpr, ConceptId, IndividualId, Role, RoleId};
 use owl_dl_core::ontology::{Axiom, InternalOntology, SubRolePath};
 use owl_dl_saturation::Subsumers;
-use owl_dl_verify::shared_model::checker::{Checker, Refusal};
-use owl_dl_verify::shared_model::{Attempt, Limits, Report, run_on};
+use owl_dl_verify::shared_model::checker::{CheckFailure, Checker, Refusal};
+use owl_dl_verify::shared_model::{Attempt, GaveUp, Limits, Report, run_on};
 
 use crate::{LabelOracle, LabelOrigin, PreparedOntology};
 
@@ -73,8 +73,14 @@ pub fn shared_model_enabled() -> bool {
 /// each class that would need a search, and at least two minutes. `RUSTDL_SHARED_MODEL_MAX_MS` sets
 /// another time in milliseconds, `0` none.
 ///
+/// It is for building and checking models, also for [`Checker::new`] before that, which itself
+/// is not interrupted (it reads the axioms once). Not in it are the proofs for clash
+/// candidates that follow: at most as long again as all before them, or 10 s if that is longer
+/// ([`proofs_until`]). A global budget holds for both together: they get half of what is left.
+///
 /// The bounds of [`Limits`] are for one attempt, not for all. `ore_ont_11085` (22,642 classes,
-/// 9,486 individuals) takes 125 CPU-s without the model, and with it did not finish in 450.
+/// 9,486 individuals) takes 125 CPU-s without the model. With it and no limit it did not finish
+/// in 450, and with this one it takes 241.
 /// What is certified by then is used, and the other classes are searched as without the model.
 /// Constructions that succeed took up to 3.3 ms for a class (`ore_ont_1066`, 38 to 43 s), and up to
 /// 164 s in all (`ore_ont_4208`, 83,036 classes).
@@ -88,6 +94,20 @@ fn longest(searches: usize) -> Option<Duration> {
     };
     let ms = set.and_then(|v| v.parse().ok()).unwrap_or_else(usual);
     (ms > 0).then(|| Duration::from_millis(ms))
+}
+
+/// Largest construction for an ontology with this many classes and individuals.
+///
+/// An ontology of 30 classes can have millions of contexts, and took a minute and 1.5 GB to reach
+/// the bounds of [`Limits`], where `classify` without the model takes a second. So smaller ones
+/// get fewer contexts. Of the ORE ontologies that are far enough from the bound of a million,
+/// `ore_ont_5769` comes closest to this one: 54,827 contexts of 190,100.
+fn largest(size: usize) -> Limits {
+    let most = Limits::default();
+    Limits {
+        max_contexts: size.saturating_mul(100).clamp(20_000, most.max_contexts),
+        ..most
+    }
 }
 
 /// The model pays only when it replaces enough searches: at most this many axioms per class
@@ -114,6 +134,9 @@ pub struct SharedModelStats {
     /// Why nothing was certified: what the checker does not support, which bound or deadline
     /// stopped the construction, or why it was not tried.
     pub not_used: Option<String>,
+    /// The first limit (on time, contexts, memory…) that stopped an attempt, if something was
+    /// certified and some classes were left. These are searched as without the model.
+    pub cut: Option<String>,
     /// Wall time of the construction, the checks and the proofs.
     pub wall_ms: u64,
 }
@@ -156,7 +179,7 @@ impl<'a> Source<'a> {
                     .chain(longest(searches))
                     .min()
                     .map(|t| started + t),
-                ..Limits::default()
+                ..largest(internal.vocabulary.num_classes() + internal.vocabulary.num_individuals())
             };
             let made = (self.read)()
                 .map_err(|refusal| format!("refused: {refusal}"))
@@ -181,6 +204,29 @@ impl<'a> Source<'a> {
             || SharedModel::unused("no class needed a search").stats,
             |made| made.stats.clone(),
         )
+    }
+}
+
+/// Whether more time or memory could have helped.
+fn stopped_by_a_limit(attempt: &Attempt) -> bool {
+    match attempt {
+        Attempt::Checked => false,
+        Attempt::GaveUp(why) => match why {
+            GaveUp::Contexts | GaveUp::Facts | GaveUp::Bytes | GaveUp::Deadline | GaveUp::Rules => {
+                true
+            }
+            GaveUp::Cardinality | GaveUp::SameIndividual | GaveUp::IndividualClash => false,
+        },
+        Attempt::Failed(why) => match why {
+            CheckFailure::TooLarge
+            | CheckFailure::RuleBound
+            | CheckFailure::Deadline
+            | CheckFailure::WorkBound
+            | CheckFailure::RoundBound => true,
+            CheckFailure::Malformed(_)
+            | CheckFailure::MissingIndividual
+            | CheckFailure::IndividualRemoved => false,
+        },
     }
 }
 
@@ -521,6 +567,13 @@ impl SharedModel {
         out.clashing = report.clashing.iter().filter_map(|&i| id(i)).collect();
         out.stats.certified = out.labels.len();
         out.stats.clash_candidates = out.clashing.len();
+        let settled = report.certificate.certified()
+            + report.clashing.len()
+            + report.closure_unsatisfiable.len();
+        if !out.labels.is_empty() && settled < report.classes.len() {
+            let limit = report.attempts.iter().find(|a| stopped_by_a_limit(a));
+            out.stats.cut = limit.map(ToString::to_string);
+        }
         if out.labels.is_empty() {
             let failed = report.attempts.iter().filter(|&&a| a != Attempt::Checked);
             let why = failed.fold("no model:".to_owned(), |why, a| format!("{why} {a};"));
@@ -630,6 +683,25 @@ mod tests {
         };
         assert_eq!(labels, HashSet::from(["A", "B", "E", "G"].map(id)));
         assert!(origin.is_proved() && origin == LabelOrigin::SharedModel);
+    }
+
+    #[test]
+    fn a_limit_after_a_partial_success_is_told() {
+        let (mut report, internal) = report(BODY);
+        let cut = |report: &Report| SharedModel::read(report, &internal).stats.cut;
+        report.attempts.push(Attempt::GaveUp(GaveUp::Contexts));
+        assert_eq!(cut(&report), None, "every class is certified");
+        // A class more that nobody certified.
+        report.classes.push("urn:t#More".to_owned());
+        let why = cut(&report).expect("told");
+        assert!(why.contains("the bound on contexts"), "{why}");
+        report.attempts = vec![Attempt::Checked, Attempt::GaveUp(GaveUp::Cardinality)];
+        assert_eq!(cut(&report), None, "no limit");
+        report.attempts = vec![Attempt::Failed(CheckFailure::Deadline)];
+        assert!(cut(&report).is_some());
+        report.certificate = owl_dl_verify::shared_model::checker::Certificate::default();
+        let model = SharedModel::read(&report, &internal).stats;
+        assert!(model.cut.is_none() && model.not_used.is_some());
     }
 
     /// A clash in the construction decides nothing.
@@ -774,6 +846,15 @@ mod tests {
         let search = |time| proved(&internal, &clashes, later(), [time; 2]);
         assert_eq!(search(Duration::ZERO), []);
         assert_eq!(search(PROOF_BUDGET), [clashes[0].0]);
+    }
+
+    #[test]
+    fn a_small_ontology_gets_fewer_contexts() {
+        let contexts = |size| largest(size).max_contexts;
+        assert_eq!([0, 30, 200].map(contexts), [20_000; 3]);
+        assert_eq!(contexts(2_000), 200_000);
+        assert_eq!([10_000, 1_000_000].map(contexts), [1_000_000; 2]);
+        assert_eq!(largest(30).max_bytes, Limits::default().max_bytes);
     }
 
     #[test]

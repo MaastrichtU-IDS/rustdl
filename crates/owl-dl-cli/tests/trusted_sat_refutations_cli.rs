@@ -10,6 +10,8 @@
 #![allow(clippy::unwrap_used)]
 #![allow(clippy::doc_markdown)]
 
+mod early;
+
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -47,14 +49,11 @@ impl Drop for Fixture {
 /// `classify --json` with `env` set; returns the JSON.
 fn classify(file: &str, env: &[(&str, &str)]) -> serde_json::Value {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_rustdl"));
-    // On by default since the version after 0.9.0; they answer before the engine under test.
-    cmd.env("RUSTDL_SHARED_MODEL", "0")
-        .env("RUSTDL_SAT_INVERSE", "0");
     cmd.args(["classify", "--json", "--pair-timeout-ms", "2000", file]);
     for (k, v) in env {
         cmd.env(k, v);
     }
-    let out = cmd.output().unwrap();
+    let out = early::output(&mut cmd);
     assert!(out.status.success(), "{out:?}");
     serde_json::from_slice(&out.stdout).unwrap()
 }
@@ -101,6 +100,7 @@ fn the_564_miss_is_not_reported_clean() {
 /// its own.
 #[test]
 fn a_class_taken_as_satisfiable_on_a_wedge_sat_is_counted() {
+    early::off();
     let f = Fixture::new(
         "Declaration(Class(:Q)) Declaration(ObjectProperty(:r))\n\
          SubClassOf(:Q ObjectAllValuesFrom(:r :Q))",
@@ -165,6 +165,7 @@ fn the_per_pair_and_snapshot_channels_are_counted() {
 /// either, and the flag used to turn 0 into 7 here. The guarantee does not move.
 #[test]
 fn certified_rows_are_not_trusted_wedge_verdicts() {
+    early::off();
     let f = Fixture::new(
         "SubClassOf(:A :B) SubClassOf(:X ObjectUnionOf(:Y :Z))",
         "certified",
@@ -199,6 +200,7 @@ fn certified_rows_are_not_trusted_wedge_verdicts() {
 /// is about the whole ontology's fragment, so it stays `false`.
 #[test]
 fn certifying_every_class_does_not_raise_the_guarantee() {
+    early::off();
     let f = Fixture::new(
         "SubClassOf(:A :B)
          SubClassOf(ObjectIntersectionOf(:A :Q) ObjectUnionOf(:Y :Z))

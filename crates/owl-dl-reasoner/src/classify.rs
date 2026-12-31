@@ -1939,6 +1939,7 @@ impl Classification {
 /// (e.g. an unsupported role chain) aborts classification with that
 /// error — partial results are not surfaced.
 pub fn classify<A: ForIRI>(ontology: &SetOntology<A>) -> Result<Classification, ReasonError> {
+    let _on = owl_dl_saturation::InverseByDefault::enter(true);
     let internal = convert_ontology(ontology)?;
     let source = crate::shared_model::Source::new(ontology);
     classify_top_down_source(&internal, source.as_ref(), None, None)
@@ -1956,6 +1957,7 @@ pub fn classify_with_timeout<A: ForIRI>(
     ontology: &SetOntology<A>,
     per_pair_timeout: std::time::Duration,
 ) -> Result<Classification, ReasonError> {
+    let _on = owl_dl_saturation::InverseByDefault::enter(true);
     let internal = convert_ontology(ontology)?;
     let source = crate::shared_model::Source::new(ontology);
     classify_top_down_source(&internal, source.as_ref(), Some(per_pair_timeout), None)
@@ -1977,6 +1979,7 @@ pub fn classify_with_global_deadline<A: ForIRI>(
     ontology: &SetOntology<A>,
     budget: std::time::Duration,
 ) -> Result<Classification, ReasonError> {
+    let _on = owl_dl_saturation::InverseByDefault::enter(true);
     let t0 = Instant::now();
     let internal = convert_ontology(ontology)?;
     let source = crate::shared_model::Source::new(ontology);
@@ -2169,6 +2172,7 @@ pub fn classify_with_budget<A: ForIRI>(
     per_pair_timeout: Option<std::time::Duration>,
     global_budget: Option<std::time::Duration>,
 ) -> Result<Classification, ReasonError> {
+    let _on = owl_dl_saturation::InverseByDefault::enter(true);
     let t0 = Instant::now();
     // #162: in hard mode conversion is held to the budget too. A cut conversion
     // is a subset of the axioms, so the answer stays sound; the deadline has then
@@ -2238,6 +2242,7 @@ fn mark_conversion_cut(c: &mut Classification) {
 ///
 /// See [`ReasonError`].
 pub fn classify_n2<A: ForIRI>(ontology: &SetOntology<A>) -> Result<Classification, ReasonError> {
+    let _on = owl_dl_saturation::InverseByDefault::enter(true);
     let internal = convert_ontology(ontology)?;
     classify_internal(&internal)
 }
@@ -2252,6 +2257,7 @@ pub fn classify_n2_with_timeout<A: ForIRI>(
     ontology: &SetOntology<A>,
     per_pair_timeout: std::time::Duration,
 ) -> Result<Classification, ReasonError> {
+    let _on = owl_dl_saturation::InverseByDefault::enter(true);
     let internal = convert_ontology(ontology)?;
     classify_internal_with_timeout(&internal, Some(per_pair_timeout))
 }
@@ -2289,6 +2295,7 @@ pub fn classify_n2_with_timeout<A: ForIRI>(
 pub fn classify_saturation_only<A: ForIRI>(
     ontology: &SetOntology<A>,
 ) -> Result<Classification, ReasonError> {
+    let _on = owl_dl_saturation::InverseByDefault::enter(true);
     let internal = convert_ontology(ontology)?;
     classify_saturation_only_internal(&internal)
 }
@@ -2304,6 +2311,7 @@ pub fn classify_saturation_only_with_budget<A: ForIRI>(
     ontology: &SetOntology<A>,
     budget: Option<std::time::Duration>,
 ) -> Result<Classification, ReasonError> {
+    let _on = owl_dl_saturation::InverseByDefault::enter(true);
     let deadline = budget.map(|b| Instant::now() + b);
     let internal = convert_ontology(ontology)?;
     classify_saturation_only_until(&internal, deadline)
@@ -2366,6 +2374,7 @@ fn classify_saturation_only_until(
 ///
 /// See [`ReasonError`].
 pub fn classify_internal(internal: &InternalOntology) -> Result<Classification, ReasonError> {
+    let _on = owl_dl_saturation::InverseByDefault::enter(true);
     classify_internal_with_timeout(internal, None)
 }
 
@@ -4727,6 +4736,7 @@ fn cb_concept_blocker(c: ConceptId, internal: &InternalOntology) -> Option<&'sta
 pub fn classify_top_down<A: ForIRI>(
     ontology: &SetOntology<A>,
 ) -> Result<Classification, ReasonError> {
+    let _on = owl_dl_saturation::InverseByDefault::enter(true);
     let internal = convert_ontology(ontology)?;
     let source = crate::shared_model::Source::new(ontology);
     classify_top_down_source(&internal, source.as_ref(), None, None)
@@ -4742,6 +4752,7 @@ pub fn classify_top_down_with_timeout<A: ForIRI>(
     ontology: &SetOntology<A>,
     per_pair_timeout: std::time::Duration,
 ) -> Result<Classification, ReasonError> {
+    let _on = owl_dl_saturation::InverseByDefault::enter(true);
     let internal = convert_ontology(ontology)?;
     let source = crate::shared_model::Source::new(ontology);
     classify_top_down_source(&internal, source.as_ref(), Some(per_pair_timeout), None)

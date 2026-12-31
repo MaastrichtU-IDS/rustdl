@@ -350,8 +350,6 @@ fn an_unencoded_chain_block_is_trusted_and_counted() {
     let _ms = SetEnvGuard::set("RUSTDL_PROPERTY_CONSISTENCY_MS", "0");
     let _cap = owl_dl_tableau::NodeCapOverride::enter(Some(50_000));
     let _e = SetEnvGuard::set("RUSTDL_NONSIMPLE_ENCODE", "0");
-    // With it the saturation proves the inconsistency, encoding or not.
-    let _i = SetEnvGuard::set("RUSTDL_SAT_INVERSE", "0");
     let o = lp3_tbox();
     let h = classify_property_hierarchies(&o).expect("trusted, not decided");
     assert!(h.relies_on_trusted_consistency && !h.consistency_undetermined);

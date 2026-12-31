@@ -78,11 +78,17 @@ fn x_is_w(axioms: &str, flag: &str) -> bool {
     // mask the rule this file isolates, so it is off here; it is pinned in
     // `dprime_abox_recovery.rs`.
     let _no_dprime = SetEnvGuard::set("RUSTDL_CLASSIFY_DPRIME", "0");
-    // The contexts of `RUSTDL_SAT_INVERSE` derive them too.
+    let holds = || {
+        owl_dl_reasoner::classify(&onto)
+            .expect("classify")
+            .is_subclass("http://t/X", "http://t/W")
+    };
+    let by_default = holds();
+    // The contexts of `RUSTDL_SAT_INVERSE` derive them too, so the rule is judged without them.
     let _no_contexts = SetEnvGuard::set("RUSTDL_SAT_INVERSE", "0");
-    owl_dl_reasoner::classify(&onto)
-        .expect("classify")
-        .is_subclass("http://t/X", "http://t/W")
+    let by_the_rule = holds();
+    assert!(flag == "0" || by_default == by_the_rule, "{axioms}");
+    by_the_rule
 }
 
 /// Positive with the flag on, and missed with it off.

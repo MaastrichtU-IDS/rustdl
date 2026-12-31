@@ -1068,8 +1068,7 @@ pub fn clause_deferred_census<A: horned_owl::model::ForIRI>(
 
 pub use owl_dl_saturation::{
     UnionCuts, count_cuts as saturation_count_cuts, inverse_cuts as saturation_inverse_cuts,
-    sat_contexts_enabled, sat_inverse_enabled, sat_union_enabled,
-    union_cuts as saturation_union_cuts,
+    sat_contexts_used, sat_inverse_enabled, sat_union_enabled, union_cuts as saturation_union_cuts,
 };
 pub use owl_dl_tableau::hyper::{HyperResult, SearchStats};
 pub use owl_dl_tableau::unencoded_chain_block_sats;
@@ -12146,7 +12145,10 @@ pub fn is_class_satisfiable_with_timeout<A: ForIRI>(
     let class_id = match resolve_query_class(&internal.vocabulary, class_iri)? {
         // #427: `⊤` is satisfiable iff the ontology is consistent: this IS the
         // bounded consistency check, conversion time charged as there.
-        QueryClass::Top => return is_consistent_internal_bounded(internal, start + deadline),
+        QueryClass::Top => {
+            let until = Some(start + deadline);
+            return is_consistent_internal_opt_deadline(internal, until, until);
+        }
         QueryClass::Bottom => return Ok(Some(false)),
         QueryClass::Named(id) => id,
     };
@@ -12603,6 +12605,7 @@ pub fn is_consistent<A: ForIRI>(ontology: &SetOntology<A>) -> Result<bool, Reaso
 ///
 /// See [`ReasonError`].
 pub fn is_consistent_internal(internal: InternalOntology) -> Result<bool, ReasonError> {
+    let _on = owl_dl_saturation::InverseByDefault::enter(true);
     is_consistent_internal_full(internal).map(|(b, _)| b)
 }
 
@@ -12625,10 +12628,28 @@ pub fn is_consistent_internal(internal: InternalOntology) -> Result<bool, Reason
 pub fn is_consistent_with_stats<A: ForIRI>(
     ontology: &SetOntology<A>,
 ) -> Result<(bool, QueryStats), ReasonError> {
+    let _on = owl_dl_saturation::InverseByDefault::enter(true);
     stats_with_chain_blocks(|| {
         let internal = convert_ontology(ontology)?;
         is_consistent_internal_full(internal)
     })
+}
+
+/// [`is_consistent_with_stats`] as a step of another command, for which `RUSTDL_SAT_INVERSE`
+/// is off by default.
+pub(crate) fn consistent_step<A: ForIRI>(
+    ontology: &SetOntology<A>,
+) -> Result<(bool, QueryStats), ReasonError> {
+    let _off = owl_dl_saturation::InverseByDefault::enter(false);
+    is_consistent_with_stats(ontology)
+}
+
+/// [`classify`], likewise.
+pub(crate) fn classify_step<A: ForIRI>(
+    ontology: &SetOntology<A>,
+) -> Result<Classification, ReasonError> {
+    let _off = owl_dl_saturation::InverseByDefault::enter(false);
+    classify(ontology)
 }
 
 /// Deadline-bearing [`is_consistent`] (#74). `Ok(None)` means the budget expired
@@ -12697,6 +12718,7 @@ pub fn is_consistent_internal_bounded(
     internal: InternalOntology,
     deadline: std::time::Instant,
 ) -> Result<Option<bool>, ReasonError> {
+    let _on = owl_dl_saturation::InverseByDefault::enter(true);
     is_consistent_internal_opt_deadline(internal, Some(deadline), Some(deadline))
 }
 

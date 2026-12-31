@@ -392,10 +392,22 @@ fn sat_inverse_func_merge_enabled() -> bool {
 }
 
 /// `RUSTDL_SAT_INVERSE`: reason with inverse roles, by contexts for successors that depend on
-/// their parent (`inverse.rs`). Default ON; `=0` turns it off. Not while proofs are recorded.
+/// their parent (`inverse.rs`). `=1` turns it on for every saturation and `=0` off. By default
+/// it is on inside an [`InverseByDefault`] that says so, which is in classification and in the
+/// consistency check. Not while proofs are recorded.
 #[must_use]
 pub fn sat_inverse_enabled() -> bool {
-    std::env::var_os("RUSTDL_SAT_INVERSE").is_none_or(|v| v != "0")
+    std::env::var_os("RUSTDL_SAT_INVERSE")
+        .map_or_else(|| INVERSE_BY_DEFAULT.get() == Some(true), |v| v != "0")
+}
+
+/// Whether some saturation of this process could build contexts, so that
+/// [`inverse_cuts`] says something.
+#[must_use]
+pub fn sat_contexts_used() -> bool {
+    sat_contexts_enabled()
+        || std::env::var_os("RUSTDL_SAT_INVERSE").is_none()
+            && INVERSE_ENTERED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// `RUSTDL_SAT_UNION`: rule out the members of a union by cases, in the same contexts
@@ -412,17 +424,61 @@ pub fn sat_contexts_enabled() -> bool {
     sat_inverse_enabled() || sat_union_enabled()
 }
 
-/// `RUSTDL_SAT_INVERSE_MAX`: how many contexts one round of `RUSTDL_SAT_INVERSE` may make.
-/// Holds for `RUSTDL_SAT_UNION` too.
-fn sat_inverse_max() -> usize {
-    std::env::var("RUSTDL_SAT_INVERSE_MAX")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(if INVERSE_FEW.get() {
-            250_000
+/// What one round of `RUSTDL_SAT_INVERSE` may make.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ContextLimits {
+    contexts: usize,
+    /// Memory for them, by the estimate in `inverse::Found::bytes`. The closure they are built
+    /// over comes on top.
+    bytes: usize,
+}
+
+const MOST_CONTEXTS: usize = 4_000_000;
+/// These take about a second and 100 MB.
+const FEWEST_CONTEXTS: usize = 100_000;
+const CONTEXTS_PER_FACT: usize = 30;
+
+impl ContextLimits {
+    /// `RUSTDL_SAT_INVERSE_MAX` contexts of 1,000 bytes, if set.
+    fn new(size: usize, unions: bool) -> Self {
+        let set = std::env::var("RUSTDL_SAT_INVERSE_MAX").ok();
+        match set.and_then(|v| v.parse().ok()) {
+            Some(contexts) => Self::of(contexts),
+            None => Self::usual(size, unions, INVERSE_FEW.get()),
+        }
+    }
+
+    fn of(contexts: usize) -> Self {
+        Self {
+            contexts,
+            bytes: contexts.saturating_mul(1_000).max(1 << 20),
+        }
+    }
+
+    /// For an ontology of `size` classes and existential facts.
+    ///
+    /// Contexts can grow exponentially with the axioms, also in an ontology of 30 classes, where
+    /// 4 million took minutes and gigabytes before they were stopped. So the limit follows the
+    /// size. Full Uberon needs 731,518 for 85,867 classes and facts, a third of what it gets.
+    /// Of 1,920 ORE files `ore_ont_11553` comes closest, with a fifth.
+    ///
+    /// With unions, which nobody gets by default, it is the most for any size.
+    fn usual(size: usize, unions: bool, aside: bool) -> Self {
+        let most = Self::of(if aside {
+            MOST_CONTEXTS / 16
         } else {
-            4_000_000
-        })
+            MOST_CONTEXTS
+        });
+        if unions {
+            return most;
+        }
+        let contexts = size.saturating_mul(CONTEXTS_PER_FACT).max(FEWEST_CONTEXTS);
+        Self {
+            contexts: contexts.min(most.contexts),
+            // Where they are few, some are large.
+            bytes: contexts.saturating_mul(4_000).min(most.bytes),
+        }
+    }
 }
 
 thread_local! {
@@ -431,9 +487,12 @@ thread_local! {
         const { std::cell::Cell::new(None) };
     /// The contexts a round may make, if fewer than by default.
     static INVERSE_FEW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// See [`InverseByDefault`].
+    static INVERSE_BY_DEFAULT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
     /// Whether a saturation has run into the deadline.
     static INVERSE_SPENT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
+static INVERSE_ENTERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static INVERSE_BOUND_CUTS: AtomicU64 = AtomicU64::new(0);
 static INVERSE_DEADLINE_CUTS: AtomicU64 = AtomicU64::new(0);
 static UNION_BOUND_CUTS: AtomicU64 = AtomicU64::new(0);
@@ -516,9 +575,41 @@ impl Drop for InverseDeadline {
     }
 }
 
-/// While it lives, the saturations of this thread may make only a sixteenth of the contexts
-/// (and take a sixteenth of the memory), unless `RUSTDL_SAT_INVERSE_MAX` says how many. For
-/// callers to which the closure is only a help.
+/// While it lives, `RUSTDL_SAT_INVERSE` is on or off in the saturations of this thread, unless
+/// the variable itself is set. The outermost one counts: a command that classifies as one of
+/// its steps decides for that step too.
+#[must_use]
+pub struct InverseByDefault {
+    outermost: bool,
+    // Belongs to its thread.
+    _local: std::marker::PhantomData<*const ()>,
+}
+
+impl InverseByDefault {
+    pub fn enter(on: bool) -> Self {
+        let outermost = INVERSE_BY_DEFAULT.get().is_none();
+        if outermost {
+            INVERSE_BY_DEFAULT.set(Some(on));
+            INVERSE_ENTERED.fetch_or(on, std::sync::atomic::Ordering::Relaxed);
+        }
+        Self {
+            outermost,
+            _local: std::marker::PhantomData,
+        }
+    }
+}
+
+impl Drop for InverseByDefault {
+    fn drop(&mut self) {
+        if self.outermost {
+            INVERSE_BY_DEFAULT.set(None);
+        }
+    }
+}
+
+/// While it lives, the saturations of this thread may make at most 250,000 contexts, also for a
+/// large ontology (and take as much less memory), unless `RUSTDL_SAT_INVERSE_MAX` says how many.
+/// For callers to which the closure is only a help.
 #[must_use]
 pub struct InverseAside {
     before: bool,
@@ -2259,8 +2350,9 @@ impl WorklistEngine {
             return;
         };
         let limit = InverseDeadline::limit();
-        let max = sat_inverse_max();
         let unions = inverse.for_unions;
+        let size = self.num_user_classes + self.rules.existential_facts.len();
+        let max = ContextLimits::new(size, unions);
         let (mut cut, mut late, mut aborted) = (false, false, false);
         // Whether the contexts got as far as they would without unions, each time.
         let (mut base_done, mut unsplit) = (true, false);
@@ -2273,6 +2365,10 @@ impl WorklistEngine {
             unsplit |= found.unsplit;
             tracing::debug!(
                 round = n,
+                named = self.num_user_classes,
+                classes = self.num_total_classes,
+                facts = self.rules.existential_facts.len(),
+                triggers = inverse.size(),
                 contexts = found.contexts,
                 bytes = found.bytes,
                 cases = found.cases,

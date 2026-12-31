@@ -8,6 +8,8 @@
 //! closure is the full answer, or proves what it says, nothing new is printed or set.
 #![allow(clippy::unwrap_used)]
 
+mod early;
+
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -77,8 +79,7 @@ impl Drop for Fixture {
 /// (exit code, stdout, stderr).
 fn run(args: &[&str]) -> (i32, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_rustdl"))
-        // On by default since the version after 0.9.0; it finds what these fixtures have missed.
-        .env("RUSTDL_SAT_INVERSE", "0")
+        .envs(early::vars().iter().copied())
         .args(args)
         .output()
         .unwrap();
@@ -244,6 +245,7 @@ fn an_undetected_inconsistency_is_flagged() {
 
 #[test]
 fn a_missed_entailment_is_flagged_on_every_surface() {
+    early::off();
     let f = Fixture::new("forall-miss", FORALL_MISS);
     let (c, a, fc) = (iri("C"), iri("a"), iri("F"));
 

@@ -18,6 +18,8 @@
 //! by making it assert `X ⊑ W`.
 #![allow(clippy::unwrap_used)]
 
+mod early;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -32,9 +34,7 @@ fn prune_counters(verify: bool) -> (u64, u64) {
         .arg(fixture())
         .arg("--pair-timeout-ms")
         .arg("5000")
-        // On by default since the version after 0.9.0; they answer before the engine under test.
-        .env("RUSTDL_SHARED_MODEL", "0")
-        .env("RUSTDL_SAT_INVERSE", "0")
+        .envs(early::vars().iter().copied())
         .env(
             "RUSTDL_CLASSIFY_VERIFY_REFUTATIONS",
             if verify { "1" } else { "0" },
@@ -57,6 +57,7 @@ fn prune_counters(verify: bool) -> (u64, u64) {
 
 #[test]
 fn the_flag_off_path_still_prunes() {
+    early::off();
     // CONTROL + non-vacuity denominator. If this fixture stopped producing prunes the
     // test below would pass trivially on a build where the gate was deleted.
     let (pruned, verified) = prune_counters(false);
@@ -72,6 +73,7 @@ fn the_flag_off_path_still_prunes() {
 
 #[test]
 fn the_flag_converts_prunes_into_verifications() {
+    early::off();
     // THE FIX. Same fixture, flag on: every prune is verified instead of trusted.
     let (pruned, verified) = prune_counters(true);
     assert!(

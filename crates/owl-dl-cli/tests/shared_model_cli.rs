@@ -11,8 +11,6 @@ fn run(name: &str, axioms: &str, args: &[&str]) -> (Option<i32>, String) {
     std::fs::write(&file, text).expect("write the fixture");
     let out = Command::new(env!("CARGO_BIN_EXE_rustdl"))
         .arg("shared-model")
-        // The saturation would prove the clashes with it.
-        .env("RUSTDL_SAT_INVERSE", "0")
         .args(args)
         .arg(&file)
         .output()

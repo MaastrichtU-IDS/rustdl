@@ -666,7 +666,7 @@ pub fn entails_reporting<A: ForIRI>(
                 let (inconsistent, gave_up, engine) = if sat_mode {
                     (saturation_inconsistent(onto), false, "saturation-only")
                 } else {
-                    let (consistent, stats) = match crate::is_consistent_with_stats(onto) {
+                    let (consistent, stats) = match crate::consistent_step(onto) {
                         Err(ReasonError::NoVerdict) => return Ok(oracle_no_verdict()),
                         r => r?,
                     };
@@ -692,7 +692,7 @@ pub fn entails_reporting<A: ForIRI>(
             } else if sat_mode {
                 Ok(Verdict::from_check(saturation_inconsistent(onto), false))
             } else {
-                let (consistent, stats) = match crate::is_consistent_with_stats(onto) {
+                let (consistent, stats) = match crate::consistent_step(onto) {
                     Err(ReasonError::NoVerdict) => return Ok(oracle_no_verdict()),
                     r => r?,
                 };
@@ -936,7 +936,7 @@ pub(crate) fn inconsistent_with_doubt<A: ForIRI>(
     for c in extra {
         probed.insert(c);
     }
-    let (consistent, stats) = match crate::is_consistent_with_stats(&probed) {
+    let (consistent, stats) = match crate::consistent_step(&probed) {
         Err(ReasonError::NoVerdict) => return Ok((oracle_no_verdict(), Doubt::default())),
         r => r?,
     };
@@ -972,7 +972,7 @@ fn without_probe_drops<A: ForIRI>(
     if before.total() >= probed_drops && !has_rule(onto) {
         return Ok(verdict);
     }
-    match crate::is_consistent_with_stats(onto) {
+    match crate::consistent_step(onto) {
         Ok((false, _)) => return Ok(Verdict::Entailed),
         Ok((true, _)) | Err(ReasonError::NoVerdict) => {}
         Err(e) => return Err(e),
@@ -2155,7 +2155,7 @@ pub(crate) fn inherited_query_consistency<A: ForIRI>(
         }
         // With rules a "no" needs the verdict (`or_inconsistent_by_rule`) whether or not the
         // queries can do without the `ABox`.
-        Ok(None) if has_rule(&parent) => match crate::is_consistent_with_stats(&parent) {
+        Ok(None) if has_rule(&parent) => match crate::consistent_step(&parent) {
             Ok((true, stats)) if !stats.incomplete => Some(crate::inherit_query_consistency(
                 crate::QueryConsistency::Consistent {
                     trusted: stats.relies_on_trusted_consistency,

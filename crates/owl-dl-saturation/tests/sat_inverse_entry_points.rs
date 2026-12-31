@@ -8,7 +8,8 @@ use horned_owl::ontology::set::SetOntology;
 use owl_dl_core::convert::convert_ontology;
 use owl_dl_core::ontology::InternalOntology;
 use owl_dl_saturation::{
-    saturate, saturate_for_realize, saturate_with_deadline, saturate_with_exists_facts,
+    InverseByDefault, sat_contexts_used, sat_inverse_enabled, saturate, saturate_for_realize,
+    saturate_with_deadline, saturate_with_exists_facts,
 };
 use std::fmt::Write as _;
 use std::io::Cursor;
@@ -18,6 +19,41 @@ fn parse(src: &str) -> InternalOntology {
     let (onto, _): (SetOntology<RcStr>, _) =
         read_ofn(&mut Cursor::new(src), ParserConfiguration::default()).expect("parses");
     convert_ontology(&onto).expect("converts")
+}
+
+fn set(value: Option<&str>) {
+    // SAFETY: no other thread of this process reads the environment.
+    #[allow(unsafe_code)]
+    unsafe {
+        match value {
+            Some(v) => std::env::set_var("RUSTDL_SAT_INVERSE", v),
+            None => std::env::remove_var("RUSTDL_SAT_INVERSE"),
+        }
+    }
+}
+
+/// Without the variable the outermost [`InverseByDefault`] decides, and with it the variable.
+fn who_decides() {
+    set(None);
+    assert!(!sat_inverse_enabled() && !sat_contexts_used());
+    {
+        let _query = InverseByDefault::enter(false);
+        let _classify = InverseByDefault::enter(true);
+        assert!(!sat_inverse_enabled() && !sat_contexts_used());
+    }
+    {
+        let _classify = InverseByDefault::enter(true);
+        let _step = InverseByDefault::enter(false);
+        assert!(sat_inverse_enabled());
+        set(Some("0"));
+        assert!(!sat_inverse_enabled() && !sat_contexts_used());
+        set(None);
+    }
+    // What was counted stays worth telling.
+    assert!(!sat_inverse_enabled() && sat_contexts_used());
+    set(Some("1"));
+    let _query = InverseByDefault::enter(false);
+    assert!(sat_inverse_enabled());
 }
 
 /// A deadline that passes while the engine draws its conclusions from `A ⊑ F` is no abort: all
@@ -67,17 +103,10 @@ fn the_other_entry_points_use_it_too() {
         c.expect("declared")
     };
     let (a, f) = (id("A"), id("F"));
-    // SAFETY: no other thread of this process reads the environment.
-    #[allow(unsafe_code)]
-    unsafe {
-        std::env::set_var("RUSTDL_SAT_INVERSE", "0");
-    }
+    who_decides();
+    set(None);
     assert!(!saturate_for_realize(&input).0.contains(a, f), "off");
-    // SAFETY: as above. On is the default.
-    #[allow(unsafe_code)]
-    unsafe {
-        std::env::remove_var("RUSTDL_SAT_INVERSE");
-    }
+    let _on = InverseByDefault::enter(true);
     assert!(saturate_for_realize(&input).0.contains(a, f));
     let (closure, facts, _) = saturate_with_exists_facts(&input);
     assert!(closure.contains(a, f));

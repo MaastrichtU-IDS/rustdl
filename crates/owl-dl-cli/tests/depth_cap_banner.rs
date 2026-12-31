@@ -3,6 +3,8 @@
 //! that a larger budget would help.
 #![allow(clippy::unwrap_used)]
 
+mod early;
+
 use std::fmt::Write as _;
 use std::process::Command;
 
@@ -22,9 +24,7 @@ fn classify_stderr(n: usize) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_rustdl"))
         .args(["classify", "--pair-timeout-ms", "20000"])
         .arg(&path)
-        // On by default since the version after 0.9.0; they answer before the engine under test.
-        .env("RUSTDL_SHARED_MODEL", "0")
-        .env("RUSTDL_SAT_INVERSE", "0")
+        .envs(early::vars().iter().copied())
         .output()
         .unwrap();
     std::fs::remove_file(&path).ok();
@@ -34,6 +34,7 @@ fn classify_stderr(n: usize) -> String {
 
 #[test]
 fn a_depth_limit_cut_is_not_called_a_timeout() {
+    early::off();
     let err = classify_stderr(280);
     assert!(err.contains("INCOMPLETE"), "{err}");
     assert!(

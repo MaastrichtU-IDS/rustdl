@@ -248,9 +248,18 @@ fn expected() -> Vec<FlagRow> {
             owl_dl_saturation::func_merge_simple_only_enabled,
             true,
         ),
+        // Off for a query, on in classification and the consistency check.
         (
             "RUSTDL_SAT_INVERSE",
             owl_dl_saturation::sat_inverse_enabled,
+            false,
+        ),
+        (
+            "RUSTDL_SAT_INVERSE (classify, consistent)",
+            || {
+                let _on = owl_dl_saturation::InverseByDefault::enter(true);
+                owl_dl_saturation::sat_inverse_enabled()
+            },
             true,
         ),
         (

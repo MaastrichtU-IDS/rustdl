@@ -26,6 +26,8 @@
 #![allow(clippy::unwrap_used)]
 #![allow(clippy::doc_markdown)]
 
+mod early;
+
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -89,14 +91,11 @@ impl Drop for Fixture {
 
 fn run(args: &[&str], env: &[(&str, &str)]) -> std::process::Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_rustdl"));
-    // On by default since the version after 0.9.0; they answer before the engine under test.
-    cmd.env("RUSTDL_SHARED_MODEL", "0")
-        .env("RUSTDL_SAT_INVERSE", "0");
     cmd.args(args);
     for (k, v) in env {
         cmd.env(k, v);
     }
-    cmd.output().unwrap()
+    early::output(&mut cmd)
 }
 
 fn classify_any(f: &Fixture, env: &[(&str, &str)]) -> serde_json::Value {
@@ -142,6 +141,7 @@ fn fragment(f: &Fixture) -> String {
 
 #[test]
 fn the_flag_verifies_the_unsat_probe_on_horn() {
+    early::off();
     let f = Fixture::new(UNSAT, "unsat");
     assert!(fragment(&f).contains("Horn"), "{}", fragment(&f));
     assert!(

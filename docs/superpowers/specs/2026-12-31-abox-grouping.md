@@ -1,6 +1,7 @@
 # Grouping individuals for the consistency check
 
-**Date:** 2026-12-31 · **Status:** design with proof, for review. Nothing is built.
+**Date:** 2026-12-31 · **Status:** design with proof, corrected after an independent
+review. Nothing is built; to be measured only.
 **Evidence:** `~/rustdl/tmp/kmprof/REPORT.md` (proposal 2), prototype `quot.rs` in `proto.patch`,
 scratch in `~/rustdl/tmp/unread`.
 
@@ -11,14 +12,14 @@ groups, write one name for each group, and check the smaller ontology `G`.
 
 > **Theorem 1.** If `G` is consistent, so is `O`.
 
-This holds for **every** grouping and all of OWL 2 DL with rules, keys, nominals and data, provided
-the renaming is done completely (R1 to R3). Equal types and matching edges are *not* needed. They
-only make it likelier that `G` is consistent when `O` is.
+This holds for **every** grouping and all of OWL 2 DL with keys, nominals and data, provided the
+renaming is complete and no axiom loses an operand by it (R1 to R4). Equal types and matching edges are
+*not* needed. They only make it likelier that `G` is consistent when `O` is.
 
 ## Construction
 
 `g` maps every individual to the representative of its group. `G` is `O` with every individual `a`
-replaced by `g(a)`, under three rules:
+replaced by `g(a)`, under four rules:
 
 - **(R1) Everywhere.** Assertions, negative assertions, `SameIndividual`, `DifferentIndividuals`,
   `ObjectOneOf`, `ObjectHasValue`, rule atoms, also inside class expressions. If an individual stands
@@ -27,15 +28,25 @@ replaced by `g(a)`, under three rules:
   Otherwise `G` counts as inconsistent (fall back).
 - **(R3) Names stay names.** A group with a named individual has a named representative. Needed only
   with keys or rules.
+- **(R4) Lists keep their length.** If renaming makes two operands of one `DisjointClasses` or
+  `DisjointUnion` equal that were different, fall back. The axiom says something about each *pair* of
+  operands, and OWL reads them as a set: `{a}`, `{b}` with `a~b` become one operand, and the pair
+  "`{a}` and `{b}` are disjoint" is gone. (`DisjointClasses({a} {a} C)` in `O` itself is one operand
+  already and says nothing.) Compare after conversion of the operands, since `{a b}` and `{b}` can
+  meet too. In the other lists of expressions (`EquivalentClasses`, `⊓`, `⊔`) a repetition is harmless.
+
+The first version admits no individual in a class axiom, so R4 can not be violated there.
 
 ## Proof
 
 `G` says the same as `O⁺ = O ∪ {SameIndividual(a g(a)) : a}`, and `O ⊆ O⁺`. In detail: let `J` be a
 model of `G`. Let `I` be `J` with `a^I := g(a)^J` for every individual `a` of `O`; domain, classes,
-roles and data stay. An axiom `α` of `O` became `g(α)`, and `α` under `I` means exactly what `g(α)`
+roles and data stay. Read `g(α)` as the axiom with its operands as a *list*; by R2 and R4 the set that
+OWL makes of it says the same. An axiom `α` of `O` became `g(α)`, and `α` under `I` means exactly what `g(α)`
 means under `J`, because the two differ only in names that denote the same element. So `I ⊨ α`. For
-keys and DL-safe rules the set of *named* elements must be the same: every named element of `I` is
-some `a^I = g(a)^J` with `a` named, and `g(a)` is named by R3. The other direction holds because
+keys the set of *named* elements must be the same: every named element of `I` is
+some `a^I = g(a)^J` with `a` named, and `g(a)` is named by R3. Rules are excluded: their meaning on
+anonymous individuals and expressions has to be fixed first. The other direction holds because
 `g(a)` is itself a name in `O`. ∎
 
 No unfolding of the model is needed. **OWL has no unique names**, so a model of `O` may give two
@@ -55,12 +66,14 @@ either stated (R2) or follows from axioms that `G` keeps.
 | `SameIndividual` | yes | none; members of one group vanish from the axiom |
 | `DifferentIndividuals` | **only with R2** | two members in one group: fall back |
 | no unique names | the reason it works | |
+| `DisjointClasses`, `DisjointUnion` | **only with R4** | two operands become one: fall back |
 | nominals, `HasValue` in the TBox | **only with R1** | `{a}` and `{b}` become one class; more follows from `G` |
 | negative assertions | yes | `¬r(a b)`, `r(c d)` with `a~c`, `b~d`: clash |
 | functional, `≤n`, `≥n`, `=n` | yes | successors with contradicting types meet: clash |
 | irreflexive, asymmetric, disjoint roles | yes | `r(a b)` with `a~b` becomes a loop: clash |
 | `∃r.Self` on the left | yes | a loop appears and its consequences with it |
-| keys, DL-safe rules | **only with R3** | more premises match |
+| keys | **only with R3** | more premises match |
+| rules | not claimed | refuse |
 | data assertions, ranges | yes | two values on a functional data property: clash |
 | universal role, inverses, chains | yes | more edges meet |
 
@@ -78,6 +91,8 @@ either stated (R2) or follows from axioms that `G` keeps.
    Inconsistent. With `a` written as an anonymous `_:x`: consistent, since keys skip anonymous
    individuals. In the prototype the smallest name represents a group, and horned-owl sorts anonymous
    ones first. It is safe only because it refuses keys and rules.
+4. **R4.** `DisjointClasses({a} {b} C)`, `{a}(b)`. Inconsistent. Grouped: `DisjointClasses({a} C)`,
+   `{a}(a)`: consistent.
 
 ## What the grouped answer may be used for
 
@@ -87,12 +102,16 @@ either stated (R2) or follows from axioms that `G` keeps.
 - **Class subsumptions of `G` are not those of `O`** when nominals occur. `A ⊑ {a}`, `{b} ⊑ B`,
   `C(a)`, `C(b)`: `G ⊨ A ⊑ B`, `O` does not. That would be a false positive.
 
-> **Theorem 2.** Let the TBox `T` have no nominal and no universal role, and let `O` be consistent.
-> Then `O` and `T` have the same subsumptions between class names and the same empty classes.
+> **Theorem 2.** Let the TBox `T` have no nominal, let the universal role occur **nowhere in `O`**, not
+> in an assertion either, and let `O` be consistent. Then `O` and `T` have the same subsumptions between
+> class names and the same empty classes.
 
 Proof: the disjoint union of a model of `O` and a counterexample from a model of `T` is a model of
-`O`. Rules and keys speak of named elements, which are all in the first part. ∎ This is today's
-Lever A (`classify_tbox_only_enabled`, `reasoner/src/lib.rs:9501`), with the same condition.
+`O`. An assertion speaks of the first part only, unless it holds the universal role; keys speak of named
+elements, all in the first part. ∎ **Failing case:** `a : ∀U.B` entails `A ⊑ B` for every `A` (HermiT
+confirms it), and `T` is empty. Today's Lever A (`classify_tbox_only_enabled`,
+`reasoner/src/lib.rs:9501`) checks nominals, also in assertions, but
+not the universal role: rustdl misses `A ⊑ B` here, with `universal_role_ordinary: true` as the signal.
 
 **The prototype classifies `G` and this should not be shipped as it is.** Its condition (no nominal)
 makes the hierarchy of `G` right *if `G` really is consistent*. But "consistent" often rests on a
@@ -109,7 +128,9 @@ Yes, in three places, and none may see `G`:
   `G` would call all members of a group equal: false positives with nominals. Hand over `None`; the
   function then builds its own from `O` when it has a candidate.
 - `capture` gives the wedge's model to `realize` as a witness (#430). It must stay a model of `O` with
-  a type set for each individual. With a capture requested, do not group.
+  a type set for each individual. **`capture == None` does not mean "not `realize`"**: `realize` passes
+  `None` when its witness flags are off (`realize.rs:2423`), and the n² classifier, sessions and
+  `diagnose` reach the same function.
 - `rules_last` returns such a witness too.
 
 `prepared.abox_verdict()`, the late consistency probe and `fast_path_data_count_verify` work on `O`.
@@ -117,26 +138,30 @@ They stay as they are and can still find a clash.
 
 ## Admission
 
-For safety: R1 to R3. For value: at least 1,000 assertions and at most half as many groups as
-individuals. For the likelihood of success, the group key is
+For safety: R1 to R4, decided **on the source** (`SetOntology`), not on the converted axioms. For
+value: at least 1,000 assertions and at most half as many groups as individuals. For the likelihood of
+success, the group key is
 
 - the set of asserted class expressions;
 - the values of data properties that are functional or counted (`≤n`, `=n`), also through
   super-properties;
 - a mark of its own for every individual in a `DifferentIndividuals` or a negative assertion.
 
-First version: also refuse keys, rules and nominals in the TBox. Not for the theorem, but because
-R1 and R3 then have less to go wrong, and Theorem 2 needs the last one.
+First version: also refuse keys, rules, the universal role and individuals in class axioms. This must
+be read off the source: conversion turns some keys into `SameIndividual`, records the others only in
+`dropped`, and turns data assertions into class assertions, so on the converted form a refusal can come
+too late.
 
 ## What was tested
 
 *Random files against HermiT* (`fuzzb.py`, `genb.py`): 1,500 files with 6 named and 2 anonymous
-individuals, all constructs of the table except the universal role and disjoint unions, grouped **at
+individuals, all constructs of the table except the universal role and disjoint unions, and without
+individuals inside `DisjointClasses` (so it could not find R4), grouped **at
 random** (30 % by asserted types).
 
 | variant | hidden inconsistencies |
 |---|---|
-| R1 to R3 kept | **0** of 325 inconsistent files |
+| all rules kept | **0** of 325 inconsistent files |
 | R1 broken (only assertions renamed) | 27 |
 | R2 broken (repeated operands collapse) | 6 |
 | R3 broken (anonymous representative) | 0 of the 702 that HermiT accepts; shown only by the written case 3 |
@@ -160,20 +185,22 @@ step has to show this.
 
 ## Where in the code
 
-- New module `abox_group.rs`: `group(&InternalOntology) -> Option<InternalOntology>`, on the converted
-  axioms. `Axiom` and `ConceptExpr::Nominal` list every place with an individual, so R1 is a match
-  without a wildcard arm. The conversion collapses repeated operands *before* this point, so R2 must be
-  checked here, on the pairs. **Not covered by R1 as written:** fresh classes that conversion makes for
-  individuals or literals, `rule_check` and `beside`. Refuse if the last two are set.
-- `classify_inconsistency_precheck_capturing` (`lib.rs:4339`), after the first test of `closure`: if
-  `capture` is `None` and `group` admits, run routes 1 and 2 on `G` with a local cache.
-  - *Consistent* from a route that says so today: return `false`, `wedge_cache` stays `None`.
-    `mark_consistency_trusted_wedge` and `note_consistency_trusted_gaps` as today.
-  - *Inconsistent, stalled, cut, rejected block (#661)*: go on with `O` as today, with **all**
-    thread-local signals of the attempt cleared.
-- `closure` is the saturation of `O`. The arms for a stalled or rejected wedge hand it to the main
-  tableau as `bounded_prep`; for `G` it would be the wrong one. Since both are fallbacks here, the main
-  tableau never runs on `G`.
+- New module `abox_group.rs`: `eligible(&SetOntology) -> Option<Groups>` before conversion, and
+  `group(&InternalOntology, &Groups) -> InternalOntology` on the converted axioms. `Axiom` and
+  `ConceptExpr::Nominal` list every place with an individual, so R1 is a match without a wildcard arm.
+  Refuse if `rule_check` or `beside` is set.
+- **An explicit parameter** `Option<&Groups>` of `classify_inconsistency_precheck_capturing`
+  (`lib.rs:4339`), `Some` only from `classify_with_budget`. Every other caller passes `None`. If it is
+  `Some`, and after the check of `O` itself for a clause that fails on every element (it stays as it
+  is), run **the wedge** on `G` with a cache of its own.
+  - *`Sat` from the wedge*, not cut, block not rejected (#661): "consistent", `wedge_cache` stays `None`,
+    `mark_consistency_trusted_wedge` and `note_consistency_trusted_gaps` as today. **Nothing else counts:**
+    the saturation with assertions (route 1) finds clashes; that it finds none certifies nothing.
+  - *Everything else:* go on with `O` as today. Restore the thread-local signals to their values before
+    the attempt, as `with_classify_stats` does: undetermined, trusted, wedge report (with its refire
+    cut) and gaps; and count the string checks of the attempt separately (`with_string_check_scope`).
+- `fast_path_data_count_verify`, `probe_says_inconsistent` and `prepared.abox_verdict()` keep `O`.
+- `closure` is the saturation of `O`; the main tableau never runs on `G`.
 - The data check (#918, `wedge_sat_needs_data_check`) must be asked about `O`, not `G`:
   what the check answers about `O` later must not depend on how values were pooled.
 - Signal: `ClassificationStats::abox_groups: Option<(individuals, groups, outcome)>`. Trust in the
@@ -183,10 +210,13 @@ step has to show this.
 
 ## Tests to write
 
-- The three cases above, one per rule, through `classify`, `consistent` and `realize`.
+- The four cases above, one per rule, through `classify`, `consistent` and `realize`.
 - One consistent file per row of the table on which `G` is inconsistent: the answer is "consistent",
   and the signal says "fell back".
 - `A ⊑ {a}`, `{b} ⊑ B`: no `A ⊑ B`; and a `derive_nominal_same` case with two grouped individuals.
+- `a : ∀U.B`: no reduction to `T`. `realize` with its witness flags off: not grouped.
+- A fallback after a cut attempt on `G`: every signal is the same as without grouping.
+- A key that conversion turns into `SameIndividual`, and one that it drops: refused.
 - Sabotage: drop R1 for one axiom kind at a time, drop R2, prefer anonymous representatives. Each
   must fail a named test and the random test.
 - Random files with random groupings against HermiT (`fuzzb.py`), and the pool in two arms.

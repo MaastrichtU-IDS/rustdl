@@ -1,231 +1,269 @@
-# Unread existentials: leaving out `C ⊑ ∃r.B` when nothing can use it
+# Unread existentials: leaving out `A ⊑ ∃r.F` when nothing can use it
 
-**Date:** 2026-12-31 · **Status:** design with proof, for review. Nothing is built.
-**Evidence:** `~/rustdl/tmp/kmprof/REPORT.md` (proposal 1), scratch in `~/rustdl/tmp/unread`.
+**Date:** 2026-12-31 · **Status:** design with proof, corrected after an independent review. Nothing
+is built. **Evidence:** `~/rustdl/tmp/kmprof/REPORT.md` (proposal 1), scratch in
+`~/rustdl/tmp/unread`. "Changed after the review" at the end lists what the first version had wrong.
 
 ## Statement
 
-`O` is the ontology `classify` reads. `D ⊆ O` is a set of axioms `A ⊑ ∃r.F`. The idea is to
-classify `O` without `D`.
+`O` is the ontology `classify` reads. `D ⊆ O` is a set of axioms `A ⊑ ∃r.F`, and `K = O \ D`. The
+idea is to classify `K` in place of `O`.
 
-**No wrong positive is possible, whatever the condition.** `O` without `D` is a subset of `O`, so
-whatever follows from it follows from `O`: subsumption, empty class, inconsistency. A mistake in
-this note costs *misses*. They would be silent (`incomplete: false`, the D10 shape), so the
-conditions still need a proof.
+**No wrong positive is possible, whatever the conditions.** `K ⊆ O`, so every subsumption, empty class
+or inconsistency of `K` is one of `O`. A mistake in this note costs *misses*. They would be silent
+(the D10 shape), so the conditions need a proof.
 
 ## Conditions
 
-Let `K = O \ D` be what is kept.
+### C1. Which roles are read
 
-**(C1) Read roles.** An occurrence of a role *reads* it if the axiom can break when the role gets
-more edges. Polarity: the right side of `⊑`, the class of an assertion, a domain or a range is
-positive; the left side and every member of `DisjointClasses` is negative; every member of
-`EquivalentClasses` and `DisjointUnion` is both. `¬` and the filler of `≤n` swap the polarity.
+*Polarity* of a class expression: `+` (the axiom survives if it gets more members), `−` (if it gets
+fewer), `±` (only if unchanged). Every rule below says what happens to the role **and** to the filler.
 
-| place in `K` | reads `r`? |
-|---|---|
-| `∃r.X`, `≥n r.X`, `∃r.Self`, `HasValue(r a)`, positive | no: more edges keep it true |
-| the same, negative (left-side existentials, `¬∃r.X`, definitions) | **yes** |
-| `∀r.X`, `≤n r.X`, positive | **yes** |
-| `∀r.X`, `≤n r.X`, negative | no |
-| `=n r.X`, any polarity | **yes** |
-| functional, inverse-functional, irreflexive, asymmetric, disjoint roles | **yes** |
-| domain, range (class other than ⊤) | **yes** (relaxed under "Domain and range") |
-| negative role assertion; role in `HasKey` | **yes** |
-| `owl:bottomObjectProperty` | always read, so `r ⊑ bottom` makes `r` read |
-| transitive, symmetric, reflexive, role assertion | no |
-| data properties | not concerned: only object existentials are left out |
+| expression at polarity `p` | role | its parts get |
+|---|---|---|
+| class name, `⊤`, `⊥` | none | none |
+| `¬X` | none | `X`: `p` reversed (`+`↔`−`, `±` stays) |
+| `X ⊓ Y`, `X ⊔ Y` | none | each: `p` |
+| `∃r.X`, `≥n r.X` | read unless `p` is `+` | `X`: `p` |
+| `∀r.X` | read unless `p` is `−` | `X`: `p` |
+| `≤n r.X` | read unless `p` is `−` | `X`: `p` reversed |
+| `=n r.X` | **always** read | `X`: **`±`** |
+| `∃r.Self` | read unless `p` is `+` | none |
+| `HasValue(r a)` | read unless `p` is `+` | `a`: see C3 |
+| `{a, …}` | none | see C3 |
+| data restrictions | none | none |
 
-Then close downwards. If `s` is read, so is `r` for: `r ⊑ s`; `r` in a chain with head `s`;
-`r`, `s` equivalent or declared inverse. `r⁻` counts as `r`. A role that is not read is *unread*,
-and every role above an unread role is unread.
+| axiom of `K` | its class expressions | its roles |
+|---|---|---|
+| `C ⊑ D` | `C`: `−`, `D`: `+` | none |
+| `EquivalentClasses`, `DisjointUnion` (also the defined class) | each: `±` | none |
+| `DisjointClasses` | each: `−` | none |
+| `ClassAssertion(C a)` | `C`: `+` | none |
+| `Domain(r C)`, `Range(r C)` | `C`: `+` | `r` read, unless `C` is `⊤` |
+| functional, inverse functional, irreflexive, asymmetric, `DisjointObjectProperties` | none | read |
+| `NegativeObjectPropertyAssertion` | none | read |
+| `owl:bottomObjectProperty`, wherever it stands | none | read |
+| transitive, symmetric, reflexive, role assertion | none | not read |
+| `r ⊑ s`; chain `r₁ … rₙ ⊑ s`; equivalent; declared inverse | none | see closure |
+| data axioms, `SameIndividual`, `DifferentIndividuals` | none | none |
+| `HasKey`, rule | none | file refused (C3) |
 
-**(C2) Shape of `D`.** `A` is a class name. The right side is `∃r.F` or `≥n r.F` (`n ≥ 1`) or
-`HasValue(r a)`, and `F` is `⊤`, a class name, `{a, …}` (only under `∃` or `≥1`), again such an existential, or an
-intersection of these with *at most one* class name. Every role in it is unread.
-`B₁ ⊓ B₂` is not admitted: no class name says whether it can have a member.
+`r⁻` counts as `r`. **Closure:** if `s` is read, so is `r` for `r ⊑ s`; *every* `rᵢ` of a chain with
+head `s`; each role equivalent to `s` or a declared inverse of it. Repeat until nothing changes. A role
+whose IRI is also used as a data property is read. A role that is not read is **unread**. `K` depends on
+`D` and `D` on the unread roles, so scan **all** axioms of `O`: an axiom of the shape C2 reads nothing.
 
-**(C3) What `K` may not contain.** No nominal (`ObjectOneOf`, `ObjectHasValue`) in a class axiom,
-domain or range; in a `ClassAssertion` it is harmless. No use of `owl:topObjectProperty` except as
-a super-role. No SWRL rule (a proof for DL-safe rules looks possible; not done).
+### C2. Which axioms may go
 
-**(C4) Fillers.** `need(D)` is the set of pairs `(A, B)` with `B` a class name in the filler of a
-dropped axiom of `A`. If `B` is empty in every model of `K`, `A` must be too.
+`SubClassOf(A E)`, `A` a class name (`owl:Thing` included), every role in `E` unread, and
 
-> **Weakest rule.** Classify `K`. Let `U` be the `A` with `(A, B) ∈ need(D)`, `B` found
-> unsatisfiable (or `owl:Nothing`), `A` not. If `U = ∅`, stop. Otherwise add `A ⊑ ⊥` for `A ∈ U`
-> and repeat, or, more simply, classify `O` in full.
+- `E` is `∃r.F` or `HasValue(r a)`. No cardinality, not even `≥1`.
+- `F` is one of: `⊤`; a class name; `{a, …}` with one or more **named** individuals **and nothing else
+  beside it**; again an `E`; or an intersection, **after flattening**, of `E`s and *at most one* class
+  name. `{a, …}` is **never** a member of an intersection, `B₁ ⊓ B₂` is not admitted.
 
-So an unsatisfiable class alone is no reason to go back, as the study had proposed. Only an
-unsatisfiable *filler* is, and only if its `A` is not empty anyway.
+The code should be a match without a wildcard: anything else stays in `K`.
+
+### C3. When the whole file is refused
+
+- `ObjectOneOf` or `ObjectHasValue` in a class axiom, domain or range **of `K`**. Harmless in a
+  `ClassAssertion`.
+- `owl:topObjectProperty` anywhere, except as the super-role of an inclusion.
+  `owl:topDataProperty` likewise.
+- any `HasKey`, any rule, any import that is not resolved.
+- the nesting depth of `O` is over the limit of the conversion (`nesting_depth` on `O`, *before*).
+
+### C4. Fillers
+
+`need(D)` is the set of pairs `(A, B)` with `B` a class name (or `owl:Nothing`) in a filler of a dropped
+axiom of `A`. After the run on `K`, when `K` is consistent, look up `B`:
+
+1. **found empty** (or `B = owl:Nothing`), and `A` not: classify `O` in full, return that result.
+2. **decided to have a member**: nothing to do.
+3. **undecided**: keep the result, count `B` in `unread_fillers_undecided`.
+
+`owl:Thing` as a filler is always decided. `owl:Thing` as `A` is never in the list of empty classes, so
+with an empty filler it always goes to 1 (there `O` is inconsistent). If `K` is inconsistent, so is `O`,
+and the answer stands without looking at fillers. "Signals" says what counts as decided.
 
 ## Theorem
 
-Let `K* = K ∪ {A ⊑ ⊥ : A ∈ U}` be the result of the repetition. Under C1 to C4, `O` and `K*` have
-the same subsumptions between class names, the same unsatisfiable classes, and the same consistency.
+If `K` is consistent and for every `(A, B) ∈ need(D)` either `B` is satisfiable in `K` or `A` is not,
+then under C1 to C3 `O` and `K` have the same subsumptions between class names, the same empty classes,
+and `O` is consistent.
 
-**`K*` ⟹ `O`.** By induction over the rounds: if `O ⊨ K` with the additions so far, and that
-entails `B ⊑ ⊥`, then `O ⊨ A ⊑ ∃….B ⊑ ⊥`.
+`O` entails what `K` does. For the converse take a model `I` of `K`, for a non-subsumption with an
+`x ∈ C \ E`, and build a model of `O` with the same `x`.
 
-**`O` ⟹ `K*`.** If `K*` is inconsistent, so is `O`, and both entail everything. Otherwise let `I`
-be a model of `K*` (for a non-subsumption, with some `x ∈ C \ E`). Build a model of `O` that has
-the same `x`.
+1. **Witnesses.** For each `(A, B) ∈ need(D)` with `A` satisfiable take a model `J_B` of `K` with a member
+   of `B`. `M` is the disjoint union of `I` and all `J_B`; all share the one fixed data domain.
+   Individuals are read in `I`. *`M` is a model of `K`:* a class expression without individual and without
+   the universal role has in each part exactly the members it has there (induction; `≤n`, `=n` and `Self`
+   included, as no edge leaves a part). So class axioms, domains and ranges hold. An assertion speaks
+   about an element of `I`, whose neighbours are in `I`, so also the individuals inside its expression
+   mean the same. Role axioms, chains and data axioms hold part by part. *Without C3 this step is false.*
+2. **New edges.** `M'` is `M` with every unread role interpreted as **all pairs** of elements. Class
+   names, read roles, data properties and individuals are as in `M`.
+3. **Lemma.** An expression of `K` at `+` has in `M'` at least its members in `M`, at `−` at most, at
+   `±` the same. By induction, one line per row of the table: `∃r.X`, `≥n` at `+`: more edges, more `X`.
+   At `−`: `r` is read, so the same edges, and fewer `X`. `∀r.X` at `+`: same edges, more `X`; at `−`:
+   more edges, fewer `X`. `≤n r.X` at `+`: same edges, and `X`, which stands at `−`, has fewer members;
+   at `−`: more edges and more `X`. `=n` always: same edges, and `X` at `±` is the same. If only the
+   role of `=n r.X` were kept, a change of `X` would change the count. `Self`, `HasValue`: at `+` more
+   edges, at `−` the same. An expression at `±` has only read roles by these rows. So every class
+   axiom, assertion, domain and range of `K` holds in `M'`.
+4. **Role axioms of `K`.** With an unread head: the head is all pairs. With a read head: every role of the
+   body is read by the closure, so nothing changed. This covers chains that mix read and unread roles:
+   they exist only with an unread head. Equivalent and inverse roles are both read or both unread.
+   Transitive, symmetric and reflexive hold of all pairs. The axioms that forbid edges, and `r ⊑ bottom`,
+   concern read roles only.
+5. **`D` holds.** Let `A ⊑ E` be in `D` and `y ∈ A`; so `A` is satisfiable. *Every filler `F` in `E` has a
+   member in `M'`*, by induction: `⊤` has one; a name `B` has one in `J_B`; `{a, …}` alone has `a`; an
+   `∃s.F'` or `HasValue(s a)` with `s` unread holds at **every** element as soon as `F'` has a member;
+   an intersection of such expressions with one name holds at every member of that name. The last step
+   fails for two names and for a name with `{a}`: each has a member, but perhaps no common one. `y` is
+   connected to the member of `F`, as `r` is all pairs.
+6. Class names are as in `M`, so `x ∈ C \ E` still. ∎
 
-1. *Witnesses.* For every `(A, B) ∈ need(D)` with `A ∉ U` and `A` satisfiable, `B` is satisfiable
-   with respect to `K*`. Take a model `J_B` of `K*` with a member of `B`, as many disjoint copies as
-   the largest `n` in `D`. Let `M` be the disjoint union of `I` and all copies. Individuals are read
-   in `I`. By C3 every class axiom, role axiom and key speaks about one element and what is connected
-   to it (a key only about named elements, all in `I`), so `M` is a model of `K*`.
-2. *New edges.* Let `M'` be `M` with every unread role interpreted as **all pairs** of elements.
-3. *`K*` still holds.* Read roles are unchanged. In a class expression, unread roles occur only
-   where more edges make a positive expression larger and a negative one smaller, so each `⊑` stays
-   true. A role axiom with an unread head has "all pairs" as its head. One with a read head has only
-   read roles in its body, so nothing in it changed. Symmetry, transitivity, reflexivity, inverse
-   and equivalence hold of "all pairs". The axioms that forbid edges are only about read roles.
-4. *`D` holds.* Take `A ⊑ ∃r.F` and `y ∈ A`. If `A` is unsatisfiable in `K*`, there is no `y`.
-   Otherwise there are `n` members of `F`, by induction on `F`: `⊤` has the elements of the copies
-   (add a copy of `I` without its individuals if there are too few), a name `B` has the members in
-   its copies, `{a}` has `a`, an existential over an unread role holds at *every* element as soon as
-   its filler has members, and an intersection with one name holds at that name's members. `y` is
-   connected to all of them.
-5. Class names have the same members as in `M`, so `x ∈ C \ E` still. ∎
+**Circles need no care.** Step 2 connects all witnesses at once: `A ⊑ ∃r.B`, `B ⊑ ∃s.A` needs no order.
 
-**Circles need no special care.** Step 1 takes one witness per filler and step 2 connects them all
-at once, so `A ⊑ ∃r.B`, `B ⊑ ∃s.A` is satisfied in one go, without well-founded order. If `A` is
-empty for another reason, the emptiness runs round the circle one class per repetition.
+## Signals
 
-**`≥2 r.{a}`** is empty, so a filler made of individuals is admitted for `∃` and `≥1` only.
+**Which fillers are decided.** A filler is decided to have a member only by
 
-## The stages of `classify`
+- a run on `K` whose `completeness_guaranteed()` is true (there the saturation decides every class), or
+- a checked model with a member of `B`: `ProbeBy::SharedModel`, `ProbeBy::ProvenRow`, or
+  `ProbeBy::Tableau` with a `Sat` verdict, not cut, where `main_tableau_sat_is_model()` holds and
+  `data_case_split_risk` is false (#918).
 
-Because the *input* is reduced, the theorem is about two ontologies and not about one engine. Every
-stage then does what it always does, on `K*`:
+`ProbeBy::WedgeSat`, a cut probe, and a class that is only missing from the list of empty classes are
+**undecided**. The first step needs a set of decided classes out of the probe loop
+(`classify.rs`, `for (i, is_sat, by) in unsat_probe_results`); without it count every filler as undecided
+unless the first item holds.
 
-- **Saturation.** Also true by itself, even where it is incomplete: from an edge over an unread role
-  its rules give more edges over unread roles (inheritance, chains, super-roles) and, when the target
-  is empty, `A ⊑ ⊥`. Triggers, domains, poisoned roles, functional merges and the inverse contexts
-  all need a read role. `need(D)` replaces the one remaining rule.
-- **Hypertableau.** `HyperCache::build` saturates its own copy and reads the edges as `exists_seed`
-  (`reasoner/src/lib.rs:7806-7850`). It must therefore get `K*` as well. If only the first saturation
-  skipped the facts, it would derive them again: no error, no gain.
-- **Fragment gates.** `is_pure_el` and `saturator_complete_fragment` certify the saturation for the
-  axioms they see. On `K*` they see `K*`, and the theorem carries the answer to `O`. **Unsafe:** a
-  saturation that skips facts under a gate that looked at `O`, without the check of C4. That is D10.
-- **Shared model.** `shared_model::Source` holds the *source* and checks the model against it, while
-  the construction uses the reduced axioms. With `O` as source every model would fail on the dropped
-  axioms and the searches it saves would come back. **`Source` must be built from `K*`.** Its claim
-  becomes "does not follow from `K*`", which the theorem carries over.
-- **Label heuristic, `trust_sat`, per-pair search.** They search in `K*`. The answers are as
-  trustworthy as today.
-- **Consistency check.** Role assertions over unread roles can go too, by the same proof.
-- **`completeness_guaranteed`.** May be true for `O` when it is true for the run on `K*`, since then
-  the emptiness of each filler is decided too. If the run on `K*` was cut, a filler may be empty
-  unnoticed; `incomplete` is set then as today.
-- **`dropped`, parse and conversion signals.** Must be computed from `O`, or an unsupported construct
-  in a dropped axiom would vanish from the report. C2 admits nothing that conversion drops.
+**What the result may claim**, compared with today's run on `O`:
 
-## Surfaces that keep all facts
+| fillers | positives | refutations | against today |
+|---|---|---|---|
+| all decided | proven | as good as those of the run on `K` | the same |
+| some undecided | proven | hold for `K`; for `O` only if the undecided `B` have members | see below |
 
-| surface | why |
-|---|---|
-| `realize` | instances of `∃r.B` and role values; calls `classify_top_down_internal_capturing` itself, so a reduction in `classify_with_budget` does not reach it |
-| `explain`, `prove`, justifications, repair | must cite the axioms |
-| `verify-el`, `classify --saturation-only` | their subject is the closure of `O` |
-| `sat-expr`, `subclass-expr`, `instances-expr`, property queries | **the query can read a role that `O` does not**: with `C ⊑ ∃r.B`, `∃r.B ⊑ ∃r.⊤` in a query needs the edge |
-| `sat`, `subclass` | the theorem covers names, but one prepared ontology serves both kinds of query |
-| `ClassifySession` (incremental) | a new axiom can start to read a role. Keep `O`; a change of the read set means a fresh run |
+Today a missed emptiness of `B` costs `B ⊑ ⊥`, and `A ⊑ ⊥` only if the search for `A` misses it as
+well. With the reduction the second follows from the first, and with it what follows from `A ⊑ ⊥`
+(case 3 below). So **the reduced run can miss more than the full run, but only below a class whose
+`Sat` was trusted or cut.** Both are reported today: a trusted one in `trusted_sat_refutations`, a cut one
+in `incomplete`. What is new is that a refutation *checked* by the shared model on `K` rests on a trusted
+filler. Therefore:
 
-## Cases that fail (each confirmed with HermiT)
+- `incomplete` keeps its meaning, "something was cut". An undecided filler does not set it.
+- `unread_fillers_undecided > 0` is its own field, and a new condition of `completeness_guaranteed()`:
+  it must be 0. The predicate is otherwise asked of the run on `K`. It may then be true where the run
+  on `O` says false (`ore_ont_1172`): correct, by the theorem.
+- The shared model's documentation must say "does not follow from `K`".
 
-1. **Nominal in the TBox.** `C ⊑ ∃r.B`, `B ⊑ {a}`, `C ⊑ {a}`. `O ⊨ C ⊑ B`, because a member of `C`
-   forces `a ∈ B`. Without the first axiom it is lost, although `r` is unread. No second copy of `B`
-   can exist beside `a`, so step 1 fails.
-2. **Universal role.** `C ⊑ ∃r.B`, `∃U.B ⊑ D`. `O ⊨ C ⊑ D`. (rustdl does not find it today.)
-3. **Empty filler, seen too late.** `A ⊑ ∃r.B`, `B ⊑ ⊥`, `Y ⊑ A ⊔ Z`. `O ⊨ Y ⊑ Z`. Marking `A` and
-   its subclasses empty in the finished result (`close_empty_classes`) misses it. So `A ⊑ ⊥` must
-   go in as an axiom and the run be repeated.
-4. **Empty circle.** `A ⊑ ∃r.B`, `B ⊑ ∃s.A`, `X ⊑ ∃r.B`, `A ⊑ E ⊓ F`, `E`, `F` disjoint. All of
-   `A`, `B`, `X` are empty. One round finds `B`, the next `X`.
-5. **Polarity.** `A ≡ G ⊓ ∃r.B` reads `r`: leaving out `C ⊑ ∃r.B` loses `C ⊑ A`.
+**Diagnostics describe `O` by construction.** C2 and C3 are chosen so that a dropped axiom can never be
+reported: it has only names, `∃`, `HasValue` and named individuals, all of which conversion takes; no
+cardinality, so `nonsimple_out_of_profile` cannot count it; no data and no role shared with a data
+property (`data_case_split_risk`); no universal role or role above it (`universal_role_ordinary`);
+`collapsed_operands` never counts a `SubClassOf`. `HasKey` is refused because `convert/keys.rs::lower`
+accepts a key only when the file has no class axiom, so leaving out the last one can erase the report.
+So `dropped(K) = dropped(O)`, and nothing has to be converted twice. The notes of the RDF reader are
+components of `K`. In debug builds and in the tests convert `O` too and compare all five fields.
 
-## Domain and range (second step)
+**A second run** must start clean: drop the first result with its thread-local consistency signals
+(`with_classify_stats` does it), keep the *original* deadline `t0 + global_budget`, and keep
+`conversion_cut`: if the first conversion was cut, return its result, do not try again.
 
-A domain or range need not block. Let `s` be a signed role reached from `r` by inclusions, inverses
-and symmetry, not through a chain. For `Domain(s, X)` on the side of `A`, replace `A ⊑ ∃r.F` by
-`A ⊑ X` (what `role_effects` does today). For `Range(s, X)`, `X` must be a told superclass of the
-one name in `F`. No role above a chain that contains such a role may have a domain or range, and
-roles nested in `F` may have none. Proof: as above, but instead of "all pairs" add only the edges
-`(y, w)` for `y ∈ A` and its witness, and close them under the role axioms. Each new edge of `s`
-starts in the domain and ends in the range, since a transitive step keeps the first start and the
-last end. ∎
+## Stages of `classify`
 
-## How it relates to what exists
+The *input* is reduced, so every stage does what it always does, on `K`.
 
-`role_effects` (`saturation/src/lib.rs:1130, 1727`) lists, per role, the super-roles with a domain or
-a poisoned role. It only shortens what is *done* with a fact. The fact is still stored, copied to
-every subclass and fed to the chains. `BareRoleDecls` (`classify.rs`, "observable") is the nearest
-relative: the same closure without polarity, used to admit bare inverse and symmetry declarations.
-It marks every role in any concept, so it can not be reused as it is.
+- **Hypertableau.** Where the hyper cache is enabled, `HyperCache::build` saturates its own copy and
+  seeds edges from it. It gets `K` too, or it would derive the facts again.
+- **Fragment gates** see `K`. **Unsafe:** a saturation that skips facts under a gate that looked at `O`.
+- **Shared model.** `shared_model::Source` must be built from `K`, or every model fails on `D`. The number
+  of certified classes can differ from the full run in either direction; the theorem says nothing on it.
+- **Role assertions** over unread roles could go too, by the same proof. Not in the first step.
 
-## Where to put it
+## Which entry points
 
-In `classify_with_budget` (`reasoner/src/classify.rs:2167`), on the `SetOntology`, before
-`convert_ontology_with_deadline` and `Source::new`, as a pure function in a new module:
-`unread::reduce(&SetOntology) -> Option<(SetOntology, Need)>`. Reasons: conversion, both saturations,
-the wedge, the gates and `Source` all get the same axioms, and the other surfaces are not touched.
-Dropped axioms may hold the only mention of a class, so add a `DeclareClass` for every name in them.
-The CLI, Python and `diagnose` paths that call `classify` differently stay as they are.
+`classify_with_budget` (`reasoner/src/classify.rs:2167`), before `convert_ontology_with_deadline` and
+`Source::new`: `unread::reduce(&SetOntology) -> Option<(SetOntology, Need)>` in a new module. Add a
+`DeclareClass` for each name in `D`. This covers `rustdl classify` (`cli/src/main.rs:930`) and Python
+(`py/src/classify.rs:403`). It does **not** cover the Rust functions `classify`, the timeout and global
+variants and `classify_top_down*`: they stay on `O`, and the documentation has to say so.
 
-Alternative inside the saturation: skip the push and keep an index `B ↦ {A}` for emptiness. It finds
-empty fillers without a second run, but conversion, wedge and shared model gain nothing. Later, maybe.
+These must keep all facts: `realize` (instances of `∃r.B`, role values); `explain`, `prove`,
+justifications, repair (they cite axioms); `verify-el`, `--saturation-only`; every query with an
+expression or a property, **because the query can read a role that `O` does not**; `sat`, `subclass`
+(they share a prepared ontology with those); `ClassifySession` (a new axiom can start to read a role).
+
+## Cases that fail when a condition is broken (each confirmed with HermiT, with and without `D`)
+
+`D` is the first axiom. "Lost" is what `O` entails and `K` does not.
+
+| # | ontology | lost |
+|---|---|---|
+| 1 | `C ⊑ ∃r.B`; `B ⊑ {a}`, `C ⊑ {a}` | `C ⊑ B`: nominal in the TBox |
+| 2 | `C ⊑ ∃r.B`; `∃U.B ⊑ E` | `C ⊑ E`: universal role |
+| 3 | `A ⊑ ∃r.B`; `B ⊑ ⊥`, `Y ⊑ A ⊔ Z` | `Y ⊑ Z`: marking `A` empty afterwards is too late |
+| 4 | `A ⊑ ∃r.B`, `B ⊑ ∃s.A`, `X ⊑ ∃r.B` (all dropped); `A ⊑ E ⊓ F`, `E`, `F` disjoint | `B ⊑ ⊥`, `X ⊑ ⊥`: emptiness runs round a circle, one class per lookup, hence the full run |
+| 5 | `C ⊑ ∃r.B`; `A ≡ G ⊓ ∃r.B`, `C ⊑ G` | `C ⊑ A`: polarity of a definition |
+| 6 | `A ⊑ ∃r.(B ⊓ {a})`; `a : ¬B` | `A ⊑ ⊥`: individual inside an intersection |
+| 7 | `A ⊑ ∃r.({a} ⊓ {b})`; `a ≠ b` | `A ⊑ ⊥`: the same without a name |
+| 8 | `⊤ ⊑ ∃r.⊤`; `a : =0 s.(∃r.⊤)`, `s(a a)` | inconsistency: filler of `=n` |
+| 9 | `⊤ ⊑ ∃r.⊤`; `HasKey(∃r.⊤ () (d))`, `d(a x)`, `d(b x)`, `a ≠ b` | inconsistency: class of a key |
+| 10 | `A ⊑ HasValue(r a)`; `a : A`, `∃r.Self ⊑ ⊥` | inconsistency: `Self` on the left |
+| 11 | `⊤ ⊑ ∃r.⊤`; `∀s.(∃r.⊤) ⊑ C` | `⊤ ⊑ C`: filler of a negative `∀` |
+| 12 | `⊤ ⊑ ∃r.⊤`; `≤0 s.¬(∃r.⊤) ⊑ C` | `⊤ ⊑ C`: filler of a negative `≤` |
+| 13 | `⊤ ⊑ ∃r.⊤`; `C ⊑ ≤0 s.(∃r.⊤)`, `C ⊑ ∃s.E` | `C ⊑ ⊥`: filler of a positive `≤` |
+
+HermiT misses 9 as written, and finds it once the key's class has a name (`N ≡ ∃r.⊤`, `HasKey(N …)`). By
+the semantics it is inconsistent; the random test therefore names such classes for HermiT.
+Also confirmed: `r ⊑ s`, `r ⊑ t` with `s`, `t` disjoint, and a chain `r s ⊑ t` with `∃t.C` on the left.
+
+## Second step: domain and range
+
+A domain or range need not block. Let `s` be a signed role reached from `r` by inclusions, inverses and
+symmetry, not through a chain. For `Domain(s X)` on the side of `A`, replace `A ⊑ ∃r.F` by `A ⊑ X`. For
+`Range(s X)`, `X` must be a told superclass of the one name in `F`. No role above a chain that contains
+such a role may have a domain or range, and roles nested in `F` may have none. Proof: instead of all
+pairs add only the edges from `y ∈ A` to its witness and close them under the role axioms; each new edge
+of `s` starts in the domain and ends in the range. Note that `A ⊑ X` is new, not a subset of `O`, so here
+a mistake could give a *wrong positive*. It adds 11 pool files; leave it out until the first step is in.
 
 ## What was tested
 
-*Random files against HermiT* (`fuzza.py`, `gen.py`; 3,000 files, 7 classes, 5 roles, features from
-the whole table, individuals in half of them). 2,577 answered by HermiT, 479 refused by C3, 1,908
-reduced, 6,805 axioms left out. After the repetition of C4: **no difference** in the 1,907 that could
-be compared (273 needed a repetition), and none in 1,923 with the domain and range rule.
-Every deliberately wrong condition was tried on the same files; all differences are misses:
+@@TEST@@
 
-| wrong on purpose | files | differ |  | wrong on purpose | files | differ |
-|---|---|---|---|---|---|---|
-| no filler check | 3,000 | 273 | | inverse ignored | 1,500 | 9 |
-| left side not a reader | 1,500 | 18 | | functional ignored | 1,500 | 9 |
-| super-roles ignored | 1,500 | 43 | | universal role admitted | 1,000 | 7 |
-| chains ignored | 1,500 | 1 | | nominals admitted | 1,000 | 2 |
-| `∀` ignored | 1,500 | 1 | | domain / range ignored | 1,000 | 15 / 3 |
-| `≤n` ignored | 1,500 | 1 | | asymmetric, irreflexive ignored | 1,000 | 4 |
-| definitions one-sided | 1,000 | 1 | | negative assertion ignored | 1,000 | 1 |
-| `∃r.Self` on the left ignored | 1,500 | **0** | | disjoint roles ignored | 1,000 | **0** |
-
-The two zeros: disjoint roles matter (`A ⊑ ∃r.B`, `r ⊑ s`, `r ⊑ t`, `s`, `t` disjoint: `A` is empty,
-confirmed by hand with HermiT), so this row needs a written test. For `∃r.Self` I know no failing case
-within OWL 2 DL and keep the row as a precaution. `HasKey` was in the random files, but not as a
-sabotage. Rows with 1 or 2 hits are weakly tested.
-
-*Reach, all 1,920 pool files* (`ore.tsv`): 1,392 have existentials. 768 are admitted with at least
-one axiom left out, **441 with at least 300**, 50 of these unfinished in the study's timing table. 33.1
-of 45.9 million existential axioms go. C3 refuses 444 files, but only 13 of them have 300 axioms to
-lose. The domain and range rule adds 11 files. 78 files have at least 300 role assertions over
-unread roles.
-
-*rustdl on the full and the reduced file*, both flags on, 100 random admitted files under 8 CPU-s, one
-run each: 99 same closure, 130 → 97 CPU-s with parsing. The other, `ore_ont_13690`, has an
-unsatisfiable filler and loses one empty class: exactly C4, on a real file. On one file
-(`ore_ont_1172`) `completeness_guaranteed` turns from false to true.
+*rustdl on the full and the reduced file*, both flags on, 100 admitted files under 8 CPU-s, one run each:
+99 same closure, 130 → 97 CPU-s. The other, `ore_ont_13690`, has an empty filler: C4 on a real file.
 
 ## Tests to write
 
-- The five cases above and `cyclesat`, each compared with the full run; one test per row of the C1
-  table in which the read changes a class subsumption, and one per "no" row in which `D` is not empty.
-- Super-role, chain, declared inverse, `r⁻`, equivalent role: a reader one step above `r`.
-- Shared model on: the number of certified classes is the same with and without the reduction.
-- `dropped`, the class list, `realize`, `prove` and `subclass-expr` are the same with and without it.
-- Sabotage: remove one row of the table at a time; the random test must fail for each.
+- The 13 cases, each against the run on `O`; one test per row of both tables where a "read" changes an
+  answer, and one per "none" where `D` is not empty.
+- Fillers: nested and one-member intersections, `{a}` inside each, the same name twice, `owl:Nothing`,
+  `A = owl:Thing`, an anonymous individual. Annotated axioms with nested annotations.
+- Closure: a reader one step above `r` by super-role, chain (first, middle, last place), declared
+  inverse, `r⁻`, equivalent role, `r ⊑ bottom`; `DisjointUnion`.
+- Signals: a filler whose emptiness the wedge misses gives `unread_fillers_undecided ≥ 1` and no
+  guarantee; the five diagnostics are equal with and without the reduction; a file with an assertion-only
+  key and one `A ⊑ ∃r.F` still reports `HasKey`; a cut conversion does not lead to a second run.
+- `realize`, `prove`, `subclass-expr` and the Rust functions listed above: unchanged.
+- Sabotage: remove one row at a time; a named test must fail for each.
 - Two-arm sweep over the pool, closures compared, before the default changes.
 
 ## Smallest first step
 
-`unread::reduce` with C1 to C4 without domain and range, behind `RUSTDL_UNREAD_ROLES=1`, default OFF.
-Only if at least 300 axioms go. If `U ≠ ∅`, classify `O` in full. Report in `ClassificationStats` the
-number of axioms left out and whether the full run was needed.
+`unread::reduce` with C1 to C4, without domain and range and without dropping role assertions, behind
+`RUSTDL_UNREAD_ROLES=1`, default OFF, and only if at least 300 axioms go. If a filler is empty, classify
+`O`. Report the number of axioms left out, `unread_fillers_undecided`, and whether the full run was needed.
+
+## Changed after the review
+
+The first version admitted `B ⊓ {a}`; its proof said that an intersection with one name has a member,
+which is false with an individual beside it. Its table did not say what happens to the filler of `=n`
+or to the class of a key. It said that no failing case for `∃r.Self` was known (case 10 is one), that the
+shared model certifies the same number of classes, and that `incomplete` covers an undecided filler.

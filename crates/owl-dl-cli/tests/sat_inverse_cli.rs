@@ -1,6 +1,6 @@
-//! `RUSTDL_SAT_INVERSE=1`: what a class says about its successors through an inverse role
-//! reaches the saturation closure. Off by default, and it never changes what is claimed
-//! about completeness.
+//! `RUSTDL_SAT_INVERSE`: what a class says about its successors through an inverse role
+//! reaches the saturation closure. On by default, `=0` turns it off, and it never changes what is
+//! claimed about completeness.
 #![allow(clippy::unwrap_used)]
 
 use std::fmt::Write as _;
@@ -58,6 +58,7 @@ impl Drop for Fixture {
 }
 
 const ON: (&str, &str) = ("RUSTDL_SAT_INVERSE", "1");
+const OFF: (&str, &str) = ("RUSTDL_SAT_INVERSE", "0");
 const FAST: &[&str] = &["classify", "--saturation-only", "--json"];
 
 fn holds(json: &str, sub: &str, sup: &str) -> bool {
@@ -71,10 +72,11 @@ fn field(json: &str, name: &str) -> serde_json::Value {
 }
 
 #[test]
-fn the_closure_follows_an_inverse_only_with_the_flag() {
+fn the_closure_follows_an_inverse_unless_the_flag_is_off() {
     let f = Fixture::new("closure");
-    let (off, _) = f.run(&[], FAST, &[]);
+    let (off, _) = f.run(&[OFF], FAST, &[]);
     let (on, note) = f.run(&[ON], FAST, &[]);
+    assert_eq!(on, f.run(&[], FAST, &[]).0, "on by default");
     assert!(!holds(&off, "A", "F") && holds(&on, "A", "F"), "{on}");
     assert!(!holds(&on, "B", "F") && !holds(&on, "T", "D"), "{on}");
     let empty = serde_json::json!(["http://ex/#X"]);
@@ -152,7 +154,7 @@ fn a_deadline_is_told_and_keeps_the_rest() {
         "--json",
         "--global-timeout-ms",
     ][..];
-    let (off, _) = f.run(&[], &[fast, &["1"]].concat(), &[]);
+    let (off, _) = f.run(&[OFF], &[fast, &["1"]].concat(), &[]);
     let (on, note) = f.run(&[ON], &[fast, &["1"]].concat(), &[]);
     assert_eq!(field(&on, "incomplete"), true, "{note}");
     assert_eq!(field(&off, "incomplete"), false);
@@ -174,7 +176,7 @@ fn the_full_answers_are_the_same() {
     // A pair cut by its budget would depend on the load.
     let classify = &["classify", "--json", "--pair-timeout-ms", "0"][..];
     for command in [classify, &["consistent"]] {
-        let (off, _) = f.run(&[], command, &[]);
+        let (off, _) = f.run(&[OFF], command, &[]);
         let (on, _) = f.run(&[ON], command, &[]);
         if command[0] == "classify" {
             for name in [
@@ -189,7 +191,7 @@ fn the_full_answers_are_the_same() {
         }
     }
     for (sub, sup) in [("A", "F"), ("B", "F"), ("T", "D"), ("X", "T")] {
-        let off = f.run(&[], &["subclass"], &[sub, sup]).0;
+        let off = f.run(&[OFF], &["subclass"], &[sub, sup]).0;
         assert_eq!(off, f.run(&[ON], &["subclass"], &[sub, sup]).0);
     }
 }
@@ -199,7 +201,7 @@ fn the_full_answers_are_the_same() {
 #[test]
 fn prove_is_unchanged() {
     let f = Fixture::new("prove");
-    let off = f.run(&[], &["prove"], &["A", "F"]);
+    let off = f.run(&[OFF], &["prove"], &["A", "F"]);
     assert_eq!(off, f.run(&[ON], &["prove"], &["A", "F"]));
 }
 
@@ -218,7 +220,7 @@ EquivalentClasses(:W ObjectSomeValuesFrom(:R ObjectSomeValuesFrom(ObjectInverseO
 )
 ";
     let f = Fixture::of("nominal", src);
-    for env in [&[][..], &[ON]] {
+    for env in [&[OFF][..], &[ON]] {
         let (json, _) = f.run(env, FAST, &[]);
         assert!(holds(&json, "X", "W") && !holds(&json, "Y", "W"), "{json}");
     }
@@ -248,14 +250,14 @@ fn rules_and_inverse_roles_together() {
         "SubClassOf(ObjectOneOf(:b) :Q) SubClassOf(:L ObjectOneOf(:b))\n",
     );
     for f in [&beside, &listed] {
-        let (off, _) = f.run(&[], full, &[]);
+        let (off, _) = f.run(&[OFF], full, &[]);
         let (on, _) = f.run(&[ON], full, &[]);
         for name in ["consistent", "direct_subsumptions", "unsatisfiable"] {
             assert_eq!(field(&off, name), field(&on, name), "{name}");
         }
         assert_eq!(field(&on, "consistent"), true);
         // The closure alone needs the flag for the same answer.
-        let (fast_off, _) = f.run(&[], FAST, &[]);
+        let (fast_off, _) = f.run(&[OFF], FAST, &[]);
         let (fast, _) = f.run(&[ON], FAST, &[]);
         assert!(!holds(&fast_off, "A", "F") && holds(&fast, "A", "F"));
         assert_eq!(field(&fast, "unsatisfiable"), field(&on, "unsatisfiable"));
@@ -274,7 +276,7 @@ fn rules_and_inverse_roles_together() {
     assert!(plain > 0 && bound(&beside) > plain && bound(&listed) > 0);
     // Only an inverse role shows that nothing is in `X`.
     let clash = with("rule-clash", "P", "X", "");
-    for env in [&[][..], &[ON]] {
+    for env in [&[OFF][..], &[ON]] {
         for command in [full, &["consistent", "--json"]] {
             let (json, _) = clash.run(env, command, &[]);
             assert_eq!(field(&json, "consistent"), false, "{json}");

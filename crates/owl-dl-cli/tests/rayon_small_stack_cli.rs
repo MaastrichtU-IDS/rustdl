@@ -37,6 +37,9 @@ fn classify_on_2_mib_workers(n: usize) -> (Output, serde_json::Value) {
             cmd.env_remove(k);
         }
     }
+    // On by default since the version after 0.9.0; they answer before the engine under test.
+    cmd.env("RUSTDL_SHARED_MODEL", "0")
+        .env("RUSTDL_SAT_INVERSE", "0");
     let o = cmd
         .env("RUSTDL_RAYON_STACK_MB", "2")
         .env("RAYON_NUM_THREADS", "2")

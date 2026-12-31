@@ -5903,7 +5903,7 @@ fn classify_top_down_internal_impl(
     } else {
         crate::proven_rows::ProvenRows::default()
     };
-    // `RUSTDL_SHARED_MODEL` (default OFF): one checked model in place of the searches of the
+    // `RUSTDL_SHARED_MODEL` (default ON): one checked model in place of the searches of the
     // classes that have an element in it. See `shared_model`.
     let certified_row = |i: usize| proven.oracle(reported.class_id(i));
     let shared = source
@@ -8883,7 +8883,12 @@ Ontology(<http://rustdl.test/test>\n\
             "fixture is wrong: :A must be unsatisfiable via the symmetric back-edge"
         );
         // The saturator misses it — hence the gate must never certify it.
-        let sat_only = classify_saturation_only(&onto).expect("saturation-only");
+        // Its rules, without the contexts of `RUSTDL_SAT_INVERSE`: these find it, but they are
+        // bounded, so the gate cannot rest on them.
+        let sat_only = {
+            let _env = EnvGuard::set(&[("RUSTDL_SAT_INVERSE", "0")]);
+            classify_saturation_only(&onto).expect("saturation-only")
+        };
         assert!(
             sat_only.unsatisfiable_classes().is_empty(),
             "saturator unexpectedly derived the symmetry-driven unsat; \

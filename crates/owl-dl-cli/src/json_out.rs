@@ -96,7 +96,7 @@ pub(crate) fn conversion_block_for_roles(
 ///
 /// Not counted: decisions read off a row that `RUSTDL_SKIP_PROVEN_SEARCHES=1` certified
 /// (`proven_row_sat_hits`, `proven_row_pruned`) or off the checked model of
-/// `RUSTDL_SHARED_MODEL=1` (`shared_model_sat_hits`, `shared_model_pruned`). No wedge ran for those classes. That
+/// `RUSTDL_SHARED_MODEL` (`shared_model_sat_hits`, `shared_model_pruned`). No wedge ran for those classes. That
 /// does not raise `completeness_guaranteed`, which stays `false` even when this reads 0
 /// because every class was certified.
 ///
@@ -246,9 +246,8 @@ pub(crate) struct ClassifyJson {
     /// Added without a `schema_version` bump.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) wedge_block_validation: Option<WedgeBlockValidationJson>,
-    /// `RUSTDL_SHARED_MODEL=1` (experimental, off by default): what one checked finite model
-    /// contributed. Absent with the flag off. See [`SharedModelJson`]. Added without a
-    /// `schema_version` bump.
+    /// What one checked finite model contributed. Absent with `RUSTDL_SHARED_MODEL=0` and with
+    /// `--saturation-only`. See [`SharedModelJson`]. Added without a `schema_version` bump.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) shared_model: Option<SharedModelJson>,
     /// #712: main-tableau `Sat`s in this run that rested on any pair block in a context
@@ -449,7 +448,7 @@ pub(crate) struct ClassifyJson {
     /// separate from `incomplete`; the command also prints a stderr note. Added without
     /// a `schema_version` bump.
     pub(crate) nonsimple_out_of_profile: usize,
-    /// `RUSTDL_SAT_INVERSE=1` or `RUSTDL_SAT_UNION=1` only, absent without them: how often the
+    /// Absent with `RUSTDL_SAT_INVERSE=0` (unless `RUSTDL_SAT_UNION=1`): how often the
     /// reasoning with inverse roles stopped before its end.
     /// Added without a `schema_version` bump.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -464,7 +463,7 @@ pub(crate) struct ClassifyJson {
     pub(crate) saturation_count_cuts: Option<u64>,
 }
 
-/// `shared_model` in `classify --json` (`RUSTDL_SHARED_MODEL=1`).
+/// `shared_model` in `classify --json` (`RUSTDL_SHARED_MODEL`, on by default).
 ///
 /// The model is checked against the axioms of the input, so what is decided from it is not
 /// part of `trusted_sat_refutations`. It raises no guarantee either: with every class
@@ -743,7 +742,7 @@ pub(crate) struct ConsistentJson {
     /// separate from `incomplete`; the command also prints a stderr note. Added without
     /// a `schema_version` bump.
     pub(crate) nonsimple_out_of_profile: usize,
-    /// `RUSTDL_SAT_INVERSE=1` or `RUSTDL_SAT_UNION=1` only, absent without them: how often the
+    /// Absent with `RUSTDL_SAT_INVERSE=0` (unless `RUSTDL_SAT_UNION=1`): how often the
     /// reasoning with inverse roles stopped before its end.
     /// Added without a `schema_version` bump.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -924,7 +923,7 @@ pub(crate) struct RealizeJson {
     /// certified. Voids `completeness_guaranteed` where the
     /// surface has one. See `owl_dl_core::convert::data_case_split_risk`.
     pub(crate) data_case_split_risk: bool,
-    /// `RUSTDL_SAT_INVERSE=1` or `RUSTDL_SAT_UNION=1` only, absent without them: how often the
+    /// Absent with `RUSTDL_SAT_INVERSE=0` (unless `RUSTDL_SAT_UNION=1`): how often the
     /// reasoning with inverse roles stopped before its end.
     /// Added without a `schema_version` bump.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -999,7 +998,7 @@ pub(crate) struct DisjointJson {
     /// certified. Voids `completeness_guaranteed` where the
     /// surface has one. See `owl_dl_core::convert::data_case_split_risk`.
     pub(crate) data_case_split_risk: bool,
-    /// `RUSTDL_SAT_INVERSE=1` or `RUSTDL_SAT_UNION=1` only, absent without them: how often the
+    /// Absent with `RUSTDL_SAT_INVERSE=0` (unless `RUSTDL_SAT_UNION=1`): how often the
     /// reasoning with inverse roles stopped before its end.
     /// Added without a `schema_version` bump.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1099,7 +1098,7 @@ pub(crate) struct SatExprJson {
     /// certified. Voids `completeness_guaranteed` where the
     /// surface has one. See `owl_dl_core::convert::data_case_split_risk`.
     pub(crate) data_case_split_risk: bool,
-    /// `RUSTDL_SAT_INVERSE=1` or `RUSTDL_SAT_UNION=1` only, absent without them: how often the
+    /// Absent with `RUSTDL_SAT_INVERSE=0` (unless `RUSTDL_SAT_UNION=1`): how often the
     /// reasoning with inverse roles stopped before its end.
     /// Added without a `schema_version` bump.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1199,7 +1198,7 @@ pub(crate) struct SubclassExprJson {
     /// certified. Voids `completeness_guaranteed` where the
     /// surface has one. See `owl_dl_core::convert::data_case_split_risk`.
     pub(crate) data_case_split_risk: bool,
-    /// `RUSTDL_SAT_INVERSE=1` or `RUSTDL_SAT_UNION=1` only, absent without them: how often the
+    /// Absent with `RUSTDL_SAT_INVERSE=0` (unless `RUSTDL_SAT_UNION=1`): how often the
     /// reasoning with inverse roles stopped before its end.
     /// Added without a `schema_version` bump.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1282,7 +1281,7 @@ pub(crate) struct InstancesExprJson {
     /// certified. Voids `completeness_guaranteed` where the
     /// surface has one. See `owl_dl_core::convert::data_case_split_risk`.
     pub(crate) data_case_split_risk: bool,
-    /// `RUSTDL_SAT_INVERSE=1` or `RUSTDL_SAT_UNION=1` only, absent without them: how often the
+    /// Absent with `RUSTDL_SAT_INVERSE=0` (unless `RUSTDL_SAT_UNION=1`): how often the
     /// reasoning with inverse roles stopped before its end.
     /// Added without a `schema_version` bump.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1797,7 +1796,7 @@ pub(crate) struct PropHierJson {
     /// certified. Voids `completeness_guaranteed` where the
     /// surface has one. See `owl_dl_core::convert::data_case_split_risk`.
     pub(crate) data_case_split_risk: bool,
-    /// `RUSTDL_SAT_INVERSE=1` or `RUSTDL_SAT_UNION=1` only, absent without them: how often the
+    /// Absent with `RUSTDL_SAT_INVERSE=0` (unless `RUSTDL_SAT_UNION=1`): how often the
     /// reasoning with inverse roles stopped before its end.
     /// Added without a `schema_version` bump.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1943,7 +1942,7 @@ pub(crate) struct IndividualsJson {
     /// certified. Voids `completeness_guaranteed` where the
     /// surface has one. See `owl_dl_core::convert::data_case_split_risk`.
     pub(crate) data_case_split_risk: bool,
-    /// `RUSTDL_SAT_INVERSE=1` or `RUSTDL_SAT_UNION=1` only, absent without them: how often the
+    /// Absent with `RUSTDL_SAT_INVERSE=0` (unless `RUSTDL_SAT_UNION=1`): how often the
     /// reasoning with inverse roles stopped before its end.
     /// Added without a `schema_version` bump.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2054,7 +2053,7 @@ pub(crate) struct PropertyValuesJson {
     /// certified. Voids `completeness_guaranteed` where the
     /// surface has one. See `owl_dl_core::convert::data_case_split_risk`.
     pub(crate) data_case_split_risk: bool,
-    /// `RUSTDL_SAT_INVERSE=1` or `RUSTDL_SAT_UNION=1` only, absent without them: how often the
+    /// Absent with `RUSTDL_SAT_INVERSE=0` (unless `RUSTDL_SAT_UNION=1`): how often the
     /// reasoning with inverse roles stopped before its end.
     /// Added without a `schema_version` bump.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2174,7 +2173,7 @@ pub(crate) struct JustifyJson {
     /// justification found). Empty when nothing was dropped. Added without a
     /// `schema_version` bump.
     pub(crate) dropped: BTreeMap<String, u64>,
-    /// `RUSTDL_SAT_INVERSE=1` or `RUSTDL_SAT_UNION=1` only, absent without them: how often the
+    /// Absent with `RUSTDL_SAT_INVERSE=0` (unless `RUSTDL_SAT_UNION=1`): how often the
     /// reasoning with inverse roles stopped before its end.
     /// Added without a `schema_version` bump.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2363,7 +2362,7 @@ pub(crate) struct ProveJson {
     /// chains the #671 encoding did not cover (#712): `entailed: false` may then be a miss.
     /// The process-global count, as in `sat-expr --json`; the stderr note says the same.
     pub(crate) unencoded_chain_block_sats: u64,
-    /// `RUSTDL_SAT_INVERSE=1` or `RUSTDL_SAT_UNION=1` only, absent without them: how often the
+    /// Absent with `RUSTDL_SAT_INVERSE=0` (unless `RUSTDL_SAT_UNION=1`): how often the
     /// reasoning with inverse roles stopped before its end.
     /// Added without a `schema_version` bump.
     #[serde(skip_serializing_if = "Option::is_none")]

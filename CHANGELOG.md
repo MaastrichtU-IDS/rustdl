@@ -6,6 +6,21 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
+### Changed
+- Two settings that were opt-in in 0.9.0 are now on by default. `RUSTDL_SHARED_MODEL=0` and
+  `RUSTDL_SAT_INVERSE=0` turn them off again.
+  - `classify` rules out subsumptions with one checked model for all classes where the ontology
+    allows it (no data axioms, `ObjectHasValue` or `SameIndividual`). Building it now stops after
+    two minutes, or 6 ms for each class that needs a search if that is longer
+    (`RUSTDL_SHARED_MODEL_MAX_MS`, `0` for no limit).
+  - The saturation engine follows inverse properties, in every command.
+
+  On 1,920 ORE files (60 s and 8 GB each), `classify` now answers 1,822 instead of 1,777, none is
+  lost, and the 1,777 take 7% less CPU in all. Some files take longer, up to twice as long in one case.
+  `classify --json` has the new field `shared_model`, and all JSON outputs except `verify-el`'s have
+  `saturation_inverse_cuts`, which says if the reasoning with inverse properties stopped early (a note
+  on stderr says so too).
+
 ### Fixed
 - `classify` missed subsumptions and empty classes in ontologies with a nominal, also one that has
   nothing to do with them (#896): it kept the check of the hypertableau's models from judging any

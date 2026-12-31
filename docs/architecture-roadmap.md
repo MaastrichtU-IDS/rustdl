@@ -53,16 +53,16 @@ Three gaps follow from this table:
 | [#898](https://github.com/MaastrichtU-IDS/rustdl/pull/898) | `classify` skips classes whose saturation result is proved complete. `ore_ont_4208`: 401 to 55 CPU-s, same content. | off: `RUSTDL_SKIP_PROVEN_SEARCHES=1` |
 | [#899](https://github.com/MaastrichtU-IDS/rustdl/pull/899) | `classify` does not trust a wedge model that fails the block check. It finds the miss in [#896](https://github.com/MaastrichtU-IDS/rustdl/issues/896). On 902 ORE files: same answers, CPU +8%, two files newly `incomplete`. | on since 0.9.0 (`RUSTDL_WEDGE_DISTRUST_INVALID=0`: off) |
 | [#901](https://github.com/MaastrichtU-IDS/rustdl/pull/901) | One finite model for all classes, checked against the source axioms (`rustdl shared-model`). | hidden diagnostic |
-| [#903](https://github.com/MaastrichtU-IDS/rustdl/pull/903) | `classify` takes non-subsumptions from that model. | off: `RUSTDL_SHARED_MODEL=1` |
+| [#903](https://github.com/MaastrichtU-IDS/rustdl/pull/903) | `classify` takes non-subsumptions from that model. | on since the version after 0.9.0 (`RUSTDL_SHARED_MODEL=0`: off) |
 | [#904](https://github.com/MaastrichtU-IDS/rustdl/pull/904) | Fixes [#902](https://github.com/MaastrichtU-IDS/rustdl/issues/902): an inconsistency through an inverse role over two or more edges was missed. GALEN CPU 8.3 to 6.5 s. | on |
 | [#905](https://github.com/MaastrichtU-IDS/rustdl/pull/905) | SWRL rules are read and applied as DL-safe rules. Built-in atoms and shared data variables are still dropped, and reported. | on |
-| [#907](https://github.com/MaastrichtU-IDS/rustdl/pull/907) | The shared model works in batches and proves classes empty. Full Uberon without its three `ObjectOneOf` axioms, in the `shared-model` command: 7,356 CPU-s, 2.1 GB, 25,916 of 26,739 classes certified, 352 of the 495 empty classes proved, no conflict with KM. | off: `RUSTDL_SHARED_MODEL=1` |
-| [#908](https://github.com/MaastrichtU-IDS/rustdl/pull/908) | The saturation engine follows inverse roles. | off: `RUSTDL_SAT_INVERSE=1` |
+| [#907](https://github.com/MaastrichtU-IDS/rustdl/pull/907) | The shared model works in batches and proves classes empty. Full Uberon without its three `ObjectOneOf` axioms, in the `shared-model` command: 7,356 CPU-s, 2.1 GB, 25,916 of 26,739 classes certified, 352 of the 495 empty classes proved, no conflict with KM. | on since the version after 0.9.0 (`RUSTDL_SHARED_MODEL=0`: off) |
+| [#908](https://github.com/MaastrichtU-IDS/rustdl/pull/908) | The saturation engine follows inverse roles. | on since the version after 0.9.0 (`RUSTDL_SAT_INVERSE=0`: off) |
 | [#909](https://github.com/MaastrichtU-IDS/rustdl/pull/909) | Nested exact cardinalities no longer take exponential time and memory ([#900](https://github.com/MaastrichtU-IDS/rustdl/issues/900), closed). | on |
 | [#910](https://github.com/MaastrichtU-IDS/rustdl/pull/910) | The check of [#899](https://github.com/MaastrichtU-IDS/rustdl/pull/899) is much cheaper on most files and can repair a model that has invalid blocks. Also fixes a miss with data-value counting. | on |
 | [#911](https://github.com/MaastrichtU-IDS/rustdl/pull/911) | The saturation engine rules out members of a union by cases. | off: `RUSTDL_SAT_UNION=1` (turns on the inverse roles too) |
 | [#912](https://github.com/MaastrichtU-IDS/rustdl/pull/912) | The saturation engine no longer loses answers when unions share a helper class, and reads `DisjointUnion`. | on |
-| [#913](https://github.com/MaastrichtU-IDS/rustdl/pull/913) | Better choices when building the shared model. `ore_ont_1066` finishes. | off: `RUSTDL_SHARED_MODEL=1` |
+| [#913](https://github.com/MaastrichtU-IDS/rustdl/pull/913) | Better choices when building the shared model. `ore_ont_1066` finishes. | on since the version after 0.9.0 (`RUSTDL_SHARED_MODEL=0`: off) |
 | [#914](https://github.com/MaastrichtU-IDS/rustdl/pull/914) | Optional check for hypertableau models that leave part of the ontology unread. The main tableau also applies the rules that follow from a data value that a count demands, and `data_case_split_risk` is raised in more cases. | check: `RUSTDL_WEDGE_DISTRUST_GAPS=1`; the rest: on |
 | [#916](https://github.com/MaastrichtU-IDS/rustdl/pull/916) | Fixes [#915](https://github.com/MaastrichtU-IDS/rustdl/issues/915), a wrong answer in released versions: axioms about `owl:Thing` also reached data values. | on |
 | [#919](https://github.com/MaastrichtU-IDS/rustdl/pull/919) | The saturation engine counts successors against an at-most bound and uses what all members of a union have in common. With `RUSTDL_SAT_UNION=1` it is complete on Uberon. | rules: on; unions by cases: `RUSTDL_SAT_UNION=1` |
@@ -80,8 +80,16 @@ Shared model, CPU seconds with the flag off and on, as measured in [#903](https:
 | `ore_ont_16444` | 529, `incomplete` | 24, complete |
 | `ore_ont_4208` | 401, `incomplete` | 188, complete |
 
-It needs an ontology without data axioms, `ObjectHasValue` and `SameIndividual`. Making it a default needs
-the full ORE run.
+It needs an ontology without data axioms, `ObjectHasValue` and `SameIndividual`.
+
+**On by default since the version after 0.9.0:** the shared model and the inverse roles in saturation
+(`RUSTDL_SHARED_MODEL=0` and `RUSTDL_SAT_INVERSE=0` turn them off). Full run over the 1,920 ORE files
+at main `128ae278`, `classify --json`, 60 s and 8 GB per file: 1,822 files answered instead of 1,777, none
+lost, and 4,560 instead of 4,925 CPU-s on the 1,777. Of the 45 new answers 42 equal those of Konclude
+and KM, two have no answer to compare with, and `ore_ont_1508` misses 5 subsumptions and says
+`incomplete`. Beyond those 60 s, `ore_ont_11085` was lost (123 CPU-s without the model, unfinished at 446
+with it), so building the model now has a time limit (`RUSTDL_SHARED_MODEL_MAX_MS`), and it takes
+189 CPU-s with the same number of subsumptions.
 
 **On by default since 0.9.0:** the check of the wedge's models
 (`RUSTDL_WEDGE_DISTRUST_INVALID=0` turns it off). It finds the misses of [#896](https://github.com/MaastrichtU-IDS/rustdl/issues/896). On all 1,920 ORE
@@ -118,7 +126,7 @@ Rules that are now always on ([#919](https://github.com/MaastrichtU-IDS/rustdl/p
 `classify --saturation-only` on full Uberon now, against KM's 327,750 subsumptions and 495 empty
 classes ([#919](https://github.com/MaastrichtU-IDS/rustdl/pull/919), one run each):
 
-| | default | `RUSTDL_SAT_INVERSE=1` | `RUSTDL_SAT_UNION=1` |
+| | `RUSTDL_SAT_INVERSE=0` | default | `RUSTDL_SAT_UNION=1` |
 |---|---:|---:|---:|
 | missing of the subsumptions | 165 | 117 | 0 |
 | missing of the empty classes | 495 | 134 | 0 |
@@ -127,7 +135,7 @@ classes ([#919](https://github.com/MaastrichtU-IDS/rustdl/pull/919), one run eac
 | memory, GB | 0.4 | 2.9 | 3.1 |
 
 So the saturation engine matches KM on full Uberon with the union option. That is agreement with
-KM, not a proof that nothing is missing. The default `classify` still uses neither option. Making
+KM, not a proof that nothing is missing. The default `classify` does not use that option. Making
 `RUSTDL_SAT_UNION=1` a default needs the full ORE run.
 
 ### Comparison with KM
@@ -137,7 +145,7 @@ finish, the answers are the same. KM v1.7.0 gave the same answers on the first f
 not finish the last. The times are CPU
 seconds on a busy machine; rustdl's come from other runs, so read them as rough.
 
-| File | Subsumption pairs | KM v2.1.3 | rustdl | rustdl, `RUSTDL_SHARED_MODEL=1` |
+| File | Subsumption pairs | KM v2.1.3 | rustdl, `RUSTDL_SHARED_MODEL=0` | rustdl, `RUSTDL_SHARED_MODEL=1` |
 |---|---:|---:|---:|---:|
 | GALEN | 28,007 | 1.6 | 7.7 | 4.3 |
 | wine | 653 | 1.0 | 2.2 | 2.1 |

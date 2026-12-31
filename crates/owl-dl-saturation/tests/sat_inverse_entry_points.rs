@@ -67,11 +67,16 @@ fn the_other_entry_points_use_it_too() {
         c.expect("declared")
     };
     let (a, f) = (id("A"), id("F"));
-    assert!(!saturate_for_realize(&input).0.contains(a, f), "off");
     // SAFETY: no other thread of this process reads the environment.
     #[allow(unsafe_code)]
     unsafe {
-        std::env::set_var("RUSTDL_SAT_INVERSE", "1");
+        std::env::set_var("RUSTDL_SAT_INVERSE", "0");
+    }
+    assert!(!saturate_for_realize(&input).0.contains(a, f), "off");
+    // SAFETY: as above. On is the default.
+    #[allow(unsafe_code)]
+    unsafe {
+        std::env::remove_var("RUSTDL_SAT_INVERSE");
     }
     assert!(saturate_for_realize(&input).0.contains(a, f));
     let (closure, facts, _) = saturate_with_exists_facts(&input);

@@ -32,6 +32,9 @@ fn prune_counters(verify: bool) -> (u64, u64) {
         .arg(fixture())
         .arg("--pair-timeout-ms")
         .arg("5000")
+        // On by default since the version after 0.9.0; they answer before the engine under test.
+        .env("RUSTDL_SHARED_MODEL", "0")
+        .env("RUSTDL_SAT_INVERSE", "0")
         .env(
             "RUSTDL_CLASSIFY_VERIFY_REFUTATIONS",
             if verify { "1" } else { "0" },

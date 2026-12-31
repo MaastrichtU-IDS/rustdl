@@ -419,7 +419,9 @@ def _unions_ofn(n):
     ).encode()
 
 
-def test_depth_limit_cut_is_warned_as_such():
+def test_depth_limit_cut_is_warned_as_such(monkeypatch):
+    # The shared model (on by default) finds X satisfiable without this search.
+    monkeypatch.setenv("RUSTDL_SHARED_MODEL", "0")
     # #288: X's unsat probe needs 280 decision levels, past the tableau's
     # search-depth limit (256): it is cut whatever the per-pair budget, and the
     # warning must say so rather than call it a timeout.
@@ -486,6 +488,9 @@ def test_complex_disjoint_unverified_is_its_own_signal(tmp_path, monkeypatch):
         )
     )
     monkeypatch.setenv("RUSTDL_COMPLEX_DISJOINT_VERIFY_MS", "0")
+    # Both on by default, and each finds `D` unsatisfiable by itself.
+    monkeypatch.setenv("RUSTDL_SHARED_MODEL", "0")
+    monkeypatch.setenv("RUSTDL_SAT_INVERSE", "0")
     with warnings.catch_warnings(record=True) as rec:
         warnings.simplefilter("always")
         r = rustdl.classify(str(tbox), per_pair_timeout_ms=0, global_timeout_ms=0)

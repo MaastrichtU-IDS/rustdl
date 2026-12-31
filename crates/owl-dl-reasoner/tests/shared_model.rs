@@ -1,4 +1,4 @@
-//! `RUSTDL_SHARED_MODEL=1` (`src/shared_model.rs`): non-subsumptions from one checked model.
+//! `RUSTDL_SHARED_MODEL` (on by default; `src/shared_model.rs`): non-subsumptions from one checked model.
 //!
 //! Every case compares the classification with and without the flag, and pins which part of
 //! the wiring decided it: a certified class must skip its search, and an open pair, an empty
@@ -51,6 +51,7 @@ fn with_env<R>(vars: &[(&str, &str)], run: impl FnOnce() -> R) -> R {
 }
 
 const ON: (&str, &str) = ("RUSTDL_SHARED_MODEL", "1");
+const OFF: (&str, &str) = ("RUSTDL_SHARED_MODEL", "0");
 
 fn classify(body: &str, vars: &[(&str, &str)]) -> Classification {
     let onto = parse(&format!("{COMMON}{body}"));
@@ -80,9 +81,11 @@ fn model(c: &Classification) -> SharedModelStats {
     c.stats().shared_model.clone().expect("the flag is on")
 }
 
-/// Both runs, equal in content; `facts` must be among it.
+/// Both runs, without the contexts of the saturation (`RUSTDL_SAT_INVERSE`), which would find
+/// some of the empty classes first. Equal in content; `facts` must be among it.
 fn both(body: &str, facts: &[&str]) -> Classification {
-    let (off, on) = (classify(body, &[]), classify(body, &[ON]));
+    let plain = ("RUSTDL_SAT_INVERSE", "0");
+    let (off, on) = (classify(body, &[plain, OFF]), classify(body, &[plain, ON]));
     assert_eq!(off.stats().shared_model, None);
     assert_eq!(
         off.stats().shared_model_pruned + off.stats().shared_model_sat_hits,
@@ -96,6 +99,36 @@ fn both(body: &str, facts: &[&str]) -> Classification {
     // `:N` is outside the fragment, so no certificate may claim completeness.
     assert!(!on.stats().completeness_guaranteed());
     on
+}
+
+#[test]
+fn it_is_on_by_default() {
+    let c = classify("SubClassOf(:A :B)", &[]);
+    assert_eq!(model(&c).certified, c.classes().len());
+}
+
+/// The time limit of the construction itself. What it has no time for is searched, so nothing
+/// is cut.
+#[test]
+fn a_construction_that_takes_too_long_leaves_the_answer() {
+    let mut body = String::from("SubClassOf(:X0 ObjectUnionOf(:N1 :N2))");
+    for i in 0..400 {
+        let _ = writeln!(body, "SubClassOf(:X{} :X{i})", i + 1);
+    }
+    let onto = parse(&format!("{COMMON}{body}"));
+    let run =
+        |vars: &[(&str, &str)]| with_env(vars, || classify_with_budget(&onto, None, None).unwrap());
+    let (cut, off) = (run(&[("RUSTDL_SHARED_MODEL_MAX_MS", "1")]), run(&[OFF]));
+    let why = model(&cut).not_used.unwrap();
+    assert!(why.contains("the deadline passed"), "{why}");
+    assert_eq!(cut.stats().timed_out_pairs, 0);
+    let row = |c: &Classification, a: &str| -> Vec<bool> {
+        let sup = |b: &String| c.is_subclass(&format!("http://t/{a}"), b);
+        c.classes().iter().map(sup).collect()
+    };
+    for a in ["X400", "X0", "N"] {
+        assert_eq!(row(&cut, a), row(&off, a), "{a}");
+    }
 }
 
 #[test]
@@ -135,9 +168,12 @@ const BY_CASES: &str = "
 #[test]
 fn certificates_go_by_name() {
     const SORT: (&str, &str) = ("RUSTDL_CONVERT_HASH_SORT", "1");
-    let (off, on) = (classify(BY_CASES, &[SORT]), classify(BY_CASES, &[SORT, ON]));
+    let (off, on) = (
+        classify(BY_CASES, &[SORT, OFF]),
+        classify(BY_CASES, &[SORT, ON]),
+    );
     assert_eq!(content(&on), content(&off));
-    assert_eq!(content(&on), content(&classify(BY_CASES, &[])));
+    assert_eq!(content(&on), content(&classify(BY_CASES, &[OFF])));
     assert_eq!(model(&on).certified, on.classes().len());
 }
 
@@ -244,7 +280,7 @@ fn a_rule_is_checked_although_conversion_drops_it() {
 #[test]
 fn refuted_pairs_are_not_verified() {
     let verify = ("RUSTDL_CLASSIFY_VERIFY_REFUTATIONS", "1");
-    let off = classify(BY_CASES, &[verify]);
+    let off = classify(BY_CASES, &[verify, OFF]);
     assert!(off.stats().label_cache_prunes_verified > 0);
     let on = classify(BY_CASES, &[verify, ON]);
     assert_eq!(content(&on), content(&off));

@@ -1,4 +1,4 @@
-//! `RUSTDL_SHARED_MODEL=1` (experimental, **default OFF**): `classify` asks
+//! `RUSTDL_SHARED_MODEL` (**default ON**, `=0` turns it off): `classify` asks
 //! [`owl_dl_verify::shared_model`] for checked finite models of the ontology and refutes
 //! class pairs with them, instead of building a wedge model per class.
 //!
@@ -38,8 +38,8 @@
 //!
 //! `completeness_guaranteed` is not raised, also when no pair is open.
 //!
-//! With `RUSTDL_SAT_INVERSE=1` the saturation proves more of the subsumptions that no model can
-//! refute, so fewer pairs stay open (on `ore_ont_1066` none instead of 66). The two flags are
+//! With `RUSTDL_SAT_INVERSE` (also default ON) the saturation proves more of the subsumptions
+//! that no model can refute, so fewer pairs stay open (on `ore_ont_1066` none instead of 66). The two flags are
 //! independent: neither turns the other on.
 //!
 //! # Safeguards against a defect
@@ -62,11 +62,32 @@ use owl_dl_verify::shared_model::{Attempt, Limits, Report, run_on};
 
 use crate::{LabelOracle, LabelOrigin, PreparedOntology};
 
-/// `RUSTDL_SHARED_MODEL=1`: refute class pairs with a checked model shared by all classes.
-/// Experimental, **default OFF**. It does not affect `completeness_guaranteed`.
+/// `RUSTDL_SHARED_MODEL`: refute class pairs with a checked model shared by all classes.
+/// **Default ON**; `=0` turns it off. It does not affect `completeness_guaranteed`.
 #[must_use]
 pub fn shared_model_enabled() -> bool {
-    std::env::var_os("RUSTDL_SHARED_MODEL").is_some_and(|v| v == "1")
+    std::env::var_os("RUSTDL_SHARED_MODEL").is_none_or(|v| v != "0")
+}
+
+/// Longest construction where the run has no limit of its own that ends it earlier: 6 ms for
+/// each class that would need a search, and at least two minutes. `RUSTDL_SHARED_MODEL_MAX_MS` sets
+/// another time in milliseconds, `0` none.
+///
+/// The bounds of [`Limits`] are for one attempt, not for all. `ore_ont_11085` (22,642 classes,
+/// 9,486 individuals) takes 125 CPU-s without the model, and with it did not finish in 450.
+/// What is certified by then is used, and the other classes are searched as without the model.
+/// Constructions that succeed took up to 3.3 ms for a class (`ore_ont_1066`, 38 to 43 s), and up to
+/// 164 s in all (`ore_ont_4208`, 83,036 classes).
+fn longest(searches: usize) -> Option<Duration> {
+    let set = std::env::var("RUSTDL_SHARED_MODEL_MAX_MS").ok();
+    let usual = || {
+        u64::try_from(searches)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(6)
+            .max(120_000)
+    };
+    let ms = set.and_then(|v| v.parse().ok()).unwrap_or_else(usual);
+    (ms > 0).then(|| Duration::from_millis(ms))
 }
 
 /// The model pays only when it replaces enough searches: at most this many axioms per class
@@ -76,7 +97,7 @@ pub fn shared_model_enabled() -> bool {
 /// search, and those above 50 lost up to 2.9 CPU-s.
 const MAX_AXIOMS_PER_SEARCH: usize = 50;
 
-/// What `RUSTDL_SHARED_MODEL=1` did in one classification.
+/// What `RUSTDL_SHARED_MODEL` did in one classification.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SharedModelStats {
     /// Classes with an element in a checked model: satisfiable, and most of their pairs
@@ -114,7 +135,8 @@ impl<'a> Source<'a> {
     }
 
     /// The certificate for a run in which `searches` classes would need a search of their
-    /// own. The first call makes it, within half of the time left until `deadline`.
+    /// own. The first call makes it, within [`longest`] and half of the time left until
+    /// `deadline`.
     pub(crate) fn model(
         &self,
         internal: &InternalOntology,
@@ -127,8 +149,13 @@ impl<'a> Source<'a> {
                 return SharedModel::unused("too few classes need a search");
             }
             let started = Instant::now();
+            let half = deadline.map(|d| d.saturating_duration_since(started) / 2);
             let limits = Limits {
-                deadline: deadline.map(|d| started + d.saturating_duration_since(started) / 2),
+                deadline: half
+                    .into_iter()
+                    .chain(longest(searches))
+                    .min()
+                    .map(|t| started + t),
                 ..Limits::default()
             };
             let made = (self.read)()
@@ -138,7 +165,7 @@ impl<'a> Source<'a> {
                 });
             let mut out = match made {
                 Ok(report) => {
-                    let until = proofs_until(started, limits.deadline);
+                    let until = proofs_until(started, half.map(|t| started + t));
                     SharedModel::read(&report, internal).prove(&report, internal, until)
                 }
                 Err(why) => SharedModel::unused(&why),
@@ -560,7 +587,12 @@ mod tests {
 
     fn report(body: &str) -> (Report, InternalOntology) {
         let (onto, internal) = read(body);
-        let closure = owl_dl_saturation::saturate(&internal);
+        // While proofs are recorded, the saturation has no contexts for inverse roles
+        // (`RUSTDL_SAT_INVERSE`), which would prove the clashes these tests are about.
+        let no_contexts = owl_dl_saturation::SaturateConfig {
+            record_proofs: true,
+        };
+        let (closure, _) = owl_dl_saturation::saturate_with_config(&internal, &no_contexts);
         let checker = Checker::new(&onto).expect("supported");
         let made = run_on(checker, &internal, &closure, &Limits::default());
         (made.expect("a model"), internal)
@@ -572,6 +604,12 @@ mod tests {
                         SubClassOf(ObjectIntersectionOf(:C :G) :E)
                         SubClassOf(ObjectIntersectionOf(:D :P) :E)
                         SubClassOf(ObjectIntersectionOf(:D :Q) :E)";
+
+    #[test]
+    fn the_construction_has_a_time_limit() {
+        assert_eq!(longest(10), Some(Duration::from_secs(120)));
+        assert_eq!(longest(83_036), Some(Duration::from_millis(498_216)));
+    }
 
     #[test]
     fn labels_are_the_superclasses_left() {

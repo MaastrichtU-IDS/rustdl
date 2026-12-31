@@ -23,6 +23,9 @@ fn run_classify(name: &str, recheck: bool, cap: bool, env: &[(&str, &str)]) -> V
     }
     // The recheck by itself: by default an invalid graph is not used at all (#896).
     cmd.env("RUSTDL_WEDGE_DISTRUST_INVALID", "0");
+    // On by default since the version after 0.9.0; they answer before the engine under test.
+    cmd.env("RUSTDL_SHARED_MODEL", "0")
+        .env("RUSTDL_SAT_INVERSE", "0");
     cmd.envs(env.iter().copied());
     if recheck {
         // A debug worker can spend more than 50 ms on a single retry.

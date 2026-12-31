@@ -1,6 +1,6 @@
 # Inverse roles in the saturation engine
 
-**Date:** 2026-12-28 · **Flag:** `RUSTDL_SAT_INVERSE=1`, default OFF · **Step 1 of 2**
+**Date:** 2026-12-28 · **Flag:** `RUSTDL_SAT_INVERSE`, default OFF at first, ON since the version after 0.9.0 (`=0`: off) · **Step 1 of 2**
 (step 2 is union elimination and is only kept possible here).
 
 ## Problem

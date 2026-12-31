@@ -229,6 +229,8 @@ fn an_unencoded_chain_block_is_trusted_on_every_surface() {
     let _ms = SetEnvGuard::set("RUSTDL_PROPERTY_CONSISTENCY_MS", "0");
     let _cap = owl_dl_tableau::NodeCapOverride::enter(Some(50_000));
     let _e = SetEnvGuard::set("RUSTDL_NONSIMPLE_ENCODE", "0");
+    // With it the saturation proves the inconsistency, encoding or not.
+    let _i = SetEnvGuard::set("RUSTDL_SAT_INVERSE", "0");
     for (name, r) in all(&lp3_tbox()) {
         let (_, s) = r.unwrap_or_else(|e| panic!("{name}: {e:?}"));
         assert!(

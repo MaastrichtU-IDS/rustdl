@@ -20,6 +20,9 @@ fn sat_q(fixture: &str, env: &[(&str, &str)]) -> String {
             cmd.env_remove(k);
         }
     }
+    // On by default since the version after 0.9.0; they answer before the engine under test.
+    cmd.env("RUSTDL_SHARED_MODEL", "0")
+        .env("RUSTDL_SAT_INVERSE", "0");
     let out = cmd
         .envs(env.iter().copied())
         .args(["sat", &path, "http://ex/#Q"])
@@ -84,6 +87,9 @@ fn infinite_chains_still_terminate() {
                 cmd.env_remove(k);
             }
         }
+        // On by default since the version after 0.9.0; they answer before the engine under test.
+        cmd.env("RUSTDL_SHARED_MODEL", "0")
+            .env("RUSTDL_SAT_INVERSE", "0");
         let mut child = cmd
             .args(["consistent", &path])
             .stdout(std::process::Stdio::piped())
@@ -178,6 +184,9 @@ fn run_bounded(args: &[&str], env: &[(&str, &str)], secs: u64) -> (Option<i32>, 
             cmd.env_remove(key);
         }
     }
+    // On by default since the version after 0.9.0; they answer before the engine under test.
+    cmd.env("RUSTDL_SHARED_MODEL", "0")
+        .env("RUSTDL_SAT_INVERSE", "0");
     let mut child = cmd
         .envs(env.iter().copied())
         .args(args)

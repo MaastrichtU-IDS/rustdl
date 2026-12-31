@@ -50,6 +50,9 @@ fn rustdl(args: &[&str], env: &[(&str, &str)]) -> Output {
     // that does not set `ENCODE` or `REGIME` here means that flag off, as before, and an arm
     // that sets `=1` overrides this.
     cmd.env("RUSTDL_NONSIMPLE_ENCODE", "0");
+    // On by default since the version after 0.9.0; they answer before the engine under test.
+    cmd.env("RUSTDL_SHARED_MODEL", "0")
+        .env("RUSTDL_SAT_INVERSE", "0");
     cmd.env("RUSTDL_NONSIMPLE_REGIME", "0");
     let out = cmd.envs(env.iter().copied()).args(args).output().unwrap();
     assert!(

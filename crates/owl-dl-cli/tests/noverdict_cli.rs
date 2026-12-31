@@ -108,6 +108,9 @@ fn run_with(forced: bool, env: &[(&str, &str)], args: &[&str]) -> Run {
             cmd.env_remove(key);
         }
     }
+    // On by default since the version after 0.9.0; they answer before the engine under test.
+    cmd.env("RUSTDL_SHARED_MODEL", "0")
+        .env("RUSTDL_SAT_INVERSE", "0");
     cmd.env("RUSTDL_HYPERTABLEAU", "0")
         .env("RUSTDL_WEDGE_CONSISTENCY", "0");
     if forced {

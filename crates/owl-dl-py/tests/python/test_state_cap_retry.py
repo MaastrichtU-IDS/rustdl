@@ -25,6 +25,13 @@ CAP_LP3_HIER = (
 Q = "http://ex/#Q"
 
 
+@pytest.fixture(autouse=True)
+def _no_contexts(monkeypatch):
+    # On by default since the version after 0.9.0: the saturation then finds Q unsatisfiable by
+    # itself, with and without the retry that these tests are about.
+    monkeypatch.setenv("RUSTDL_SAT_INVERSE", "0")
+
+
 def test_a_state_cap_fallback_is_retried_per_query(monkeypatch):
     monkeypatch.delenv("RUSTDL_NONSIMPLE_ENCODE", raising=False)
     monkeypatch.delenv("RUSTDL_NONSIMPLE_STATE_CAP_RETRY", raising=False)

@@ -392,10 +392,10 @@ fn sat_inverse_func_merge_enabled() -> bool {
 }
 
 /// `RUSTDL_SAT_INVERSE`: reason with inverse roles, by contexts for successors that depend on
-/// their parent (`inverse.rs`). Default OFF; `=1` turns it on. Not while proofs are recorded.
+/// their parent (`inverse.rs`). Default ON; `=0` turns it off. Not while proofs are recorded.
 #[must_use]
 pub fn sat_inverse_enabled() -> bool {
-    std::env::var_os("RUSTDL_SAT_INVERSE").is_some_and(|v| v == "1")
+    std::env::var_os("RUSTDL_SAT_INVERSE").is_none_or(|v| v != "0")
 }
 
 /// `RUSTDL_SAT_UNION`: rule out the members of a union by cases, in the same contexts

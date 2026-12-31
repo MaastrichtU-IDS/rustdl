@@ -47,6 +47,9 @@ impl Drop for Fixture {
 /// `classify --json` with `env` set; returns the JSON.
 fn classify(file: &str, env: &[(&str, &str)]) -> serde_json::Value {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_rustdl"));
+    // On by default since the version after 0.9.0; they answer before the engine under test.
+    cmd.env("RUSTDL_SHARED_MODEL", "0")
+        .env("RUSTDL_SAT_INVERSE", "0");
     cmd.args(["classify", "--json", "--pair-timeout-ms", "2000", file]);
     for (k, v) in env {
         cmd.env(k, v);

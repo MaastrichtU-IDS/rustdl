@@ -33,6 +33,8 @@ fn a_capped_probe_inherits_unsatisfiability_from_a_told_superclass() {
     unsafe {
         std::env::set_var("RUSTDL_HYPERTABLEAU", "0");
         std::env::set_var("RUSTDL_MAX_NODES", "3");
+        // The shared model would answer in place of the capped probe.
+        std::env::set_var("RUSTDL_SHARED_MODEL", "0");
         std::env::set_var("RUSTDL_CLASSIFY_CLOSE_MATRIX", "1");
     }
     let (o, _): (SetOntology<RcStr>, _) =

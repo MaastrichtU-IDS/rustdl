@@ -154,24 +154,26 @@ fn merge_through_inverse_functionality_is_derived() {
 /// the rules' doing and not some other path's.
 #[test]
 fn each_flag_off_loses_its_own_entailment() {
+    // The contexts of `RUSTDL_SAT_INVERSE` derive both without these rules.
+    const NO_CONTEXTS: (&str, &str) = ("RUSTDL_SAT_INVERSE", "0");
     assert!(!x_subsumed_by(
         FORALL,
         "K",
-        &[("RUSTDL_SAT_INVERSE_FORALL", "0")]
+        &[NO_CONTEXTS, ("RUSTDL_SAT_INVERSE_FORALL", "0")]
     ));
     assert!(x_subsumed_by(
         FORALL,
         "K",
-        &[("RUSTDL_SAT_INVERSE_FUNC_MERGE", "0")]
+        &[NO_CONTEXTS, ("RUSTDL_SAT_INVERSE_FUNC_MERGE", "0")]
     ));
     assert!(!x_subsumed_by(
         MERGE,
         "B",
-        &[("RUSTDL_SAT_INVERSE_FUNC_MERGE", "0")]
+        &[NO_CONTEXTS, ("RUSTDL_SAT_INVERSE_FUNC_MERGE", "0")]
     ));
     assert!(x_subsumed_by(
         MERGE,
         "B",
-        &[("RUSTDL_SAT_INVERSE_FORALL", "0")]
+        &[NO_CONTEXTS, ("RUSTDL_SAT_INVERSE_FORALL", "0")]
     ));
 }

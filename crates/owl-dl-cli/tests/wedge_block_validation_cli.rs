@@ -68,6 +68,9 @@ fn json_with_env(cmd: &str, extra: &[&str], name: &str, env: &[(&str, &str)]) ->
             c.env_remove(k);
         }
     }
+    // On by default since the version after 0.9.0; they answer before the engine under test.
+    c.env("RUSTDL_SHARED_MODEL", "0")
+        .env("RUSTDL_SAT_INVERSE", "0");
     let mut args = vec![cmd, "--json"];
     args.extend_from_slice(extra);
     args.push(name);
@@ -441,6 +444,9 @@ fn json_in(
             c.env_remove(k);
         }
     }
+    // On by default since the version after 0.9.0; they answer before the engine under test.
+    c.env("RUSTDL_SHARED_MODEL", "0")
+        .env("RUSTDL_SAT_INVERSE", "0");
     let path = format!(
         "{}/tests/fixtures/{dir}/{name}.ofn",
         env!("CARGO_MANIFEST_DIR")

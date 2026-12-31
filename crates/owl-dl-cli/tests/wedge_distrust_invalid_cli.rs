@@ -30,6 +30,9 @@ fn run(
             c.env_remove(k);
         }
     }
+    // On by default since the version after 0.9.0; they answer before the engine under test.
+    c.env("RUSTDL_SHARED_MODEL", "0")
+        .env("RUSTDL_SAT_INVERSE", "0");
     let out = c
         .args([cmd, "--json"])
         .args(args)
@@ -798,6 +801,9 @@ fn output(command: &[&str], name: &str, body: &str, env: &[(&str, &str)]) -> Str
             c.env_remove(k);
         }
     }
+    // On by default since the version after 0.9.0; they answer before the engine under test.
+    c.env("RUSTDL_SHARED_MODEL", "0")
+        .env("RUSTDL_SAT_INVERSE", "0");
     let out = c
         .args(command)
         .arg(&path)

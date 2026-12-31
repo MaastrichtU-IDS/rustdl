@@ -610,7 +610,7 @@ enum Command {
         max_rounds: Option<usize>,
     },
     /// Diagnostic: build one finite model for all classes and print what it certifies, what
-    /// stays open, and the cost. No other command uses it. Exit code 3: nothing certified.
+    /// stays open, and the cost. `classify` uses such models too. Exit code 3: nothing certified.
     #[command(hide = true)]
     SharedModel(shared_model::Args),
 }

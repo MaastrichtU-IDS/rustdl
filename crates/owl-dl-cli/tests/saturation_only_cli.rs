@@ -77,6 +77,8 @@ impl Drop for Fixture {
 /// (exit code, stdout, stderr).
 fn run(args: &[&str]) -> (i32, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_rustdl"))
+        // On by default since the version after 0.9.0; it finds what these fixtures have missed.
+        .env("RUSTDL_SAT_INVERSE", "0")
         .args(args)
         .output()
         .unwrap();

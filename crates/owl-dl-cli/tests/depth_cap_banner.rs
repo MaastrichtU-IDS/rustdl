@@ -22,6 +22,9 @@ fn classify_stderr(n: usize) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_rustdl"))
         .args(["classify", "--pair-timeout-ms", "20000"])
         .arg(&path)
+        // On by default since the version after 0.9.0; they answer before the engine under test.
+        .env("RUSTDL_SHARED_MODEL", "0")
+        .env("RUSTDL_SAT_INVERSE", "0")
         .output()
         .unwrap();
     std::fs::remove_file(&path).ok();

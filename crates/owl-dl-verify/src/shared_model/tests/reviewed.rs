@@ -794,8 +794,21 @@ fn chain(n: usize) -> String {
     body
 }
 
+/// [`run`] with a closure that does not have the clashes itself: while proofs are recorded, the
+/// saturation has no contexts for inverse roles (`RUSTDL_SAT_INVERSE`).
+fn run_without_contexts(body: &str, limits: &Limits) -> Result<Report, Nothing> {
+    let onto = parse(body);
+    let internal = convert_ontology(&onto).unwrap();
+    let plain = owl_dl_saturation::SaturateConfig {
+        record_proofs: true,
+    };
+    let (closure, _) = owl_dl_saturation::saturate_with_config(&internal, &plain);
+    run_on(Checker::new(&onto).unwrap(), &internal, &closure, limits)
+}
+
 #[test]
 fn the_ways_to_the_clashes_are_walked_shortest_first_within_a_bound() {
+    let report = |body: &str| run_without_contexts(body, &Limits::default()).unwrap();
     let r = report(&chain(50));
     let steps = |r: &Report, i: usize| {
         let c = r.classes.iter().position(|c| *c == format!("urn:t#A{i}"));
@@ -856,7 +869,7 @@ fn clashes_are_reported_without_a_model() {
         max_check_work: 1,
         ..Limits::default()
     };
-    let r = run(&parse(&chain(3)), &limits).expect("clashes");
+    let r = run_without_contexts(&chain(3), &limits).expect("clashes");
     assert_eq!((r.certificate.certified(), r.clashing.len()), (0, 4));
     assert!(r.clash_axioms.values().all(|axioms| axioms.len() >= 3));
     assert!(r.attempts.iter().all(|a| matches!(a, Attempt::Failed(_))));

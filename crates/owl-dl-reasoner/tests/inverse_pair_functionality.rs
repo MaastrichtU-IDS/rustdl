@@ -105,7 +105,11 @@ fn c_is_unsat_with_wedge_bound(name: &str, flag_on: bool, bound_on: bool) -> boo
     let _g = EnvGuard::set(flag_on);
     let prior = std::env::var_os(BOUND);
     // SAFETY: under ENV_MUTEX; restored below before the lock is released.
-    unsafe { std::env::set_var(BOUND, if bound_on { "1" } else { "0" }) };
+    unsafe {
+        std::env::set_var(BOUND, if bound_on { "1" } else { "0" });
+        // The shared model finds `C` empty as well; off, to see the wedge alone.
+        std::env::set_var("RUSTDL_SHARED_MODEL", "0");
+    }
     let r = c_is_unsat_locked(name);
     // SAFETY: as above.
     unsafe {
@@ -113,6 +117,7 @@ fn c_is_unsat_with_wedge_bound(name: &str, flag_on: bool, bound_on: bool) -> boo
             Some(v) => std::env::set_var(BOUND, v),
             None => std::env::remove_var(BOUND),
         }
+        std::env::remove_var("RUSTDL_SHARED_MODEL");
     }
     r
 }

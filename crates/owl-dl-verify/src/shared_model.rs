@@ -1,5 +1,5 @@
 //! One finite model for all classes of an ontology (`rustdl shared-model`, and `classify` with
-//! `RUSTDL_SHARED_MODEL=1`).
+//! `RUSTDL_SHARED_MODEL`, on by default).
 //!
 //! A classifier has to refute `C ⊑ D` for every pair that does not hold. One finite model in
 //! which every satisfiable class has an element refutes most of them at once. This module

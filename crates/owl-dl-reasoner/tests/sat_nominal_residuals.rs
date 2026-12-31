@@ -84,6 +84,8 @@ fn classify_x_is_w(axioms: &str, flag: &'static str, value: &str) -> bool {
     // mask the rule this file isolates, so it is off here; it is pinned in
     // `dprime_abox_recovery.rs`.
     let _no_dprime = SetEnvGuard::set("RUSTDL_CLASSIFY_DPRIME", "0");
+    // The contexts of `RUSTDL_SAT_INVERSE` derive them too.
+    let _no_contexts = SetEnvGuard::set("RUSTDL_SAT_INVERSE", "0");
     owl_dl_reasoner::classify(&parse(axioms))
         .expect("classify")
         .is_subclass("http://t/X", "http://t/W")
@@ -95,6 +97,8 @@ fn saturation_x_is_w(axioms: &str, flag: &'static str, value: &str) -> bool {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let _g = SetEnvGuard::set(flag, value);
+    // The contexts of `RUSTDL_SAT_INVERSE` derive it too.
+    let _no_contexts = SetEnvGuard::set("RUSTDL_SAT_INVERSE", "0");
     owl_dl_reasoner::is_subclass_of_saturation_only(&parse(axioms), "http://t/X", "http://t/W")
         .expect("saturation")
 }

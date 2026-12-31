@@ -40,6 +40,9 @@ fn classify_path(path: &std::path::Path, env: &[(&str, &str)]) -> serde_json::Va
             c.env_remove(k);
         }
     }
+    // On by default since the version after 0.9.0; they answer before the engine under test.
+    c.env("RUSTDL_SHARED_MODEL", "0")
+        .env("RUSTDL_SAT_INVERSE", "0");
     let out = c
         .args(["classify", "--json", "--pair-timeout-ms", "1000"])
         .arg(path)
@@ -363,6 +366,9 @@ fn parent_guard_finishes_recursive_generators() {
                     cmd.env_remove(key);
                 }
             }
+            // On by default since the version after 0.9.0; they answer before the engine under test.
+            cmd.env("RUSTDL_SHARED_MODEL", "0")
+                .env("RUSTDL_SAT_INVERSE", "0");
             let mut child = cmd
                 .args([
                     "classify",

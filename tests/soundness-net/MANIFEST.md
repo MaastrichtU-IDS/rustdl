@@ -168,6 +168,16 @@ raised.
 The job then runs a second pass at default budgets (`--mode defaults`), which fails on FPs only,
 since budget cuts make misses legitimate there. Tier P is checked in that pass too.
 
+Both passes run in two CI jobs side by side. `soundness net` tests rustdl as shipped.
+`soundness net (early answers off)` runs `check.py --early-answers off`, which sets
+`RUSTDL_SHARED_MODEL=0` and `RUSTDL_SAT_INVERSE=0`. These two are on by default since the version after
+0.9.0 and answer before the hypertableau and the main tableau are asked, so a fault in those engines
+could stay hidden without it. Each job proves which one it is: every JSON answer must have
+`saturation_inverse_cuts`, and that of `classify` also `shared_model`, in the first job, and must not
+have them in the second. Anything else is an error. Both jobs use the same `known.tsv` and
+`certified.txt`. If a `freeze` row stops occurring in only one of them, the files have to be split;
+do not drop the row, because the other job still needs it.
+
 Exit 3 with JSON (a signalled give-up) reads like exit 0 on every surface. An error exit saying
 "ontology is inconsistent" reads as the answer KB on every surface, so a false inconsistency
 there is an FP, not a missing answer.
@@ -217,10 +227,10 @@ shapes is a `freeze` row like any other.
 
 Every check here was run once, with the result shown. A net that cannot fail proves nothing.
 
-- **The checker.** `check.py --self-test` gives 51 checks: one scenario per outcome row, the
+- **The checker.** `check.py --self-test` gives 61 checks: one scenario per outcome row, the
   defaults-mode pass, the `known.tsv` round trip, and `main()`'s refusals (an unknown `--only`
   id, `--write-known` on a subset, an orphan known row, an empty fixture set).
-  `scripts/soundness-net/sabotage.py` loosens each of 32 rules in a copy of `check.py`, and the
+  `scripts/soundness-net/sabotage.py` loosens each of 37 rules in a copy of `check.py`, and the
   self-test catches every one. Run it after changing the checker.
 - **Pre-#708 head (a8a7bc40) against this freeze.** It fails with 59 signalled misses on the
   #708 canaries. Current main passes.

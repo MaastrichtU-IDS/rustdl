@@ -52,12 +52,17 @@ other surfaces have no such flags and run at their defaults. A cut there is sign
 only, because an FP does not depend on timing and a miss can. Tier P is checked too: its signal
 is read off the input, not cut by a budget.
 
+`--early-answers off` sets `RUSTDL_SHARED_MODEL=0` and `RUSTDL_SAT_INVERSE=0` for every call. Both
+are on by default and answer before the hypertableau and the main tableau are asked, so without this
+run a fault in those engines could stay hidden. Known rows and certificates are the same in both
+runs. Each JSON answer must show which run it is from (EARLY_KEYS), else it is an error.
+
 `--self-test` replays scripted answers through a fake binary (one scenario per outcome row);
 `sabotage.py` loosens each rule in turn and checks the self-test notices.
 
 Usage:
     check.py --bin target/ci-net/rustdl --real-dir DIR [--jobs 4] [--mode full|defaults]
-             [--verdicts FILE] [--only ID ...] [--write-known]
+             [--early-answers on|off] [--verdicts FILE] [--only ID ...] [--write-known]
 Stdlib only, apart from scripts/owl_readers.py (also stdlib only).
 """
 import argparse
@@ -78,6 +83,11 @@ DATA = REPO / "tests" / "soundness-net"
 CALL_TIMEOUT = 120
 INCONSISTENT_ERR = "ontology is inconsistent"
 UNBOUNDED = ["--pair-timeout-ms", "0", "--global-timeout-ms", "0"]
+
+# `--early-answers off`: the environment, and the JSON keys that are present exactly when it is not
+# set (`shared_model` on classify only).
+EARLY_OFF = {"RUSTDL_SHARED_MODEL": "0", "RUSTDL_SAT_INVERSE": "0"}
+EARLY_KEYS = ("saturation_inverse_cuts", "shared_model")
 
 # Per surface: the JSON fields that declare the answer may be incomplete. Read with strict key
 # access (a missing key is schema drift and fails the run). `cg` means `completeness_guaranteed`
@@ -248,7 +258,7 @@ def check_profile(case, path, r, defaults, call):
     return r
 
 
-def check_case(case, binary, real_dir, mode):
+def check_case(case, binary, real_dir, mode, early=True):
     r = Result(case["id"])
     path = fixture_path(case, real_dir)
     if not path.exists():
@@ -285,7 +295,8 @@ def check_case(case, binary, real_dir, mode):
     def call(surface, args, env_extra=None, ok_rcs=(0, 3)):
         # Exit 3 is a signalled give-up (no verdict, incomplete) on every surface; its JSON
         # carries the signal. Without parseable JSON it is still an error.
-        p = run(binary, args, env_extra or {}, defaults)
+        off = {} if early else EARLY_OFF
+        p = run(binary, args, {**off, **(env_extra or {})}, defaults)
         if p is None:
             r.add(surface, "-", "error", f"timeout after {CALL_TIMEOUT}s (hang)")
             return None, None
@@ -295,10 +306,15 @@ def check_case(case, binary, real_dir, mode):
             r.add(surface, "-", "error", f"exit {p.returncode}: {p.stderr.strip()[-200:]}")
             return None, None
         try:
-            return json.loads(p.stdout), p
+            j = json.loads(p.stdout)
         except json.JSONDecodeError as e:
             r.add(surface, "-", "error", f"bad JSON: {e}")
             return None, None
+        for key in EARLY_KEYS[:2 if args[0] == "classify" else 1]:
+            if (key in j) != early:
+                r.add(surface, "-", "error", f"JSON key {key} is {'absent' if early else 'present'}"
+                      f" with --early-answers {'on' if early else 'off'}")
+        return j, p
 
     if case.get("tier") == "P":
         return check_profile(case, path, r, defaults, call)
@@ -524,6 +540,13 @@ t = table[Path(path).stem]
 if os.environ.get("RUSTDL_CLASSIFY_VERIFY_REFUTATIONS") == "1" and "perpair" in t:
     key = "perpair"
 sc = t.get(key) or t[cmd]
+for opt, k in (("RUSTDL_SAT_INVERSE", "saturation_inverse_cuts"),
+               ("RUSTDL_SHARED_MODEL", "shared_model")):
+    if "json" in sc and os.environ.get(opt) != "0" and (cmd == "classify" or k != "shared_model"):
+        sc["json"].setdefault(k, {})
+for k in sc.get("drop", []) if "json" in sc else []:
+    sc["json"].pop(k, None)
+sc.get("json", {}).update(sc.get("force", {}))
 time.sleep(sc.get("sleep", 0))
 sys.stdout.write(json.dumps(sc["json"]) if "json" in sc else sc.get("stdout", ""))
 sys.stderr.write(sc.get("stderr", ""))
@@ -765,7 +788,34 @@ def self_test():
             ok = g == sorted(w)
             fails += not ok
             print(f"{'ok  ' if ok else 'FAIL'} {cid}: got {g}, want {sorted(w)}")
-        # defaults mode reports FPs only
+        # Both runs prove which one they are: the options reach every call, and an answer that
+        # does not match is an error, on each surface and for each key.
+        def early(cid, on, **script):
+            table[cid] = {**table["ok"], **script}
+            (d / "fake.json").write_text(json.dumps(table))
+            case = next(c for c in cases if c["id"] == "ok")
+            f = d / f"{cid}.ofn"
+            f.write_text((d / "ok.ofn").read_text())
+            rows = check_case({**case, "id": cid, "src": str(f)}, str(fake), d, "full", on).rows
+            return sorted((s, det.split(" ")[2]) for s, _, o, det in rows if o == "error")
+        cls, con = table["ok"]["classify"], table["ok"]["consistent"]
+        cut, model = EARLY_KEYS
+        for name, got_, want_ in (
+                ("early answers on", early("e_on", True), []),
+                ("early answers off", early("e_off", False), []),
+                ("on, but the model is off", early("e1", True, classify={**cls, "drop": [model]}),
+                 [("classify", model)]),
+                ("on, but inverse roles are off",
+                 early("e2", True, consistent={**con, "drop": [cut]}), [("consistent", cut)]),
+                ("off, but the model is on",
+                 early("e3", False, classify={**cls, "force": {model: {}}}),
+                 [("classify", model)]),
+                ("off, but inverse roles are on",
+                 early("e4", False, consistent={**con, "force": {cut: {}}}),
+                 [("consistent", cut)])):
+            ok = got_ == want_
+            fails += not ok
+            print(f"{'ok  ' if ok else 'FAIL'} {name}: got {got_}, want {want_}")
         # defaults mode reports FPs, plus tier P's input-derived signal
         res = [check_case(c, str(fake), d, "defaults") for c in cases if c["id"] in
                ("miss_unsig", "fp", "p_nosig")]
@@ -815,6 +865,8 @@ def self_test():
                 ("--only an unknown id", main_rc("--only", "nosuch"), "no such fixture"),
                 ("--write-known with --only", main_rc("--write-known", "--only", cases[0]["id"]),
                  "needs a full-mode run"),
+                ("--write-known with the early answers off",
+                 main_rc("--write-known", "--early-answers", "off"), "needs a full-mode run"),
                 ("orphan known.tsv row",
                  main_rc(known_text="nosuch\tclassify\t-\tHANG\t#9\n"), "not in expected"),
                 ("unknown oracle_policy",
@@ -841,6 +893,7 @@ def main():
     ap.add_argument("--data", default=str(DATA))
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--mode", choices=("full", "defaults"), default="full")
+    ap.add_argument("--early-answers", choices=("on", "off"), default="on")
     ap.add_argument("--verdicts")
     ap.add_argument("--only", nargs="*")
     ap.add_argument("--write-known", action="store_true")
@@ -853,8 +906,10 @@ def main():
         if unknown:
             raise SystemExit(f"--only: no such fixture: {' '.join(unknown)}")
         cases = [c for c in cases if c["id"] in set(a.only)]
-    if a.write_known and (a.only or a.mode != "full"):
-        raise SystemExit("--write-known needs a full-mode run over every fixture")
+    early = a.early_answers == "on"
+    if a.write_known and (a.only or a.mode != "full" or not early):
+        raise SystemExit("--write-known needs a full-mode run over every fixture, with the early "
+                         "answers on")
     if not cases:
         raise SystemExit(f"{data / 'expected.jsonl'}: no fixtures: nothing would be checked")
     # The freeze: fixtures whose classify was certified complete when known.tsv was written.
@@ -877,7 +932,7 @@ def main():
         raise SystemExit(f"known.tsv / certified.txt name fixtures not in expected.jsonl: "
                          f"{' '.join(orphans[:10])}")
     with ThreadPoolExecutor(max_workers=a.jobs) as ex:
-        results = list(ex.map(lambda c: check_case(c, a.bin, a.real_dir, a.mode), cases))
+        results = list(ex.map(lambda c: check_case(c, a.bin, a.real_dir, a.mode, early), cases))
     if a.verdicts:
         Path(a.verdicts).write_text("".join(
             line + "\n" for r in sorted(results, key=lambda r: r.case) for line in
@@ -891,7 +946,7 @@ def main():
         return rc
     fails, warns, counts = judge(results, known, a.mode, {c["id"] for c in cases})
     certified = sum(1 for c in cases if c.get("certified"))
-    summary = [f"soundness-net ({a.mode}): {len(cases)} fixtures, "
+    summary = [f"soundness-net ({a.mode}{'' if early else ', early answers off'}): {len(cases)} fixtures, "
                f"{sum(len(c['surfaces']) + len(c.get('queries', [])) for c in cases)} "
                f"surface runs; {certified} frozen as certified",
                f"FP {counts['FP']}, MISS signalled {counts['MISS-signalled']}, "

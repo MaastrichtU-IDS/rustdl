@@ -28,6 +28,7 @@ use crate::ontology::{Axiom, InternalOntology, SubRolePath};
 
 mod data_values;
 mod keys;
+mod lang_seed;
 
 /// IRI namespace for synthetic *data-key* (`DKey`) classes. These are
 /// opaque atomic fillers introduced when lowering `xsd:integer`-typed
@@ -3362,7 +3363,10 @@ pub(crate) fn salvage_necessary_conjuncts<A: ForIRI>(
 /// Sort `convert_ontology`'s components by a fixed-seed HASH (tie-broken by the full
 /// `Ord`) instead of by the derived `Ord` directly. **Default OFF**, `=1` opts in.
 ///
-/// **What it buys.** `components.sort()` is the single hottest frame in the front end on
+/// The figures below are from before the sort by rank keys (`component_order.rs`), which keeps
+/// today's order and takes most of this gain.
+///
+/// **What it buys.** `components.sort()` was the single hottest frame in the front end on
 /// large inputs — a frame-pointer profile attributes **12.34%** of `ore_ont_10926`'s whole
 /// run and 7.60% of `ore_ont_9768`'s to `ClassExpression::partial_cmp` reached from it,
 /// because the derived `Ord` recurses `Component` → `ClassExpression` → `Rc<str>` and ends
@@ -3658,35 +3662,13 @@ fn convert_ontology_body<A: ForIRI>(
         }
     }
     components.extend(canonical.iter());
-    // `sort_unstable`, not `sort`: after the `dedup` below the elements are pairwise
-    // distinct (a `HashSet` plus the canonicalised ones), which makes stability
-    // unobservable — the resulting order is IDENTICAL. `sort` is a stable driftsort that
-    // allocates a scratch buffer; the unstable pattern-defeating quicksort does not.
-    //
-    // MEASURED NEUTRAL, and kept for the allocation and the note below rather than for
-    // speed: `convert_ms` on `ore_ont_10926` 11,763 → 11,202, `ore_ont_9768` 502 → 506,
-    // `ore_ont_3524` 15,712 → 15,490 — i.e. noise. **Do not cite it as a win.** That the
-    // algorithm swap changes nothing is itself the useful datum: the cost is the
-    // COMPARISONS, not the sort's overhead.
-    //
-    // THE REAL LEVER, unbuilt and NOT free: sort by a cheap precomputed deterministic
-    // key (fixed-seed hash, tie-broken by the full `Ord`), turning O(n log n) deep
-    // recursive comparisons into O(n) hashing plus O(n log n) `u64` compares. The catch
-    // is that it yields a DIFFERENT canonical order, which reassigns
-    // `ClassId`/`RoleId`/`ConceptId` — still canonical, still deterministic, but
-    // observably different downstream wherever ties break by id. Given #59's lesson that
-    // output order is load-bearing for byte-comparison gates, that needs a full
-    // differential before it can ship, not just a wall measurement.
-    //
-    // This comparison is expensive and worth caring about: the derived `Ord` recurses
-    // `Component` → `ClassExpression` → `Rc<str>` and bottoms out in `memcmp`. A
-    // frame-pointer profile of `ore_ont_9768` attributes **7.6%** of the whole run to
-    // `ClassExpression::partial_cmp` reached from precisely this call
-    // (`convert_ontology` → `driftsort_main` → `quicksort` → `partial_cmp`), and 12.34%
-    // on `ore_ont_10926`. Note frame pointers are required to see that: rustc omits them
-    // in release, so a default `--call-graph=fp` profile shows `partial_cmp` recursing
-    // into itself with no caller, and `--call-graph=dwarf` cannot be symbolized here
-    // within a 9-minute budget.
+    // The order is the components' derived `Ord`. It decides every id that conversion
+    // hands out, and through them the order of the output, so it must not change.
+    // `component_order::sort` gives the same order as `components.sort_unstable()`. It
+    // compares rank keys first, because the derived comparison is expensive: it recurses
+    // `Component` → `ClassExpression` → IRI and ends in a `memcmp` of strings that share
+    // long prefixes. The choice of sorting algorithm does not matter (`sort` against
+    // `sort_unstable`: no difference measured); the comparisons are the cost.
     if convert_hash_sort_enabled() {
         // Sort by a FIXED-SEED hash, tie-broken by the full `Ord`. Deterministic (the
         // tiebreak makes it a total order even under hash collision) and far cheaper:
@@ -3708,7 +3690,7 @@ fn convert_ontology_body<A: ForIRI>(
         keyed.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
         components = keyed.into_iter().map(|(_, c)| c).collect();
     } else {
-        components.sort_unstable();
+        crate::component_order::sort(&mut components);
     }
     // A canonicalised component can equal another one of the set (`DisjointClasses(C D)`
     // next to `DisjointClasses(C C D)`); equal elements are adjacent under either order.
@@ -5037,13 +5019,9 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
     } else {
         seed_bucket(out, &str_dkeys, StrSet::subset);
     }
-    // Issue #72. Deliberately NOT routed through `seed_str_bucket_indexed`:
-    // that optimisation is exact only under the cardinality argument that
-    // every `str:` DKey reaching it from a `DataPropertyAssertion` is a
-    // SINGLETON, and it is keyed on `StrSet`. The langString population is
-    // tiny by comparison (tags are few), so the plain O(k²) walk is correct
-    // and cheap; revisit only if a corpus ever shows otherwise.
-    seed_bucket(out, &lang_dkeys, LangSet::subset);
+    // Issue #72: `rdf:langString`. ORE has up to 8,976 distinct values in one ontology
+    // (`ore_ont_4049`), so this bucket is indexed too, with the pairwise walk's order.
+    lang_seed::seed_lang_bucket(out, &lang_dkeys);
     // #314: same `StrSet` subset relation, so the size index is exact here too.
     // `uri:` can be as large as `str:` (ORE has ~4,300 distinct anyURI values).
     if dkey_str_size_index_enabled() {

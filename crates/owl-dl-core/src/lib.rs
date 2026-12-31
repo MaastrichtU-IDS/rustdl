@@ -11,6 +11,7 @@ pub mod absorb;
 pub mod approx_saturation;
 pub mod clause;
 pub mod clause_coverage;
+mod component_order;
 pub mod convert;
 pub mod convert_back;
 pub mod data_axioms;

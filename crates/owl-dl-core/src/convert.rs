@@ -28,6 +28,7 @@ use crate::ontology::{Axiom, InternalOntology, SubRolePath};
 
 mod data_values;
 mod keys;
+mod lang_seed;
 
 /// IRI namespace for synthetic *data-key* (`DKey`) classes. These are
 /// opaque atomic fillers introduced when lowering `xsd:integer`-typed
@@ -5015,13 +5016,9 @@ fn seed_dkey_subsumptions(out: &mut InternalOntology) {
     } else {
         seed_bucket(out, &str_dkeys, StrSet::subset);
     }
-    // Issue #72. Deliberately NOT routed through `seed_str_bucket_indexed`:
-    // that optimisation is exact only under the cardinality argument that
-    // every `str:` DKey reaching it from a `DataPropertyAssertion` is a
-    // SINGLETON, and it is keyed on `StrSet`. The langString population is
-    // tiny by comparison (tags are few), so the plain O(k²) walk is correct
-    // and cheap; revisit only if a corpus ever shows otherwise.
-    seed_bucket(out, &lang_dkeys, LangSet::subset);
+    // Issue #72: `rdf:langString`. ORE has up to 8,976 distinct values in one ontology
+    // (`ore_ont_4049`), so this bucket is indexed too, with the pairwise walk's order.
+    lang_seed::seed_lang_bucket(out, &lang_dkeys);
     // #314: same `StrSet` subset relation, so the size index is exact here too.
     // `uri:` can be as large as `str:` (ORE has ~4,300 distinct anyURI values).
     if dkey_str_size_index_enabled() {

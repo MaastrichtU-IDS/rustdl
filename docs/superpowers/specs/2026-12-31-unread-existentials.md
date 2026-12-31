@@ -132,10 +132,10 @@ and `O` is consistent.
 
 **Which fillers are decided.** A filler is decided to have a member only by
 
-- a run on `K` whose `completeness_guaranteed()` is true (there the saturation decides every class), or
+- a run on `K` for which today's `completeness_guaranteed()` is true (the saturation decides every class), or
 - a checked model with a member of `B`: `ProbeBy::SharedModel`, `ProbeBy::ProvenRow`, or
-  `ProbeBy::Tableau` with a `Sat` verdict, not cut, where `main_tableau_sat_is_model()` holds and
-  `data_case_split_risk` is false (#918).
+  `ProbeBy::Tableau` with a `Sat` verdict, not cut, where `main_tableau_sat_is_model()` holds,
+  `data_case_split_risk` is false (#918) and `dropped` is empty.
 
 `ProbeBy::WedgeSat`, a cut probe, and a class that is only missing from the list of empty classes are
 **undecided**. The first step needs a set of decided classes out of the probe loop
@@ -152,8 +152,8 @@ unless the first item holds.
 Today a missed emptiness of `B` costs `B ⊑ ⊥`, and `A ⊑ ⊥` only if the search for `A` misses it as
 well. With the reduction the second follows from the first, and with it what follows from `A ⊑ ⊥`
 (case 3 below). So **the reduced run can miss more than the full run, but only below a class whose
-`Sat` was trusted or cut.** Both are reported today: a trusted one in `trusted_sat_refutations`, a cut one
-in `incomplete`. What is new is that a refutation *checked* by the shared model on `K` rests on a trusted
+`Sat` was not proved.** Today a trusted one shows in `trusted_sat_refutations` and a cut one in
+`incomplete`, but a main-tableau `Sat` that is no model shows nowhere on `classify`. What is new is that a refutation *checked* by the shared model on `K` rests on a trusted
 filler. Therefore:
 
 - `incomplete` keeps its meaning, "something was cut". An undecided filler does not set it.
@@ -173,24 +173,18 @@ components of `K`. In debug builds and in the tests convert `O` too and compare 
 
 **A second run** must start clean: drop the first result with its thread-local consistency signals
 (`with_classify_stats` does it), keep the *original* deadline `t0 + global_budget`, and keep
-`conversion_cut`: if the first conversion was cut, return its result, do not try again.
+`conversion_cut`: if the first conversion was cut, return its result, do not try again. With a global
+budget the second run therefore has less time than today's only run and can be cut where that was not.
 
-## Stages of `classify`
-
-The *input* is reduced, so every stage does what it always does, on `K`.
-
-- **Hypertableau.** Where the hyper cache is enabled, `HyperCache::build` saturates its own copy and
-  seeds edges from it. It gets `K` too, or it would derive the facts again.
-- **Fragment gates** see `K`. **Unsafe:** a saturation that skips facts under a gate that looked at `O`.
-- **Shared model.** `shared_model::Source` must be built from `K`, or every model fails on `D`. The number
-  of certified classes can differ from the full run in either direction; the theorem says nothing on it.
-- **Role assertions** over unread roles could go too, by the same proof. Not in the first step.
-
-## Which entry points
+## Where in the code
 
 `classify_with_budget` (`reasoner/src/classify.rs:2167`), before `convert_ontology_with_deadline` and
 `Source::new`: `unread::reduce(&SetOntology) -> Option<(SetOntology, Need)>` in a new module. Add a
-`DeclareClass` for each name in `D`. This covers `rustdl classify` (`cli/src/main.rs:930`) and Python
+`DeclareClass` for each name in `D`. Every stage then works on `K`: both saturations (`HyperCache::build`
+has its own, where enabled), the wedge, the fragment gates. `shared_model::Source` must be built from `K`,
+or every model fails on `D`. **Unsafe:** a saturation that skips facts under a gate that looked at `O`.
+
+This covers `rustdl classify` (`cli/src/main.rs:930`) and Python
 (`py/src/classify.rs:403`). It does **not** cover the Rust functions `classify`, the timeout and global
 variants and `classify_top_down*`: they stay on `O`, and the documentation has to say so.
 
@@ -220,8 +214,8 @@ expression or a property, **because the query can read a role that `O` does not*
 | 13 | `⊤ ⊑ ∃r.⊤`; `C ⊑ ≤0 s.(∃r.⊤)`, `C ⊑ ∃s.E` | `C ⊑ ⊥`: filler of a positive `≤` |
 
 HermiT misses 9 as written, and finds it once the key's class has a name (`N ≡ ∃r.⊤`, `HasKey(N …)`). By
-the semantics it is inconsistent; the random test therefore names such classes for HermiT.
-Also confirmed: `r ⊑ s`, `r ⊑ t` with `s`, `t` disjoint, and a chain `r s ⊑ t` with `∃t.C` on the left.
+the semantics it is inconsistent; the random test therefore names such classes for
+HermiT. Also confirmed: `r ⊑ s`, `r ⊑ t` with `s`, `t` disjoint, and a chain `r s ⊑ t` with `∃t.C` on the left.
 
 ## Second step: domain and range
 
@@ -235,7 +229,34 @@ a mistake could give a *wrong positive*. It adds 11 pool files; leave it out unt
 
 ## What was tested
 
-@@TEST@@
+*Random files against HermiT* (`fuzza.py`), first run on `K`, then with `A ⊑ ⊥` added until no filler
+is empty. Four generators, 31,000 files, 9,684 reduced:
+
+| generator | files | reduced | differ, corrected | differ, first version |
+|---|---|---|---|---|
+| `gen.py`, as before the review | 3,000 | 1,563 | **0** | 0 |
+| `gen2.py`: only the constructs that were missing | 10,000 | 426 | **0** | 9 / 3 / 6 (`{a}` in `⊓` / filler of `=n` / key class) |
+| `gen3.py`: the same, fewer refused files | 15,000 | 5,963 | **0** | 44 (42 / 1 / 1) |
+| `mk5.py`: disjoint, `∀`, `≤`, chains over super-roles | 3,000 | 1,732 | **0** | not run |
+
+3 of the reduced files could not be compared (HermiT gave up). HermiT also gave up on 4,570 of the
+31,000 originals, and 9,727 are inconsistent.
+*Why the first 3,000 files missed the three:* the generator never made `=n`, never put an individual
+into an intersection, never denied a class of an individual, and used keys on class names only.
+
+Rows broken on purpose, files that differ (all misses). `gen3`, 5,000 files: left side 61, no filler
+check 61, super-roles 19, `Self` 6, irreflexive/asymmetric 5, definitions 1, inverse 1, chains 1.
+`mk5`, 3,000 files: disjoint roles 430, `≤` 26, `∀` 19, chains 9. `gen`, before the review, 1,000 to
+1,500 files: functional 9, universal role 7, nominal 2, domain 15, range 3, negative assertion 1. So every
+row is caught by some generator; definitions, inverse and negative assertions only by single files.
+
+The random files do not cover two extra restrictions, both on the safe side: roles shared with a data
+property, and anonymous individuals in a filler.
+
+*Reach, all 1,920 pool files.* **767 admitted** with at least one axiom left out, **441 with at least 300**;
+33.1 of 45.9 million existential axioms go. Before the correction: 768 and 441. Refused: 444, for an
+individual in a class axiom (436) or a rule (22), some for both; 12 of them have 300 axioms to lose. No pool file is
+refused for a key or a universal property. Leaving out `≥n` costs no file: 13 axioms in the pool.
 
 *rustdl on the full and the reduced file*, both flags on, 100 admitted files under 8 CPU-s, one run each:
 99 same closure, 130 → 97 CPU-s. The other, `ore_ont_13690`, has an empty filler: C4 on a real file.

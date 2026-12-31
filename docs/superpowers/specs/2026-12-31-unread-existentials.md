@@ -312,10 +312,11 @@ Measured on the pool (`RUSTDL_SHARED_MODEL=1 RUSTDL_SAT_INVERSE=1`, one thread, 
   1,211 CPU-s; the other 7 finish in neither. No filler was empty. 66 files have undecided fillers.
   Where little is gained the scan shows: `ore_ont_10125` 32.7 to 35.5 CPU-s and `ore_ont_16428` 4.7 to
   5.5 (medians of 3), against 16.0 to 8.5 for `ore_ont_2253` and 79 to 60 for `ore_ont_5162`.
-- Of the ten files named for a gain, eight did not finish in 300 s of clock time and now do
-  (`ore_ont_7246`, `7507`, `345`, `14742`, `955`, `15203`, `8737`, `16744`), three of them with
-  `completeness_guaranteed`. `ore_ont_3733`: 72 to 17 CPU-s. `ore_ont_13690` has an empty filler, and
-  the second run takes it from 1.8 to 2.3 CPU-s.
+- Of the ten files named for a gain, four do not finish in 900 s and now do, in CPU seconds:
+  `ore_ont_7246` 10, `7507` 11, `345` 12, `15203` 33 (this one with `completeness_guaranteed`). Five
+  finish both ways with the same content: `14742` 131 to 6, `955` 129 to 5, `16744` 250 to 34, `8737`
+  245 to 32 (these two gain `completeness_guaranteed`), `3733` 72 to 17. One run each. `ore_ont_13690`
+  has an empty filler, and the second run takes it from 1.8 to 2.3.
 - 3,376 random ontologies with something to leave out, under two settings each, with and without, and
   against HermiT's answers where it gave any: no new miss, no wrong answer, no miss under
   `completeness_guaranteed`.

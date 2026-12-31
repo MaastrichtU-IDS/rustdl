@@ -43,7 +43,7 @@ inconsistency of 8445. rustdl 0.9.0 finds it: the slow machine had cut its check
   time on separate cores; repeating 60 files showed median CPU differences of 0–5% (`interf.py`).
 - Konclude exits 0 with an empty hierarchy when it cannot read a file. Those 18 files count as
   unreadable; 4 more crashed.
-- HermiT's `InconsistentOntologyException` counts as the answer "inconsistent" (42 files).
+- HermiT's `InconsistentOntologyException` counts as the answer "inconsistent" (43 files).
 - KM refuses input that is not OWL 2 DL. `--lenient` skips those parts; it ran on the 212 refused
   files after the main run and answered 208.
 - The rustdl developers ran this, on a collection rustdl has been tuned on.

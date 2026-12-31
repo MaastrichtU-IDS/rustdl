@@ -891,6 +891,8 @@ impl HyperEngine<'_> {
         for np in parents {
             let ks = &by_parent[&np];
             let mut ov: Overlay<'_> = SmallVec::new();
+            // Copies that (A) does not read, for lack of a tree edge or the same edge roles.
+            let mut left_out: Overlay<'_> = SmallVec::new();
             let mut surplus: Vec<ClassId> = Vec::new();
             let mut am_extra: Vec<(Role, Option<ClassId>, u32)> = Vec::new();
             for &k in ks {
@@ -910,6 +912,7 @@ impl HyperEngine<'_> {
                 if !edges_eq || !self.tree_edges_only(n, np) || !self.tree_edges_only(m, mp) {
                     unvalidatable = true;
                     found.blocked.push(n);
+                    left_out.push((n, lm.as_slice()));
                     continue;
                 }
                 surplus.extend(lm.iter().filter(|c| !ln.contains(c)));
@@ -922,6 +925,9 @@ impl HyperEngine<'_> {
             }
             surplus.sort_unstable();
             surplus.dedup();
+            // Every copy, to see whether one that is left out may meet a head.
+            let mut every = ov.clone();
+            every.append(&mut left_out);
             // (A) at `np`, every copy read at once.
             let before = std::mem::take(&mut invalid);
             if !surplus.is_empty() {
@@ -952,7 +958,11 @@ impl HyperEngine<'_> {
                     };
                     if bs.iter().any(|b| {
                         (counting || through(b))
-                            && !head.iter().any(|a| self.head_holds_ov(&ov, a, np, b))
+                            && !head.iter().any(|a| {
+                                self.head_holds_ov(&ov, a, np, b)
+                                    || (every.len() > ov.len()
+                                        && self.head_holds_ov(&every, a, np, b))
+                            })
                     }) {
                         invalid = true;
                         break;
@@ -2343,10 +2353,65 @@ mod tests {
         );
     }
 
+    /// A copy that rule (A) leaves out (its node has an edge outside the tree) can still meet
+    /// the head of a clause that another copy fires. That is no violation. Without the class
+    /// that meets it, it is one.
+    #[test]
+    fn a_head_met_by_a_copy_that_is_left_out_is_no_violation() {
+        let some = |a: u32, r: u32, b: u32| DlClause {
+            body: vec![Atom::Class(cls(a), X)],
+            head: vec![Atom::Exists(role(r), cls(b), X)],
+        };
+        let clauses = vec![
+            some(0, 1, 2),
+            some(0, 2, 2),
+            some(2, 0, 1),
+            some(2, 0, 4),
+            DlClause {
+                body: vec![Atom::Role(role(0), X, Y), Atom::Class(cls(5), Y)],
+                head: vec![Atom::Exists(role(0), cls(6), X)],
+            },
+        ];
+        for (outside, met, want) in [
+            (false, true, UNVALIDATABLE),
+            (true, true, UNVALIDATABLE),
+            (false, false, BlockExitVerdict::Invalid),
+            (true, false, BlockExitVerdict::Invalid),
+        ] {
+            let mut e = engine(&clauses).with_nominals(20, 1);
+            assert_eq!(e.decide(64), HyperResult::Sat);
+            let blocker = |i: usize| {
+                let n = HNode(u32::try_from(i).expect("node index fits u32"));
+                let m = e.blocker_ro(n, &mut Budget::new(u64::MAX));
+                m.expect("no limit").map(|m| (n, m))
+            };
+            let blocked: Vec<(HNode, HNode)> = (0..e.nodes.len()).filter_map(blocker).collect();
+            assert_eq!(blocked.len(), 2, "{blocked:?}");
+            let individual = e.new_node();
+            e.nodes[individual.index()].labels.push(cls(20));
+            for (n, m) in blocked {
+                let meets = e.nodes[m.index()].labels.contains(&cls(4));
+                if !meets {
+                    e.nodes[m.index()].labels.push(cls(5));
+                    continue;
+                }
+                if met {
+                    e.nodes[m.index()].labels.push(cls(6));
+                }
+                for x in [n, m].into_iter().filter(|_| outside) {
+                    e.nodes[x.index()].edges.push((role(3), individual));
+                    e.nodes[individual.index()].preds.push((role(3), x));
+                }
+            }
+            assert_eq!(e.validate_blocks_now(), want, "{outside} {met}");
+        }
+    }
+
     /// #753 review N2: a class head that fails only because a copy (read with its blocker's
     /// labels) satisfies the body is a violation, not a copy's neighbourhood. The root
     /// `A` has an `r`-child `k` (`B`) and an `s`-child `g` (`E`); `k` is read as a copy of
-    /// `g` with `B`, `C` added, so `R(X, Y) ∧ C(Y) → D(X)` fires at the root and fails.
+    /// `g` with `B`, `C` added, so `R(X, Y) ∧ C(Y) → D(X)` fires at the root and fails. The
+    /// same in a pool with nominals: `k` is blocked, but the unravelling has its copy.
     #[test]
     fn a_class_head_failing_through_a_copy_is_invalid() {
         let clauses = vec![
@@ -2363,38 +2428,40 @@ mod tests {
                 head: vec![Atom::Class(cls(3), X)],
             },
         ];
-        let mut e = engine(&clauses);
-        assert_eq!(e.decide(64), HyperResult::Sat);
-        let root = HNode(0);
-        let kids = e.nodes[root.index()].kids.clone();
-        assert_eq!(kids.len(), 2, "{kids:?}");
-        let has =
-            |e: &HyperEngine<'_>, n: HNode, c: u32| e.nodes[n.index()].labels.contains(&cls(c));
-        let k = *kids.iter().find(|&&n| has(&e, n, 1)).expect("the r-child");
-        let g = *kids.iter().find(|&&n| has(&e, n, 4)).expect("the s-child");
-        let ix = ValidateIndex::build(&e);
-        let mut blocked_by = vec![u32::MAX; e.nodes.len()];
-        let run = |e: &HyperEngine<'_>, blocked_by: &[u32]| {
-            let mut budget = Budget {
-                steps: 0,
-                limit: 10_000,
-                hit: false,
+        for nominals in [0, 1] {
+            let mut e = engine(&clauses).with_nominals(20, nominals);
+            assert_eq!(e.decide(64), HyperResult::Sat);
+            let root = HNode(0);
+            let kids = e.nodes[root.index()].kids.clone();
+            assert_eq!(kids.len(), 2, "{kids:?}");
+            let has =
+                |e: &HyperEngine<'_>, n: HNode, c: u32| e.nodes[n.index()].labels.contains(&cls(c));
+            let k = *kids.iter().find(|&&n| has(&e, n, 1)).expect("the r-child");
+            let g = *kids.iter().find(|&&n| has(&e, n, 4)).expect("the s-child");
+            let ix = ValidateIndex::build(&e);
+            let mut blocked_by = vec![u32::MAX; e.nodes.len()];
+            let run = |e: &HyperEngine<'_>, blocked_by: &[u32]| {
+                let mut budget = Budget {
+                    steps: 0,
+                    limit: 10_000,
+                    hit: false,
+                };
+                let mut found = Findings::default();
+                let r = e.check_unblocked_complete(&ix, blocked_by, &mut budget, &mut found);
+                (r, found.unread)
             };
-            let mut found = Findings::default();
-            let r = e.check_unblocked_complete(&ix, blocked_by, &mut budget, &mut found);
-            (r, found.unread)
-        };
-        assert_eq!(
-            run(&e, &blocked_by),
-            (Ok(true), false),
-            "the real graph is a model"
-        );
-        let labels = &mut e.nodes[g.index()].labels;
-        labels.extend([cls(1), cls(2)]);
-        labels.sort_unstable();
-        labels.dedup();
-        blocked_by[k.index()] = g.0;
-        assert_eq!(run(&e, &blocked_by), (Ok(false), false));
+            assert_eq!(
+                run(&e, &blocked_by),
+                (Ok(true), false),
+                "the real graph is a model"
+            );
+            let labels = &mut e.nodes[g.index()].labels;
+            labels.extend([cls(1), cls(2)]);
+            labels.sort_unstable();
+            labels.dedup();
+            blocked_by[k.index()] = g.0;
+            assert_eq!(run(&e, &blocked_by), (Ok(false), false));
+        }
     }
 
     /// #753 re-review N3: a failing `∃` on a copy-bound variable reads the copy's own

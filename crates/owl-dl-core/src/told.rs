@@ -291,8 +291,19 @@ fn as_atomic_pair_to_bot(
     Some((a, b))
 }
 
+/// Repeats are removed by [`dedup_edges`] at the end, and here each time a long list is full, so
+/// that axioms which repeat the same edges do not fill the memory. A list grows only if more than
+/// half of it is distinct, which keeps the cost per edge constant.
 fn add_edge(direct_super: &mut [SmallVec<[ClassId; 4]>], sub: ClassId, sup: ClassId) {
-    direct_super[sub.index() as usize].push(sup);
+    let supers = &mut direct_super[sub.index() as usize];
+    if supers.len() >= 64 && supers.len() == supers.capacity() {
+        let mut seen = HashSet::with_capacity(supers.len());
+        supers.retain(|c| seen.insert(*c));
+        if supers.len() > supers.capacity() / 2 {
+            supers.reserve(supers.capacity());
+        }
+    }
+    supers.push(sup);
 }
 
 /// Keeps the first occurrence of each class in each list, in order. Every id is below
@@ -545,6 +556,22 @@ mod tests {
 
     /// The lists that a search before every insertion gave, on random edges with many
     /// repetitions.
+    /// The same 300 edges 200 times over: the order of first occurrence stays, and the list stays
+    /// within a small multiple of its distinct edges.
+    #[test]
+    fn repeated_edges_do_not_pile_up() {
+        let mut lists: Vec<SmallVec<[ClassId; 4]>> = vec![SmallVec::new(); 1];
+        for _ in 0..200 {
+            for c in (0..300).rev() {
+                add_edge(&mut lists, ClassId::new(0), ClassId::new(c));
+            }
+        }
+        assert!(lists[0].capacity() <= 4 * 300, "{}", lists[0].capacity());
+        dedup_edges(&mut lists, 300);
+        let want: Vec<ClassId> = (0..300).rev().map(ClassId::new).collect();
+        assert_eq!(lists[0].as_slice(), want.as_slice());
+    }
+
     #[test]
     fn dedup_edges_keeps_first_occurrences_in_order() {
         let mut state = 0x9E37_79B9_7F4A_7C15_u64;

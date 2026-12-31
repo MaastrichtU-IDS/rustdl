@@ -3363,7 +3363,10 @@ pub(crate) fn salvage_necessary_conjuncts<A: ForIRI>(
 /// Sort `convert_ontology`'s components by a fixed-seed HASH (tie-broken by the full
 /// `Ord`) instead of by the derived `Ord` directly. **Default OFF**, `=1` opts in.
 ///
-/// **What it buys.** `components.sort()` is the single hottest frame in the front end on
+/// The figures below are from before the sort by rank keys (`component_order.rs`), which keeps
+/// today's order and takes most of this gain.
+///
+/// **What it buys.** `components.sort()` was the single hottest frame in the front end on
 /// large inputs — a frame-pointer profile attributes **12.34%** of `ore_ont_10926`'s whole
 /// run and 7.60% of `ore_ont_9768`'s to `ClassExpression::partial_cmp` reached from it,
 /// because the derived `Ord` recurses `Component` → `ClassExpression` → `Rc<str>` and ends

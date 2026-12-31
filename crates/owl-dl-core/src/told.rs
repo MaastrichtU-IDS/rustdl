@@ -172,6 +172,9 @@ pub fn build_told_tables(ontology: &InternalOntology) -> ToldTables {
         }
     }
 
+    // Once at the end, not by a search per edge: a class with k told superclasses cost O(k²).
+    dedup_edges(&mut direct_super, n);
+
     // Reflexive-transitive closure on the subsumption graph (BFS per node).
     let n_u32 = u32::try_from(n).expect("ToldTables: too many classes");
     let mut super_closure: Vec<Box<[ClassId]>> = Vec::with_capacity(n);
@@ -289,9 +292,15 @@ fn as_atomic_pair_to_bot(
 }
 
 fn add_edge(direct_super: &mut [SmallVec<[ClassId; 4]>], sub: ClassId, sup: ClassId) {
-    let idx = sub.index() as usize;
-    if !direct_super[idx].contains(&sup) {
-        direct_super[idx].push(sup);
+    direct_super[sub.index() as usize].push(sup);
+}
+
+/// Keeps the first occurrence of each class in each list, in order. Every id is below
+/// `num_classes`. Linear in the total length: `last_list[c]` is the list that had `c` last.
+fn dedup_edges(direct_super: &mut [SmallVec<[ClassId; 4]>], num_classes: usize) {
+    let mut last_list = vec![usize::MAX; num_classes];
+    for (i, supers) in direct_super.iter_mut().enumerate() {
+        supers.retain(|sup| std::mem::replace(&mut last_list[sup.index() as usize], i) != i);
     }
 }
 
@@ -532,5 +541,39 @@ mod tests {
             told.are_told_disjoint(a, b),
             "A ⊓ B ⊑ ⊥ must record A and B as told-disjoint"
         );
+    }
+
+    /// The lists that a search before every insertion gave, on random edges with many
+    /// repetitions.
+    #[test]
+    fn dedup_edges_keeps_first_occurrences_in_order() {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut below = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from(state % n as u64).expect("fits")
+        };
+        let mut removed = 0;
+        for _ in 0..300 {
+            let n = 1 + below(12);
+            let mut lists: Vec<SmallVec<[ClassId; 4]>> = vec![SmallVec::new(); n];
+            let mut expected = lists.clone();
+            for _ in 0..below(80) {
+                let (sub, sup) = (
+                    below(n),
+                    ClassId::new(u32::try_from(below(n)).expect("fits")),
+                );
+                lists[sub].push(sup);
+                if expected[sub].contains(&sup) {
+                    removed += 1;
+                } else {
+                    expected[sub].push(sup);
+                }
+            }
+            dedup_edges(&mut lists, n);
+            assert_eq!(lists, expected);
+        }
+        assert!(removed > 1000, "the inputs must repeat edges: {removed}");
     }
 }

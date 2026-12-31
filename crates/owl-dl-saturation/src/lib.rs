@@ -441,6 +441,33 @@ static UNION_DEADLINE_CUTS: AtomicU64 = AtomicU64::new(0);
 static UNION_CLASSES_ONLY: AtomicU64 = AtomicU64::new(0);
 static COUNT_CUTS: AtomicU64 = AtomicU64::new(0);
 
+fn all_cut_counts() -> [&'static AtomicU64; 6] {
+    [
+        &INVERSE_BOUND_CUTS,
+        &INVERSE_DEADLINE_CUTS,
+        &UNION_BOUND_CUTS,
+        &UNION_DEADLINE_CUTS,
+        &UNION_CLASSES_ONLY,
+        &COUNT_CUTS,
+    ]
+}
+
+/// All counts of saturations of this process that stopped early, for [`take_back_cut_counts`].
+#[doc(hidden)]
+#[must_use]
+pub fn cut_counts() -> [u64; 6] {
+    all_cut_counts().map(|n| n.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Take back what a run counted whose result is discarded. Only for a process that runs
+/// nothing else.
+#[doc(hidden)]
+pub fn take_back_cut_counts(discarded: &[u64; 6]) {
+    for (count, n) in all_cut_counts().into_iter().zip(discarded) {
+        count.fetch_sub(*n, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 fn count(n: &AtomicU64, yes: bool) {
     n.fetch_add(u64::from(yes), std::sync::atomic::Ordering::Relaxed);
 }

@@ -90,6 +90,32 @@ that is broken, may be missing, unless another engine found it. It is not part o
 same is written to stderr as a note, and Python has it as `saturation_count_cuts()`. Added without
 a `schema_version` bump.
 
+## `unread_existentials`, `unread_fillers_undecided`
+
+With `RUSTDL_UNREAD_ROLES=1`, and only then, `classify --json` has these fields (not with
+`--n2-classify` or `--saturation-only`, nor when the parse ran out of time):
+
+```
+"unread_existentials": { "left_out": int, "full_run": bool, "not_used": string|null, "scan_ms": int },
+"unread_fillers_undecided": int
+```
+
+The flag (experimental, off by default) leaves out the axioms `A ⊑ ∃r.F` whose properties no
+axiom reads: none of them can change the answer unless a class in `F` is empty. `left_out` is
+their number, annotations ignored. If a class in some `F` is found empty and its `A` is not, the whole
+ontology is classified after all (`full_run`); the result and every other field are then those of
+that run. `not_used` says why nothing was left out: fewer than 300 such axioms
+(`RUSTDL_UNREAD_ROLES_MIN`), a `--global-timeout-ms`, or something in the ontology for which this is
+not proved to be safe, such as an individual in a class axiom.
+
+`unread_fillers_undecided` counts the classes in such an `F` for which this run has no proof that they
+can have a member (a trusted model of the hypertableau is none; one from `RUSTDL_SHARED_MODEL=1` is). If
+one of them is empty all the same, any entailment may be missing, also one about other classes. Every
+reported one holds. Above 0 it voids `completeness_guaranteed`. It is not part of `incomplete`,
+since nothing was cut. All other fields are about the ontology that was classified, except those about
+the input (`dropped`, `collapsed_operands`, `universal_role_ordinary`, `data_case_split_risk`,
+`nonsimple_out_of_profile`), which are the same for both. Added without a `schema_version` bump.
+
 ## `classify --json`
 
 ```json
@@ -180,8 +206,8 @@ hierarchy can be trusted as complete** (#124). `true` only on a fragment where
 the engine that answered is provably complete (pure EL), and only when no pair
 was cut (`incomplete` is false), `wedge_hierarchy_blind`, `wedge_abox_blind`,
 `tbox_individuals_unseeded` and `consistency_undetermined` are false,
-`wedge_clauses_refused` and `derived_same_undecided` are 0, and `dropped` is
-empty. `docs/assurance/completeness-guarantee-ledger.md` lists each condition
+`wedge_clauses_refused`, `derived_same_undecided` and `unread_fillers_undecided` are 0, and
+`dropped` is empty. `docs/assurance/completeness-guarantee-ledger.md` lists each condition
 with its source issue and test.
 
 `wedge_hierarchy_blind` = the wedge decided pairs without its role-hierarchy

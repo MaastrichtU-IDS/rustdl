@@ -105,7 +105,8 @@ impl PyClassification {
     /// `wedge_hierarchy_blind`, no `wedge_abox_blind`, no `tbox_individuals_unseeded`, no
     /// `wedge_clauses_refused`, no
     /// `derived_same_undecided`, no `consistency_undetermined`, no dropped
-    /// axiom, no `universal_role_ordinary` (#543) and no `data_case_split_risk` (#589).
+    /// axiom, no `universal_role_ordinary` (#543), no `data_case_split_risk` (#589) and no
+    /// `unread_fillers_undecided`.
     /// `False` means completeness is not guaranteed, not that the hierarchy is
     /// incomplete.
     #[getter]
@@ -291,6 +292,25 @@ impl PyClassification {
     #[getter]
     fn derived_same_undecided(&self) -> usize {
         self.inner.stats().derived_same_undecided
+    }
+
+    /// `RUSTDL_UNREAD_ROLES=1` (experimental) and `global_deadline_ms=None` or 0 only:
+    /// `(left_out, full_run)`: how many axioms `A ⊑ ∃r.F` were left out because nothing reads
+    /// them, and whether a class they refer to was empty, so that the whole ontology was
+    /// classified after all. `None` with the flag off, `(0, False)` if nothing was left out.
+    #[getter]
+    fn unread_existentials(&self) -> Option<(usize, bool)> {
+        let stats = self.inner.stats();
+        stats.unread.map(|u| (u.left_out, u.full_run))
+    }
+
+    /// How many classes in fillers of the axioms left out (`unread_existentials`) were not
+    /// proved to have a member. If one is empty all the same, any entailment may be
+    /// missing, though every reported one holds. Not a cut, so `complete` is unaffected;
+    /// above 0 it makes `completeness_guaranteed` false.
+    #[getter]
+    fn unread_fillers_undecided(&self) -> usize {
+        self.inner.stats().unread_fillers_undecided
     }
 
     /// How many pairs the transitive closure of the recorded relation added (#448,

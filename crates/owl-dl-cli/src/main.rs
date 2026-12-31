@@ -931,6 +931,10 @@ fn run_classify(args: &ClassifyArgs, after_parse: impl FnOnce() -> bool) -> Resu
             .context("classify_with_budget")?
     };
     let classify_ms = t_classify.elapsed().as_secs_f64() * 1000.0;
+    // `RUSTDL_UNREAD_ROLES`: the counts below are those of the run that gave the result.
+    if let Some(unread) = &h.stats().unread {
+        unread.discarded.take_back();
+    }
     if timing {
         eprintln!("TIMING parse_ms={parse_ms:.1} classify_ms={classify_ms:.1}");
     }
@@ -952,6 +956,7 @@ fn run_classify(args: &ClassifyArgs, after_parse: impl FnOnce() -> bool) -> Resu
         warn_if_hierarchy_blind(&h.stats());
         warn_if_abox_blind(h.stats().wedge_abox_blind);
         warn_if_tbox_individuals_unseeded(h.stats().tbox_individuals_unseeded_count);
+        warn_if_unread_undecided(&h.stats());
         warn_if_models_unchecked();
         warn_if_clauses_refused(h.stats().wedge_clauses_refused, "RUSTDL_HYPERTABLEAU=0");
         warn_if_clauses_deferred(h.stats().wedge_clauses_deferred);
@@ -973,6 +978,7 @@ fn run_classify(args: &ClassifyArgs, after_parse: impl FnOnce() -> bool) -> Resu
     warn_if_hierarchy_blind(&h.stats());
     warn_if_abox_blind(h.stats().wedge_abox_blind);
     warn_if_tbox_individuals_unseeded(h.stats().tbox_individuals_unseeded_count);
+    warn_if_unread_undecided(&h.stats());
     warn_if_models_unchecked();
     warn_if_clauses_refused(h.stats().wedge_clauses_refused, "RUSTDL_HYPERTABLEAU=0");
     warn_if_clauses_deferred(h.stats().wedge_clauses_deferred);
@@ -984,6 +990,20 @@ fn run_classify(args: &ClassifyArgs, after_parse: impl FnOnce() -> bool) -> Resu
     note_nonsimple_out_of_profile(h.stats().nonsimple_out_of_profile);
     exit_if_no_verdict(h.stats().no_verdict_pairs > 0);
     Ok(())
+}
+
+/// `RUSTDL_UNREAD_ROLES`: what the result rests on that the run did not prove.
+fn warn_if_unread_undecided(stats: &owl_dl_reasoner::ClassificationStats) {
+    let undecided = stats.unread_fillers_undecided;
+    if undecided > 0 {
+        let left_out = stats.unread.as_ref().map_or(0, |u| u.left_out);
+        eprintln!(
+            "\n⚠  NOT GUARANTEED COMPLETE: RUSTDL_UNREAD_ROLES=1 left out {left_out} axiom(s) \
+             that matter only if a class they refer to is empty, and for {undecided} such \
+             class(es) it is not proved that they are not. Every reported subsumption holds; \
+             some may be missing. RUSTDL_UNREAD_ROLES=0 uses all axioms."
+        );
+    }
 }
 
 /// #543's flag on a classification, masked by a proved inconsistency (as
@@ -2346,6 +2366,21 @@ fn write_classification<W: Write>(out: &mut W, h: &Classification) -> std::io::R
             model.clash_candidates,
             model.wall_ms,
             model
+                .not_used
+                .as_ref()
+                .map(|why| format!(" (not used: {why})"))
+                .unwrap_or_default()
+        )?;
+    }
+    if let Some(unread) = &stats.unread {
+        writeln!(
+            out,
+            "# unread existentials: left_out={} fillers_undecided={} full_run={} scan_ms={}{}",
+            unread.left_out,
+            stats.unread_fillers_undecided,
+            unread.full_run,
+            unread.scan_ms,
+            unread
                 .not_used
                 .as_ref()
                 .map(|why| format!(" (not used: {why})"))

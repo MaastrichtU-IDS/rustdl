@@ -68,6 +68,7 @@ mod rules_last;
 mod shared_model;
 mod union_find;
 mod unlowered_guard;
+mod unread;
 
 pub use check_limit::{CheckLimit, one_check_limit};
 pub use class_expr_query::{
@@ -130,6 +131,7 @@ pub use shared_model::{
 };
 #[doc(hidden)]
 pub use unlowered_guard::{CertifiedUnlowered, UnloweredReport, certified_unlowered};
+pub use unread::{UnreadStats, unread_roles_enabled};
 
 /// Run the standalone `ABox` consequence-based saturator on `ontology` and return
 /// `true` iff a disjoint-class clash was detected under named-only semantics.
@@ -9021,6 +9023,11 @@ static CONSISTENCY_WEDGE_BLOCKS_REVERIFIED: std::sync::atomic::AtomicU64 =
 #[must_use]
 pub fn consistency_wedge_blocks_reverified() -> u64 {
     CONSISTENCY_WEDGE_BLOCKS_REVERIFIED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Take back what a discarded run counted ([`unread::ProcessCounts::take_back`]).
+fn take_back_blocks_reverified(n: u64) {
+    CONSISTENCY_WEDGE_BLOCKS_REVERIFIED.fetch_sub(n, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// #344: whether a wedge `Sat` on consistency is NOT trusted when the ontology

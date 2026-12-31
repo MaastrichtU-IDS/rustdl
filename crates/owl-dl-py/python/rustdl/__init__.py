@@ -197,6 +197,8 @@ class IncompleteClassificationWarning(UserWarning):
       (`result.wedge_clauses_deferred > 0`): the wedge never sees them (#600);
     * candidate individual equalities went undecided
       (`result.derived_same_undecided > 0`): a probe was cut or capped (#354);
+    * `RUSTDL_UNREAD_ROLES=1` left out axioms whose fillers were not all proved to have a
+      member (`result.unread_fillers_undecided > 0`);
     * a probe ended without a verdict on an internal limit
       (`result.no_verdict_pairs > 0`, #462): a probe with no deadline, or
       one whose saturation stalled (#475); likely a reasoner bug (#449),
@@ -365,6 +367,16 @@ def _warn_if_incomplete(result: "Classification") -> "Classification":
             "not decided (budget or probe cap), so entailments that need them may "
             "be missing. It is still sound (no false subsumptions); check "
             "result.derived_same_undecided.",
+            IncompleteClassificationWarning,
+            stacklevel=3,
+        )
+    if result.unread_fillers_undecided:
+        _warnings.warn(
+            f"RUSTDL_UNREAD_ROLES=1 left out {result.unread_existentials[0]} axiom(s) that "
+            "matter only if a class they refer to is empty, and for "
+            f"{result.unread_fillers_undecided} such class(es) it is not proved that they are "
+            "not, so entailments may be missing. It is still sound (no false subsumptions); "
+            "check result.unread_fillers_undecided.",
             IncompleteClassificationWarning,
             stacklevel=3,
         )

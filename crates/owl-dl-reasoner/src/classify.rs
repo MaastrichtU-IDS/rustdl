@@ -1218,6 +1218,9 @@ pub struct ClassificationStats {
     /// Classes that the unsat probe took as satisfiable from the shared model. Counted
     /// apart from [`Self::wedge_sat_probe_hits`]: the model was checked, not trusted.
     pub shared_model_sat_hits: usize,
+    /// Those classes, as positions in [`Classification::classes`].
+    #[doc(hidden)]
+    pub shared_model_sat_classes: Vec<usize>,
     /// Pairs refuted by the shared model. Counted apart from [`Self::label_cache_pruned`],
     /// for the same reason.
     pub shared_model_pruned: usize,
@@ -1366,6 +1369,14 @@ pub struct ClassificationStats {
     /// unbounded rather than returning 0 rows. Non-vacuity signal for the
     /// monotonicity fix — if this is never true, the dead zone is not being hit.
     pub prep_empty_retry: bool,
+    /// `RUSTDL_UNREAD_ROLES`: what became of the existentials that nothing reads; `None` with
+    /// the flag off, and on every entry point but [`classify_with_budget`].
+    pub unread: Option<crate::unread::UnreadStats>,
+    /// `RUSTDL_UNREAD_ROLES`: classes in fillers of left-out axioms for which the run did not
+    /// prove a member. If one of them is empty, any entailment may be missing, also one that
+    /// has nothing to do with it. Every reported entailment holds. Not a cut, so not part of
+    /// `incomplete`. Always 0 with the flag off and after a full run.
+    pub unread_fillers_undecided: usize,
 }
 
 impl ClassificationStats {
@@ -1450,6 +1461,10 @@ impl ClassificationStats {
     ///     `collapsed_operands.class_disjointness`). The operands are a set (#538), so
     ///     nothing is missed under rustdl's reading; a list reader finds that class empty.
     ///
+    /// 17. no class in a filler of an axiom that `RUSTDL_UNREAD_ROLES` left out is undecided
+    ///     (`unread_fillers_undecided`). The other conditions are then those of the run on
+    ///     the reduced ontology, which has the same entailments.
+    ///
     /// `docs/assurance/completeness-guarantee-ledger.md` records each condition
     /// with its source issue, the CLI/Python field that reports it and the test
     /// that pins it, plus the signals deliberately left out. A new completeness
@@ -1499,6 +1514,7 @@ impl ClassificationStats {
             // constraint. Keep #538 semantics but withhold the certificate.
             && self.collapsed_operands.class_disjointness == 0
             && self.nonsimple_out_of_profile == 0
+            && self.unread_fillers_undecided == 0
             && !self.relies_on_trusted_consistency
             && (!self.universal_role_ordinary || self.inconsistent)
             && (!self.data_case_split_risk || self.inconsistent)
@@ -2161,10 +2177,67 @@ mod prep_bounding_tests {
 /// (FP=0; the hierarchy may MISS a real subsumption — inspect
 /// [`ClassificationStats`]`::complete` / `timed_out_pairs`).
 ///
+/// With `RUSTDL_UNREAD_ROLES=1` and no `global_budget` it first leaves out the axioms
+/// `A ⊑ ∃r.F` that nothing reads (`src/unread.rs`). This is the only entry point that does.
+///
 /// # Errors
 ///
 /// See [`ReasonError`].
 pub fn classify_with_budget<A: ForIRI>(
+    ontology: &SetOntology<A>,
+    per_pair_timeout: Option<std::time::Duration>,
+    global_budget: Option<std::time::Duration>,
+) -> Result<Classification, ReasonError> {
+    if !crate::unread::unread_roles_enabled() {
+        return classify_source(ontology, per_pair_timeout, global_budget);
+    }
+    let started = Instant::now();
+    // A run on the whole ontology after one on the reduced one has less of a global budget left
+    // than today's only run, so it could lose answers.
+    let reduced = if global_budget.is_some() {
+        Err("a global time limit is set")
+    } else {
+        crate::unread::reduce(ontology)
+    };
+    let scan_ms = crate::unread::elapsed_ms(started);
+    let reduced = match reduced {
+        Ok(reduced) => reduced,
+        Err(why) => {
+            let mut c = classify_source(ontology, per_pair_timeout, global_budget)?;
+            c.stats.unread = Some(crate::unread::UnreadStats {
+                not_used: Some(why.to_owned()),
+                scan_ms,
+                ..Default::default()
+            });
+            return Ok(c);
+        }
+    };
+    #[cfg(debug_assertions)]
+    crate::unread::assert_same_diagnostics(ontology, &reduced.ontology);
+    let mut unread = crate::unread::UnreadStats {
+        left_out: reduced.left_out,
+        scan_ms,
+        ..Default::default()
+    };
+    let before = crate::unread::ProcessCounts::now();
+    // An error is left to the run on the whole ontology.
+    if let Ok(mut c) = classify_source(&reduced.ontology, per_pair_timeout, None)
+        && let crate::unread::Settled::Stands { undecided } = reduced.settle(&c)
+    {
+        c.stats.unread = Some(unread);
+        c.stats.unread_fillers_undecided = undecided;
+        return Ok(c);
+    }
+    drop(reduced);
+    unread.full_run = true;
+    unread.discarded = crate::unread::ProcessCounts::now().since(&before);
+    let mut c = classify_source(ontology, per_pair_timeout, None)?;
+    c.stats.unread = Some(unread);
+    Ok(c)
+}
+
+/// [`classify_with_budget`] on the axioms as they are.
+fn classify_source<A: ForIRI>(
     ontology: &SetOntology<A>,
     per_pair_timeout: Option<std::time::Duration>,
     global_budget: Option<std::time::Duration>,
@@ -6431,7 +6504,10 @@ fn classify_top_down_internal_impl(
                 }
             }
             ProbeBy::ProvenRow => stats.proven_row_sat_hits += 1,
-            ProbeBy::SharedModel => stats.shared_model_sat_hits += 1,
+            ProbeBy::SharedModel => {
+                stats.shared_model_sat_hits += 1;
+                stats.shared_model_sat_classes.push(i);
+            }
             ProbeBy::Tableau => stats.tableau_unsat_calls += 1,
         }
         if !is_sat {

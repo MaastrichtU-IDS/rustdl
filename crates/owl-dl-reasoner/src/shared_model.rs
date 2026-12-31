@@ -28,6 +28,10 @@
 //! *Operand lists* are sets on both sides (#538). *Rules* are read as DL-safe by the checker;
 //! `classify` drops them, which 2 allows.
 //!
+//! *`RUSTDL_UNREAD_ROLES=1`.* `O` is then the ontology without the axioms that nothing reads
+//! (`src/unread.rs`), and "does not follow" means from that one. That is the same for the whole
+//! ontology if every filler of those axioms is decided; if not, `unread_fillers_undecided` says so.
+//!
 //! The converse is not claimed. A pair that is not refuted is *open* and goes to the same
 //! per-pair test as a wedge label; a class that is not certified gets its wedge search. The
 //! construction's clash candidates are leads: the wedge or the tableau first tries to prove

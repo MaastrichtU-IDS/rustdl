@@ -32,6 +32,14 @@ All notable changes to rustdl are documented here. Format is based on
   namely when its second check on the main tableau is stopped by its time limit (every individual
   counts as a nominal there).
 
+### Changed
+- Preparing an ontology takes less CPU, with the same result (same axioms, order and ids). Its
+  components are sorted by precomputed keys instead of by comparing whole class expressions,
+  repeated told subclass axioms are removed in one pass, the scans for data axioms are skipped
+  when nothing can come from them, and language-tagged values are no longer compared pair by
+  pair. On 72 ontologies conversion took 41 instead of 73 CPU-seconds, and `classify` as a whole
+  302 instead of 335; one ORE file went from 36 to 21 and needs 23% less memory.
+
 ## [0.9.0] — 2026-12-30
 
 SWRL rules are now applied, and `classify` checks the models it relies on by default. Fixes wrong

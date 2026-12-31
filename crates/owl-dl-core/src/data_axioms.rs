@@ -76,13 +76,100 @@ pub fn derive_data_axioms<A: ForIRI>(
     bot_id: ConceptId,
     atomic_id: impl Fn(ClassId) -> ConceptId,
 ) -> Vec<Axiom> {
+    derive_from_premises(DataPremises::of(src), src, vocab, top_id, bot_id, atomic_id)
+}
+
+/// What an ontology has of the two things a pattern of this module can start from. A pattern
+/// without its premise derives nothing, so its scan is skipped.
+///
+/// * Patterns 1 to 4, the integer-range clash and the union domains read `class_min`,
+///   `class_min_ranged`, `class_int_ranges` or `class_some`. Only [`scan_class_for_bounds`] and
+///   [`scan_class_for_existentials`] start such a fact, from a restriction that `on_class`
+///   covers; `propagate_intersection_bounds` only copies them.
+/// * The value checks (range, enumeration, cardinality, functional, disjoint properties) need
+///   an asserted value, which only a `DataPropertyAssertion` gives.
+///
+/// No other data content can matter. A property axiom, a range, a facet or a `≤n` only says
+/// more about a restriction or value of these two kinds. Negative assertions, annotations,
+/// rules, keys, datatype definitions, `∀` and restrictions in another place (below a role, a
+/// union or a complement, only on the left of `⊑`, in a class assertion) are read by no
+/// pattern. What conversion drops and reports does not depend on these scans: they return
+/// axioms and nothing else (`parse_string_range` fills a compile memo, which affects only
+/// speed).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DataPremises {
+    /// A superclass or a member of an `EquivalentClasses` that is, or has as a conjunct, a
+    /// restriction that demands a value: `∃`, `hasValue`, `≥n` or `=n`.
+    on_class: bool,
+    /// A `DataPropertyAssertion`.
+    assertion: bool,
+}
+
+impl DataPremises {
+    /// Reads the components as written: removing repeated operands (`set_operands`) leaves
+    /// one of each.
+    fn of<A: ForIRI>(src: &SetOntology<A>) -> Self {
+        let mut found = Self {
+            on_class: false,
+            assertion: false,
+        };
+        for ac in src {
+            match &ac.component {
+                Component::DataPropertyAssertion(_) => found.assertion = true,
+                Component::SubClassOf(ax) if !found.on_class => {
+                    found.on_class = has_data_conjunct(&ax.sup);
+                }
+                Component::EquivalentClasses(ax) if !found.on_class => {
+                    found.on_class = ax.0.iter().any(has_data_conjunct);
+                }
+                _ => {}
+            }
+            if found.on_class && found.assertion {
+                break;
+            }
+        }
+        found
+    }
+}
+
+/// Whether `ce` is, or has as a conjunct, a restriction that demands a value.
+fn has_data_conjunct<A: ForIRI>(ce: &ClassExpression<A>) -> bool {
+    match ce {
+        ClassExpression::DataSomeValuesFrom { .. }
+        | ClassExpression::DataHasValue { .. }
+        | ClassExpression::DataMinCardinality { .. }
+        | ClassExpression::DataExactCardinality { .. } => true,
+        ClassExpression::ObjectIntersectionOf(parts) => {
+            crate::nesting::deep(|| parts.iter().any(has_data_conjunct))
+        }
+        _ => false,
+    }
+}
+
+fn derive_from_premises<A: ForIRI>(
+    premises: DataPremises,
+    src: &SetOntology<A>,
+    vocab: &Vocabulary,
+    top_id: ConceptId,
+    bot_id: ConceptId,
+    atomic_id: impl Fn(ClassId) -> ConceptId,
+) -> Vec<Axiom> {
+    let DataPremises {
+        on_class,
+        assertion,
+    } = premises;
+    if !on_class && !assertion {
+        return Vec::new();
+    }
     let mut facts = extract_facts(src);
     // Phase D4: propagate bounds through Intersection-equivalence
     // (`EquivalentClasses(C, ObjectIntersectionOf(M1, M2, ...))` lifts
     // bounds from each atomic Mi to C). Iterate to fixpoint — chains
     // of definitions (C₁ ≡ … ⊓ C₂, C₂ ≡ … ⊓ C₃, …) propagate up.
     // Bounded by class count × dp count; small in practice.
-    propagate_intersection_bounds(src, &mut facts);
+    if on_class {
+        propagate_intersection_bounds(src, &mut facts);
+    }
     let mut out = Vec::new();
     emit_clashes(&facts, vocab, bot_id, &atomic_id, &mut out);
     emit_domain_inferences(&facts, vocab, &atomic_id, &mut out);
@@ -90,9 +177,11 @@ pub fn derive_data_axioms<A: ForIRI>(
     emit_data_range_violations(&facts, top_id, bot_id, &mut out);
     emit_data_oneof_violations(&facts, top_id, bot_id, &mut out);
     emit_data_cardinality_violations(&facts, top_id, bot_id, &mut out);
-    emit_data_range_value_violations(src, top_id, bot_id, &mut out);
-    emit_functional_dp_cardinality_violations(src, top_id, bot_id, &mut out);
-    emit_data_cardinality_violations_typed(src, top_id, bot_id, &mut out);
+    if assertion {
+        emit_data_range_value_violations(src, top_id, bot_id, &mut out);
+        emit_functional_dp_cardinality_violations(src, top_id, bot_id, &mut out);
+        emit_data_cardinality_violations_typed(src, top_id, bot_id, &mut out);
+    }
     emit_disjoint_dp_same_value_clash(&facts, top_id, bot_id, &mut out);
     out
 }
@@ -402,6 +491,17 @@ pub fn derive_data_domain_unions<A: ForIRI>(
     src: &SetOntology<A>,
     vocab: &Vocabulary,
 ) -> Vec<(ClassId, Vec<ClassId>)> {
+    domain_unions_from_premises(DataPremises::of(src), src, vocab)
+}
+
+fn domain_unions_from_premises<A: ForIRI>(
+    premises: DataPremises,
+    src: &SetOntology<A>,
+    vocab: &Vocabulary,
+) -> Vec<(ClassId, Vec<ClassId>)> {
+    if !premises.on_class {
+        return Vec::new();
+    }
     let facts = extract_facts(src);
     let mut out = Vec::new();
     for (dp, disjunct_iris) in &facts.union_domains {
@@ -4576,6 +4676,10 @@ fn emit_disjoint_dp_same_value_clash(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "data_premises_tests.rs"]
+mod premises_tests;
 
 #[cfg(test)]
 mod tests {

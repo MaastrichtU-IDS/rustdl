@@ -1,0 +1,309 @@
+{
+ "n": 1920,
+ "summary": [
+  {
+   "reasoner": "rustdl",
+   "answered": 1775,
+   "timeout": 136,
+   "rejected": 9,
+   "failed": 0,
+   "incomplete": 83,
+   "only": 17,
+   "median_cpu": 0.42,
+   "p90_cpu": 8.3,
+   "under1": 1094,
+   "under10": 1624
+  },
+  {
+   "reasoner": "KM",
+   "answered": 1660,
+   "timeout": 47,
+   "rejected": 213,
+   "failed": 0,
+   "incomplete": 0,
+   "only": 13,
+   "median_cpu": 0.27,
+   "p90_cpu": 5.3,
+   "under1": 1205,
+   "under10": 1576
+  },
+  {
+   "reasoner": "Konclude",
+   "answered": 1844,
+   "timeout": 54,
+   "rejected": 0,
+   "failed": 22,
+   "incomplete": 0,
+   "only": 22,
+   "median_cpu": 0.5,
+   "p90_cpu": 7.5,
+   "under1": 1285,
+   "under10": 1705
+  },
+  {
+   "reasoner": "HermiT",
+   "answered": 1377,
+   "timeout": 514,
+   "rejected": 29,
+   "failed": 0,
+   "incomplete": 0,
+   "only": 1,
+   "median_cpu": 10.61,
+   "p90_cpu": 29.7,
+   "under1": 0,
+   "under10": 635
+  }
+ ],
+ "pair": [
+  {
+   "other": "KM",
+   "both": 1564,
+   "over1s": 519,
+   "rustdl_faster2x": 45,
+   "similar": 191,
+   "rustdl_slower2x": 283,
+   "rustdl_cpu": 4130,
+   "other_cpu": 2122,
+   "only_rustdl": 211,
+   "only_other": 96
+  },
+  {
+   "other": "Konclude",
+   "both": 1738,
+   "over1s": 740,
+   "rustdl_faster2x": 46,
+   "similar": 415,
+   "rustdl_slower2x": 279,
+   "rustdl_cpu": 4552,
+   "other_cpu": 3788,
+   "only_rustdl": 37,
+   "only_other": 106
+  },
+  {
+   "other": "HermiT",
+   "both": 1367,
+   "over1s": 1367,
+   "rustdl_faster2x": 1344,
+   "similar": 22,
+   "rustdl_slower2x": 1,
+   "rustdl_cpu": 1707,
+   "other_cpu": 20042,
+   "only_rustdl": 408,
+   "only_other": 10
+  }
+ ],
+ "agree": [
+  {
+   "pair": "Konclude / rustdl",
+   "both": 1738,
+   "same": 1734,
+   "differ": 4
+  },
+  {
+   "pair": "KM / rustdl",
+   "both": 1564,
+   "same": 1560,
+   "differ": 4
+  },
+  {
+   "pair": "HermiT / rustdl",
+   "both": 1367,
+   "same": 1365,
+   "differ": 2
+  },
+  {
+   "pair": "HermiT / Konclude",
+   "both": 1368,
+   "same": 1366,
+   "differ": 2
+  },
+  {
+   "pair": "HermiT / KM",
+   "both": 1356,
+   "same": 1356,
+   "differ": 0
+  },
+  {
+   "pair": "Konclude / KM",
+   "both": 1628,
+   "same": 1625,
+   "differ": 3
+  }
+ ],
+ "common": [
+  {
+   "set": "all four",
+   "files": 1341,
+   "reasoner": "rustdl",
+   "cpu_s": 1586,
+   "median_cpu": 0.2,
+   "median_mb": 19,
+   "p90_mb": 181,
+   "max_mb": 1903
+  },
+  {
+   "set": "all four",
+   "files": 1341,
+   "reasoner": "KM",
+   "cpu_s": 833,
+   "median_cpu": 0.2,
+   "median_mb": 17,
+   "p90_mb": 81,
+   "max_mb": 677
+  },
+  {
+   "set": "all four",
+   "files": 1341,
+   "reasoner": "Konclude",
+   "cpu_s": 1333,
+   "median_cpu": 0.27,
+   "median_mb": 32,
+   "p90_mb": 215,
+   "max_mb": 1212
+  },
+  {
+   "set": "all four",
+   "files": 1341,
+   "reasoner": "HermiT",
+   "cpu_s": 19428,
+   "median_cpu": 10.46,
+   "median_mb": 382,
+   "p90_mb": 508,
+   "max_mb": 985
+  },
+  {
+   "set": "without HermiT",
+   "files": 1545,
+   "reasoner": "rustdl",
+   "cpu_s": 3919,
+   "median_cpu": 0.3,
+   "median_mb": 25,
+   "p90_mb": 322,
+   "max_mb": 2313
+  },
+  {
+   "set": "without HermiT",
+   "files": 1545,
+   "reasoner": "KM",
+   "cpu_s": 1996,
+   "median_cpu": 0.24,
+   "median_mb": 19,
+   "p90_mb": 165,
+   "max_mb": 3958
+  },
+  {
+   "set": "without HermiT",
+   "files": 1545,
+   "reasoner": "Konclude",
+   "cpu_s": 3332,
+   "median_cpu": 0.34,
+   "median_mb": 39,
+   "p90_mb": 451,
+   "max_mb": 6414
+  }
+ ],
+ "differences": {
+  "ore_ont_15682": {
+   "KR": [
+    0,
+    12,
+    0,
+    0
+   ],
+   "HK": [
+    12,
+    0,
+    0,
+    0
+   ],
+   "KM": [
+    0,
+    12,
+    0,
+    0
+   ]
+  },
+  "ore_ont_1707": {
+   "KR": [
+    2,
+    0,
+    0,
+    0
+   ],
+   "MR": [
+    2,
+    0,
+    0,
+    0
+   ],
+   "HR": [
+    2,
+    0,
+    0,
+    0
+   ]
+  },
+  "ore_ont_4796": {
+   "KR": [
+    2,
+    0,
+    2,
+    0
+   ],
+   "MR": [
+    2,
+    0,
+    2,
+    0
+   ]
+  },
+  "ore_ont_8445": {
+   "KR": "consistency",
+   "MR": "consistency"
+  },
+  "ore_ont_9540": {
+   "MR": [
+    5,
+    0,
+    0,
+    0
+   ],
+   "HR": [
+    5,
+    0,
+    0,
+    0
+   ],
+   "HK": [
+    5,
+    0,
+    0,
+    0
+   ],
+   "KM": [
+    0,
+    5,
+    0,
+    0
+   ]
+  },
+  "ore_ont_6333": {
+   "KM": [
+    0,
+    1,
+    0,
+    0
+   ]
+  }
+ },
+ "km_lenient": {
+  "files": 212,
+  "ok": 208,
+  "rejected": 1,
+  "timeout": 3,
+  "differ": {},
+  "cpu": 601,
+  "rustdl_cpu": 658,
+  "konclude_cpu_same": 434
+ }
+}

@@ -1,7 +1,7 @@
-"""analyse.py: tables and page data from cmp4/eval.jsonl and cmp4L/eval.jsonl (KM --lenient)."""
+"""analyse.py: tables and page data from fin/eval.jsonl and cmp4L/eval.jsonl (KM --lenient)."""
 import json,statistics as S,math,os
 F=os.path.expanduser('~/rustdl/sweeps/cmp4/'); NM=dict(R='rustdl',M='KM',K='Konclude',H='HermiT'); X='RMKH'
-Q=[json.loads(l) for l in open(F+'cmp4/eval.jsonl')]; L={q['o']:q for q in map(json.loads,open(F+'cmp4L/eval.jsonl'))}
+Q=[json.loads(l) for l in open(F+'fin/eval.jsonl')]; L={q['o']:q for q in map(json.loads,open(F+'cmp4L/eval.jsonl'))}
 def q_(v,p): v=sorted(v); return v[min(len(v)-1,int(p*len(v)))]
 out={'n':len(Q),'summary':[],'cactus':[],'pair':[],'agree':[]}
 sizes=[q['size'] for q in Q]

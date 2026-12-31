@@ -27,11 +27,11 @@ table{border-collapse:collapse;width:100%;font-size:15px;font-variant-numeric:ta
 <main>
 <section><div class="w"><h2>Files answered within 60 seconds</h2>
 <div class="key"><span><i class="ok"></i>answered</span><span><i class="len"></i>only with KM’s tolerant setting</span><span><i class="to"></i>out of time</span><span><i class="no"></i>refused or unreadable</span></div>{{OUT}}
-<p>rustdl answers {{R}} files and runs out of time on 136. At least one other reasoner answers {{LOST}} of those 136.</p>
+<p>rustdl answers {{R}} files and runs out of time on {{RT}}. At least one other reasoner answers {{LOST}} of those {{RT}}.</p>
 <p>KM refuses 213 files, 212 of them because they are not valid OWL 2 DL. With <code>--lenient</code> it skips the invalid parts, and then it answers {{TEN}} files in total, the most of all. Konclude’s number leaves out 18 files where it reported success but wrote an empty hierarchy.</p>
 <p>rustdl marks {{INC}} of its answers as incomplete. {{INCSAME}} of them still match every other reasoner that answered.</p></div></section>
 <section><div class="w two"><div><h2>Time and memory on the same files</h2>
-<p>On the {{N3}} files that rustdl, KM and Konclude all answer, rustdl needs {{RM}} times KM’s CPU time and {{RK}} times Konclude’s. On the {{N4}} files that all four answer, HermiT needs {{RH}} times rustdl’s. Most of that is start-up: 7 of its median 10.5 seconds, so on small files this says little about HermiT’s reasoning.</p></div>
+<p>On the {{N3}} files that rustdl, KM and Konclude all answer, rustdl needs {{RM}} times KM’s CPU time and {{RK}} times Konclude’s. On the {{N4}} files that all four answer, HermiT needs {{RH}} times rustdl’s. Most of that is start-up: 7 of its median 10.6 seconds, so on small files this says little about HermiT’s reasoning.</p></div>
 <div class="scroll"><table><thead><tr><th>Reasoner<th>CPU s, total<th>CPU s, median<th>MB, median<th>MB, 90th percentile<th>CPU s, {{N3}} files</tr></thead><tbody>{{ROWS}}</tbody></table>
 <p style="font-size:14px;color:var(--mut)">The first four columns cover the {{N4}} files all four answer; the last covers those answered by all but HermiT. HermiT never needs less than 7 CPU seconds, even on the smallest file, because each run starts Java and loads its libraries on one core.</p></div></div></section>
 <section><div class="w"><h2>rustdl against each of the others, file by file</h2>
@@ -42,16 +42,16 @@ table{border-collapse:collapse;width:100%;font-size:15px;font-variant-numeric:ta
 <section><div class="w"><h2>The answers differ on six files</h2><p>Compared are consistency, unsatisfiable classes and every subclass relation between named classes.</p>
 <div class="two"><table><thead><tr><th>Pair<th>Both answer<th>Same<th>Differ</tr></thead><tbody>{{AG}}</tbody></table>
 <div class="scroll"><table class="txt"><thead><tr><th>File<th>Difference<th>What we know</tr></thead><tbody>{{DF}}</tbody></table></div></div>
-<p>rustdl’s one wrong verdict is file 8445, where it misses the inconsistency; in three more files it misses some results. It signals a doubt in all four. The only subclass relations it reports that another reasoner disputes are the 12 in file 15682, and KM and HermiT confirm them. Agreement is strong evidence, not proof: files that only one reasoner answers cannot be checked this way.</p></div></section>
+<p>rustdl misses results in three files and marks all three as incomplete. The only subclass relations it reports that another reasoner disputes are the 12 in file 15682, and KM and HermiT confirm them. Agreement is strong evidence, not proof: files that only one reasoner answers cannot be checked this way.</p></div></section>
 <section><div class="w"><h2>How it was measured</h2><ul>
 <li>1,920 ontologies of the ORE collection, functional syntax, in random order. All four reasoners ran on the same core for each group of ten files, in rotating order.</li>
 <li>Published programs, not our own builds. rustdl is the release download, limited to one thread. HermiT is the one inside ROBOT, with an 8 GB Java heap.</li>
 <li>The limit of 60 seconds is elapsed time; the times shown are CPU time, which other load on the machine disturbs less.</li>
 <li>The first 120 files ran one at a time, the rest six at a time on separate cores. A repeat of 60 files showed median CPU differences of 0 to 5% between the two.</li>
-<li>One run per file, so single times can be off, above all near 60 seconds.</li>
+<li>Between 01:08 and 01:33 and for two shorter spells the machine was up to ten times slower. Everything that ran then was run again, for all four, and the second run counts. All other timeouts were run again too, and the second run counts if it finished. Apart from that there is one run per file, so single times can be off.</li>
 <li>HermiT reports an inconsistent ontology as an error; that counts as answered. KM’s tolerant run came after the main run.</li>
 <li>This is a collection of real ontologies that rustdl has been tuned on for months. The rustdl developers ran the comparison.</li></ul></div></section></main>
-<footer><div class="w">31 December 2026. Scripts, figures for every file and this page are in the rustdl repository under <code>docs/benchmarks/2026-12-31-four-reasoners</code>.</div></footer>
+<footer><div class="w">31 December 2026, corrected the same day: the first version included the slow spells. It had 4 files fewer for rustdl, 12 for KM, 13 for Konclude and 48 for HermiT, and wrongly reported that rustdl misses the inconsistency of file 8445. Scripts, figures for every file and this page are in the rustdl repository under <code>docs/benchmarks/2026-12-31-four-reasoners</code>.</div></footer>
 <script>{
 const D={{CURVES}},S=[['Konclude','K'],['KM','M'],['rustdl','R'],['HermiT','H'],['KM tolerant','M',1]],g=document.getElementById('c'),t=document.getElementById('t');
 const x0=.01,x1=60,at=(n,x)=>{let v=0;for(const[a,b]of D[n]){if(a>x)break;v=b}return v};let W,HH,l=46,r,px,py;

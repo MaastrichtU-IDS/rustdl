@@ -318,8 +318,9 @@ in `classify_with_budget` only, if at least 300 distinct axioms go. Where it dif
 - Class expressions nested more than 100 deep: refused.
 - A filler with a name that rustdl reserves (`urn:rustdl-dkey:`, `urn:rustdl-rule:`): refused. Such a
   class is never in the list of empty classes.
-- With the shared model, the run on `K` stops as soon as the models are made and one filler has no
-  member in them. So the run on `O` comes after the saturation and the models, not after all searches.
+- The run on `K` stops as soon as the saturation or the models find an empty filler, or the models are made
+  and one filler has no member in them. So another run comes before the searches, not after.
+- `UnreadStats::full_run_reason` says why `O` was classified after all, and `put_back` how many axioms went back.
 - With a global time limit nothing is left out. After a filler is found empty, the full run would have
   less time than today's only run. Python's `classify` is therefore unaffected by the flag
   unless it is called with `global_timeout_ms=0`, because of its default limit of 60 s.
@@ -334,37 +335,36 @@ in `classify_with_budget` only, if at least 300 distinct axioms go. Where it dif
 
 - Less than one axiom in 50 to leave out: refused (see below).
 
-Measured on the pool (default settings, one thread, busy host, one run each, before the second threshold):
+Measured on the pool (default settings, one thread, busy host, one run each, limit 150 s):
 
 - 755 files have an axiom to leave out, 441 have 300 or more. In all 755 the five diagnostics of the
   conversion are equal with and without them. The two refusals that the first version did not have
   cost 7 files, none with 300.
-- In 369 of the 441 the rest is in the EL fragment, and the saturation shows which fillers have members. In
-  49 of the other 72 a checked model does, 13 finish neither with nor without in 150 s, and 1 is refused
-  up front. 11 were classified in full after the run on `K` (`ore_ont_5218` was cut before that ended):
-  `13690` has an empty filler, in `13482` the consistency of `K` stays undetermined, and in nine outside
-  the fragment the models lack a member. That costs up to the time of the run on `O` again: `3733` 69 to 80, `13690` 1.7 to 2.1, `11745`
-  80 to 152, `3575` 74 to 143, `5857` 74 to 119.
-- Of those with 300, 23 have less than one axiom in 50 to leave out. They gained nothing and took at least 640
-  instead of 480 CPU-s, three about twice as long. Hence the second threshold.
-  With it they take what they take without the option. `5857` is not among them and stays slower.
-- 419 of the 441 finish with and without (limit 150 s), all with the same content, in 2,223 instead of
-  3,093 CPU-s. Another 5 finish only with the option: `ore_ont_7246` 11, `7507` 14, `345` 20,
-  `15203` 32 and `8737` 34 CPU-s, and not in 245 without it (the first four not in 900). Large gains among the 419: `16744` 239 to 35,
-  `955` 137 to 6, `14742` 132 to 6, `12351` 92 to 32, `12387` 60 to 7. Where little is gained the scan and the
-  copy show: `ore_ont_12898` (3.4 million axioms) 70 to 91, `10125` 30 to 31.
-- `consistent` is the same in all. In 16 files the check of `O` gave up (`consistency_undetermined`) and that of
-  `K` did not, so the result says `relies_on_trusted_consistency` instead. In 20 a checked model proves what the
-  run on `O` trusts.
-- Random ontologies, 2,568 with assertions, `⊤ ⊑ A`, data that needs cases and pigeonholes, with pair limits
-  of 1, 5 and 300 ms, with the default settings and without the two new ones, and 4,800 of the older ones at
-  5 ms: nothing that HermiT does not entail, no miss under `completeness_guaranteed`, no consistency flag
-  lost where HermiT says inconsistent. The differences left are searches that a limit cuts, and repeats show
-  them in both arms. Hard pigeonhole files can take twice as long, for the second run.
-- In 49 of the 2,568 the result trusts the consistency where the run on `O` proves it: there an axiom that was
-  left out (such as `B ⊑ ∃r.B`) makes the wedge block, and then the main tableau decides. It claims less than
-  it could, nothing wrong. It happened in no pool file.
-- The scan of a refused file takes well under 1 s; with 3.4 million axioms (`12898`) about 1 CPU-s.
+- 27 of the 441 are refused: 23 have less than one axiom in 50 to leave out, 3 (`ore_ont_3733`, `12536`, `15623`)
+  have a data domain or range, which the checker of the models does not know, and one (`786`) has functional roles.
+  403 stand, and 11 finish neither with nor without. *None was classified in full after all.*
+- Axioms were put back in two files, in one round each: 14 of 35,406 in `5857` and one of 5,189 in `13690`.
+  They take 73 to 77 and 1.6 to 0.9 CPU-s; before, they were classified in full, in 119 and 2.1.
+- The 23 files would gain nothing. With the reduction they took at least 640 instead of 480 CPU-s, three of them
+  about twice as long: hence the threshold.
+- 425 finish with and without, all with the same content, in 2,704 instead of 3,632 CPU-s. Another 5 finish only
+  with the option: `7246` 10, `7507` 11, `345` 13, `15203` 34 and `4604` 141 CPU-s (that one is close to the
+  limit). Large gains among the 425: `8737` 237 to 32, `16744` 233 to 39, `955` 139 to 7, `14742` 140 to 7. Where
+  little is gained the scan and the copy show: `10125` 30 to 32 and, in one run, 36.
+- `consistent` is the same in all, and no signal for it is weaker. In 17 files the check of `O` gave up
+  (`consistency_undetermined`) and that of `K` did not, so the result says `relies_on_trusted_consistency`
+  instead. In 107 the result proves what the run on `O` trusts.
+- The main tableau's check of the consistency of `K` proves it in 69 of 321 files that were compared, for 8 CPU-s in
+  all. In 45 it does not end, and costs 1.1 CPU-s on average and at most 3.7. That is 4% of the time of all 321.
+
+Random ontologies: 5,000 with assertions, `⊤ ⊑ A`, data that needs cases and pigeonholes, with pair limits
+of 1, 5 and 300 ms, with the default settings and without the two new ones. In 3,089 of them something is left out.
+Nothing that HermiT does not entail, no miss under `completeness_guaranteed`, no inconsistency lost, no weaker
+signal for the consistency. (Without the check of #661 on `K` 49 of the first 2,568 trusted what the run on `O` proves.)
+In 11 of some 15,300 comparisons a subsumption was missing, each in a run that a limit of 1 or 5 ms cut; repeated
+eight times they were the same with and without. Hard pigeonhole files can take twice as long, for the second run.
+
+The scan of a refused file takes well under 1 s; with 3.4 million axioms (`12898`) about 1 CPU-s.
 
 ## Changed after the review
 
@@ -379,3 +379,7 @@ empty filler costs that does not hold.
 
 The third review, of the code, found that a result with undecided fillers can say less than the run on `O`,
 also about consistency (C4), and that a filler with a reserved name was never seen to be empty.
+
+The fourth found no wrong result, but runs on `K` that were bound to be discarded and went on for long:
+where the checker of the models refuses `K`, and where the saturation already knows an empty filler. It also asked for the
+reason of a full run, and why the consistency was trusted in the 49 random files.

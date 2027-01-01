@@ -228,9 +228,8 @@ pub(crate) fn classify<A: ForIRI>(
                 match converted.stands(c, &source) {
                     Ok(mut c) => {
                         if source.has_model() {
-                            // That model is one of every axiom, the assertions included. The run on
-                            // the whole ontology can prove its consistency by a search, so say it
-                            // here too.
+                            // That model is one of every axiom, the assertions included. Since each
+                            // class that is needed has a member, the whole ontology has one too.
                             c.consistency_is_proved();
                         }
                         return (Some(c), stats);
@@ -387,7 +386,8 @@ impl<'a, A: ForIRI> Converted<'a, A> {
         if stats.inconsistent {
             return Ok(c);
         }
-        if stats.consistency_undetermined {
+        // A checked model proves it, whatever the search made of it.
+        if stats.consistency_undetermined && !source.has_model() {
             return Err("the consistency of the rest is undetermined".to_owned());
         }
         if let Some(why) = open {

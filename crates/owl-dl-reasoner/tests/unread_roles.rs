@@ -451,24 +451,31 @@ fn an_empty_filler_that_needs_a_search_keeps_all_axioms() {
 }
 
 /// The consistency of what stays is undetermined, so the whole ontology is classified: its
-/// check has other axioms, and may end. Also if a model has all members that are needed.
+/// check has other axioms, and may end. But a checked model decides it.
 #[test]
 fn an_undetermined_consistency_takes_the_full_run() {
     let hard = pigeons(7, |places| format!("ClassAssertion({places} :a)"));
     let body = format!("{RB} ClassAssertion(:A :b) {hard}");
-    let union = format!("{body} SubClassOf(:Y ObjectUnionOf(:A :Z))");
     // No time for the check.
     let short = ("RUSTDL_CLASSIFY_INCONSISTENCY_MS", "1");
-    for (body, model) in [(&body, NO_MODEL), (&union, MODEL)] {
-        let off = classify(body, &[OFF, model, short]).stats();
-        assert!(off.consistency_undetermined, "{body}");
-        let c = classify(body, &[ON, ANY, model, short]);
-        let u = unread(&c);
-        assert_eq!((u.left_out, u.full_run), (1, true), "{body}");
-        let why = u.full_run_reason.as_deref();
-        assert_eq!(why, Some("the consistency of the rest is undetermined"));
-        assert!(c.stats().consistency_undetermined, "{body}");
-    }
+    let off = classify(&body, &[OFF, NO_MODEL, short]).stats();
+    assert!(off.consistency_undetermined);
+    let c = classify(&body, &[ON, ANY, NO_MODEL, short]);
+    let u = unread(&c);
+    assert_eq!((u.left_out, u.full_run), (1, true));
+    let why = u.full_run_reason.as_deref();
+    assert_eq!(why, Some("the consistency of the rest is undetermined"));
+    assert!(c.stats().consistency_undetermined);
+
+    let union = format!("{body} SubClassOf(:Y ObjectUnionOf(:A :Z))");
+    let off = classify(&union, &[OFF, MODEL, short]).stats();
+    assert!(off.consistency_undetermined);
+    let c = classify(&union, &[ON, ANY, MODEL, short]);
+    let u = unread(&c);
+    assert_eq!((u.left_out, u.full_run), (1, false));
+    let on = c.stats();
+    assert!(!on.inconsistent && !on.consistency_undetermined);
+    assert!(!on.relies_on_trusted_consistency);
 }
 
 /// Why the whole ontology was classified.

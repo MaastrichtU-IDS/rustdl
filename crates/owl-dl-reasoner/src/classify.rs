@@ -1871,6 +1871,7 @@ impl Classification {
     /// A model of every axiom was checked: nothing rests on the consistency wedge.
     pub(crate) fn consistency_is_proved(&mut self) {
         self.stats.relies_on_trusted_consistency = false;
+        self.stats.consistency_undetermined = false;
         self.stats.set_consistency_wedge_gaps((0, 0));
     }
 

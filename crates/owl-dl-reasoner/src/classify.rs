@@ -1406,6 +1406,21 @@ impl ClassificationStats {
         )
     }
 
+    /// Whether consistency rests on a trusted model after a second try of the pre-check that says
+    /// what `self` does, and a run that said `trusted`. `verified`: see [`PrecheckCut`].
+    pub(crate) fn trusted_after(
+        &self,
+        trusted: bool,
+        verified: bool,
+        internal: &InternalOntology,
+    ) -> bool {
+        if verified {
+            crate::consistent_needs_cases(internal) && !self.consistency_undetermined
+        } else {
+            self.relies_on_trusted_consistency || trusted
+        }
+    }
+
     /// Take over what `decided`, a run whose pre-check was not cut, says about consistency. What
     /// the consistency probe of this run left open stays so.
     fn take_consistency_from(&mut self, decided: &Self) {
@@ -1942,12 +1957,8 @@ impl Classification {
         let trusted = self.stats.relies_on_trusted_consistency;
         let gaps = self.stats.consistency_wedge_gaps();
         self.stats.take_consistency_from(&late.stats);
-        if verified {
-            self.stats.relies_on_trusted_consistency =
-                crate::consistent_needs_cases(internal) && !self.stats.consistency_undetermined;
-        } else {
-            self.stats.relies_on_trusted_consistency |= trusted;
-        }
+        self.stats.relies_on_trusted_consistency =
+            self.stats.trusted_after(trusted, verified, internal);
         let new = late.stats.consistency_wedge_gaps();
         self.stats
             .set_consistency_wedge_gaps((gaps.0.max(new.0), gaps.1.max(new.1)));
@@ -2045,7 +2056,7 @@ pub fn classify<A: ForIRI>(ontology: &SetOntology<A>) -> Result<Classification, 
     let _on = owl_dl_saturation::InverseByDefault::enter(true);
     let internal = convert_ontology(ontology)?;
     let source = crate::shared_model::Source::new(ontology);
-    classify_top_down_source(&internal, source.as_ref(), None, None, true)
+    classify_top_down_source(&internal, source.as_ref(), None, None, Some(Instant::now()))
 }
 
 /// Like [`classify`] but each pairwise tableau query is bounded by
@@ -2068,7 +2079,7 @@ pub fn classify_with_timeout<A: ForIRI>(
         source.as_ref(),
         Some(per_pair_timeout),
         None,
-        true,
+        Some(Instant::now()),
     )
 }
 
@@ -2093,7 +2104,13 @@ pub fn classify_with_global_deadline<A: ForIRI>(
     let internal = convert_ontology(ontology)?;
     let source = crate::shared_model::Source::new(ontology);
     let deadline = budget_origin(t0, budget) + budget;
-    classify_top_down_source(&internal, source.as_ref(), None, Some(deadline), true)
+    classify_top_down_source(
+        &internal,
+        source.as_ref(),
+        None,
+        Some(deadline),
+        Some(Instant::now()),
+    )
 }
 
 /// Where a global budget's clock starts.
@@ -2285,8 +2302,9 @@ pub fn classify_with_budget<A: ForIRI>(
     global_budget: Option<std::time::Duration>,
 ) -> Result<Classification, ReasonError> {
     let _on = owl_dl_saturation::InverseByDefault::enter(true);
+    let began = Instant::now();
     if !crate::unread::unread_roles_enabled() {
-        return classify_source(ontology, per_pair_timeout, global_budget);
+        return classify_source(ontology, per_pair_timeout, global_budget, began);
     }
     let (c, unread) = if global_budget.is_some() {
         // A run on the whole ontology after one on the reduced one has less of a global budget left
@@ -2298,22 +2316,23 @@ pub fn classify_with_budget<A: ForIRI>(
     } else {
         crate::unread::classify(ontology, |internal, source| {
             // If consistency stays undetermined, the whole ontology is classified.
-            classify_top_down_source(internal, Some(source), per_pair_timeout, None, false)
+            classify_top_down_source(internal, Some(source), per_pair_timeout, None, None)
         })
     };
     let mut c = match c {
         Some(c) => c,
-        None => classify_source(ontology, per_pair_timeout, global_budget)?,
+        None => classify_source(ontology, per_pair_timeout, global_budget, began)?,
     };
     c.stats.unread = Some(unread);
     Ok(c)
 }
 
-/// [`classify_with_budget`] on the axioms as they are.
-fn classify_source<A: ForIRI>(
+/// [`classify_with_budget`], which `began` then, on the axioms as they are.
+pub(crate) fn classify_source<A: ForIRI>(
     ontology: &SetOntology<A>,
     per_pair_timeout: Option<std::time::Duration>,
     global_budget: Option<std::time::Duration>,
+    began: Instant,
 ) -> Result<Classification, ReasonError> {
     let t0 = Instant::now();
     // #162: in hard mode conversion is held to the budget too. A cut conversion
@@ -2346,7 +2365,7 @@ fn classify_source<A: ForIRI>(
         source.as_ref(),
         per_pair_timeout,
         global_deadline,
-        true,
+        Some(began),
     )?;
     c.stats.prep_unbounded_budget_spent = budget_spent;
     if conversion_cut {
@@ -4902,7 +4921,7 @@ pub fn classify_top_down<A: ForIRI>(
     let _on = owl_dl_saturation::InverseByDefault::enter(true);
     let internal = convert_ontology(ontology)?;
     let source = crate::shared_model::Source::new(ontology);
-    classify_top_down_source(&internal, source.as_ref(), None, None, true)
+    classify_top_down_source(&internal, source.as_ref(), None, None, Some(Instant::now()))
 }
 
 /// Top-down classifier with an optional per-pair tableau timeout
@@ -4923,7 +4942,7 @@ pub fn classify_top_down_with_timeout<A: ForIRI>(
         source.as_ref(),
         Some(per_pair_timeout),
         None,
-        true,
+        Some(Instant::now()),
     )
 }
 
@@ -5325,21 +5344,28 @@ pub(crate) fn classify_top_down_internal(
     per_pair_timeout: Option<std::time::Duration>,
     global_deadline: Option<Instant>,
 ) -> Result<Classification, ReasonError> {
-    classify_top_down_source(internal, None, per_pair_timeout, global_deadline, true)
+    classify_top_down_source(
+        internal,
+        None,
+        per_pair_timeout,
+        global_deadline,
+        Some(Instant::now()),
+    )
 }
 
 /// [`classify_top_down_internal`] with the ontology that `internal` was converted from, for
-/// the callers that have it (`RUSTDL_SHARED_MODEL`, see [`crate::shared_model`]). `last`: no other
-/// run follows if this one leaves consistency undetermined, so it may have a second try
-/// ([`mod@crate::second_try`]).
+/// the callers that have it (`RUSTDL_SHARED_MODEL`, see [`crate::shared_model`]). `began`: when
+/// the command did, which may have a second try now ([`mod@crate::second_try`]). `None` if another
+/// run follows where this one leaves consistency undetermined.
 fn classify_top_down_source(
     internal: &InternalOntology,
     source: Option<&crate::shared_model::Source<'_>>,
     per_pair_timeout: Option<std::time::Duration>,
     global_deadline: Option<Instant>,
-    last: bool,
+    began: Option<Instant>,
 ) -> Result<Classification, ReasonError> {
-    let mut c = classify_top_down_tiers(internal, source, per_pair_timeout, global_deadline, last)?;
+    let mut c =
+        classify_top_down_tiers(internal, source, per_pair_timeout, global_deadline, began)?;
     // A second try that found an inconsistency has set its own.
     let late = c.stats.shared_model.take();
     c.stats.shared_model =
@@ -5352,15 +5378,12 @@ fn classify_top_down_tiers(
     source: Option<&crate::shared_model::Source<'_>>,
     per_pair_timeout: Option<std::time::Duration>,
     global_deadline: Option<Instant>,
-    last: bool,
+    began: Option<Instant>,
 ) -> Result<Classification, ReasonError> {
-    let started = Started::now();
-    let settled = |run, internal: &InternalOntology| {
-        if last {
-            settled(run, internal, &started, global_deadline)
-        } else {
-            run.0
-        }
+    let started = began.map(Started::since);
+    let settled = |run, internal: &InternalOntology| match &started {
+        Some(started) => settled(run, internal, started, global_deadline),
+        None => run.0,
     };
     // One for both runs: what the first has no time for, the second does not try.
     let _inverse = owl_dl_saturation::InverseDeadline::enter(global_deadline);

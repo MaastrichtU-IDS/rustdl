@@ -65,11 +65,20 @@ fn classify_json(path: &str, env: &[(&str, &str)]) -> serde_json::Value {
     cmd.env("RUSTDL_WEDGE_NOMINAL_GEN_FIRST", "0");
     // #675's merge rule also ends the churn, so it is off to keep the stall.
     cmd.env("RUSTDL_WEDGE_NOMINAL_PARENT_GUARD", "0");
-    // The fallback runs in what is left of the pre-check's time, and the later
-    // consistency probe has its own limit. Give both plenty, so a busy machine
-    // cannot turn "decided" into "undetermined".
-    cmd.env("RUSTDL_CLASSIFY_INCONSISTENCY_MS", "60000");
-    cmd.env("RUSTDL_CLASSIFY_CONSISTENCY_PROBE_MS", "60000");
+    // The fallback runs in what is left of the pre-check's time, and the later checks have
+    // limits of their own. Give all plenty, so a busy machine cannot turn "decided" into
+    // "undetermined".
+    for limit in [
+        "CLASSIFY_INCONSISTENCY_MS",
+        "CLASSIFY_CONSISTENCY_PROBE_MS",
+        "CLASSIFY_DERIVED_SAME_MS",
+        "CONSISTENCY_DATA_COUNTING_VERIFY_MS",
+        "LABEL_CACHE_TIMEOUT_MS",
+        "WEDGE_BLOCK_VERIFY_MS",
+        "WEDGE_RECHECK_MS",
+    ] {
+        cmd.env(format!("RUSTDL_{limit}"), "600000");
+    }
     let out = cmd
         .args(["classify", "--json", path])
         .envs(env.iter().copied())
@@ -409,4 +418,39 @@ fn a_reduced_run_has_no_second_try() {
     assert_eq!(v["unread_existentials"]["full_run"], true, "{v}");
     assert_eq!(v["consistency_undetermined"], false, "{v}");
     assert_eq!(tries, 1);
+}
+
+/// `report` does not call an ontology consistent when nothing decided it.
+#[test]
+fn the_report_says_that_consistency_is_undetermined() {
+    let f = Fixture::new("report");
+    let report = |env: &[(&str, &str)]| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_rustdl"));
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("RUSTDL_") {
+                cmd.env_remove(key);
+            }
+        }
+        let out = cmd
+            .args(["report", f.path()])
+            .env("RUSTDL_WEDGE_NOMINAL_GEN_FIRST", "0")
+            .env("RUSTDL_WEDGE_NOMINAL_PARENT_GUARD", "0")
+            .env("RUSTDL_CLASSIFY_INCONSISTENCY_MS", "600000")
+            .env("RUSTDL_CLASSIFY_CONSISTENCY_PROBE_MS", "600000")
+            .envs(env.iter().copied())
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let claim = "<span class=\"n ok\">consistent</span>";
+    let note = "Consistency undetermined:";
+    let html = report(&[]);
+    assert!(html.contains(claim) && !html.contains(note), "{html}");
+    // The pre-check's wedge stalls, and nothing takes over.
+    let html = report(&[
+        ("RUSTDL_CLASSIFY_STALLED_WEDGE_FALLBACK", "0"),
+        ("RUSTDL_CLASSIFY_CONSISTENCY_PROBE", "0"),
+    ]);
+    assert!(!html.contains(claim) && html.contains(note), "{html}");
+    assert!(!html.contains("ontology is consistent"), "{html}");
 }

@@ -2294,8 +2294,12 @@ fn settled(
         if crate::sat_inconsistency_all_surfaces_enabled() {
             return Err(ReasonError::Inconsistent);
         }
-    } else if !cut.is_some_and(|c| c.verified) {
-        r.relies_on_trusted_consistency |= late.relies_on_trusted_consistency;
+    } else {
+        r.relies_on_trusted_consistency = late.trusted_after(
+            r.relies_on_trusted_consistency,
+            cut.is_some_and(|c| c.verified),
+            internal,
+        );
     }
     Ok(r)
 }

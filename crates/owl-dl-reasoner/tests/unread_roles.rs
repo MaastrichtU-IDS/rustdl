@@ -62,9 +62,21 @@ const MODEL: (&str, &str) = ("RUSTDL_SHARED_MODEL", "1");
 const NO_MODEL: (&str, &str) = ("RUSTDL_SHARED_MODEL", "0");
 const ANY: (&str, &str) = ("RUSTDL_UNREAD_ROLES_MIN", "1");
 
+/// The limits that are short by default, so that an answer does not depend on the load of the
+/// machine. What a test sets itself comes after these.
+const AMPLE: [(&str, &str); 7] = [
+    ("RUSTDL_CLASSIFY_INCONSISTENCY_MS", "600000"),
+    ("RUSTDL_CLASSIFY_CONSISTENCY_PROBE_MS", "600000"),
+    ("RUSTDL_CLASSIFY_DERIVED_SAME_MS", "600000"),
+    ("RUSTDL_CONSISTENCY_DATA_COUNTING_VERIFY_MS", "600000"),
+    ("RUSTDL_LABEL_CACHE_TIMEOUT_MS", "600000"),
+    ("RUSTDL_WEDGE_BLOCK_VERIFY_MS", "600000"),
+    ("RUSTDL_WEDGE_RECHECK_MS", "600000"),
+];
+
 fn classify(body: &str, vars: &[(&str, &str)]) -> Classification {
     let onto = parse(body);
-    with_env(vars, || {
+    with_env(&[&AMPLE[..], vars].concat(), || {
         classify_with_budget(&onto, PAIR, None).expect("classify")
     })
 }

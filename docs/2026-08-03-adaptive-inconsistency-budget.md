@@ -418,7 +418,12 @@ saturation was cut too: a second try decided none of those 13 files.
 After "consistent" the second try checks data values as an uncut pre-check is followed by: those
 checks start only from a trusted `Sat`, which the cut wedge did not give. A command has one second
 try, after the last of its classifications: the tiers of a complex `DisjointClasses`, or a reduced
-and a full run of `RUSTDL_UNREAD_ROLES`, share it, and it does not use up a tier's own 30 s.
+and a full run of `RUSTDL_UNREAD_ROLES`, share it, and it does not use up a tier's own 30 s. Its
+share is of the time since the command began classifying, the reduced run included.
+
+With two tiers the second try runs on the full clauses, if their run finished. They entail what the
+weaker ones do, but are harder, so an inconsistency that the weaker clauses alone would show in the
+time can be missed. Consistency is then reported as undetermined, as without a second try.
 
 Every command that classifies has it:
 

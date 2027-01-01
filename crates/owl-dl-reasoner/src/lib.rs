@@ -3739,6 +3739,11 @@ pub fn classify_consistency_probe_enabled() -> bool {
 /// overshoot is fixed, which is the real blocker.
 #[must_use]
 pub fn classify_consistency_probe_ms() -> u64 {
+    // So that those tests do not depend on the load of the machine.
+    #[cfg(test)]
+    if second_try::tests::PERCENT.get().is_some() {
+        return 600_000;
+    }
     std::env::var("RUSTDL_CLASSIFY_CONSISTENCY_PROBE_MS")
         .ok()
         .and_then(|v| v.parse().ok())

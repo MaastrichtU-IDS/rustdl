@@ -56,6 +56,7 @@ All notable changes to rustdl are documented here. Format is based on
   a set share has no limit of 12 seconds). With `RUSTDL_CLASSIFY_INCONSISTENCY_MS` set there is no
   second time unless this is set too. The same holds for `realize`, `disjoint`, `diagnose`, `report`
   and the incremental session, which classify first. A command has one second time at most.
+- `report` says when the check for consistency ended without an answer, instead of "consistent".
 - `classify` missed subsumptions and empty classes in ontologies with a nominal, also one that has
   nothing to do with them (#896): it kept the check of the hypertableau's models from judging any
   blocked one. Now a model that breaks an axiom is found there too, and not used. One that is wrong

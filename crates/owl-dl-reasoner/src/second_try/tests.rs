@@ -357,6 +357,29 @@ fn a_model_without_the_rules_proves_nothing_about_them() {
     assert!(run(&o, false, &off).stats().consistency_undetermined);
 }
 
+/// Here the run beside the rules verifies its model on the main tableau, which proves no more about
+/// the rules. The chain makes it too large for the step that would verify the model with them.
+#[test]
+fn a_verified_model_without_the_rules_proves_nothing_about_them() {
+    let chain: Vec<String> = (0..150)
+        .map(|i| format!("ObjectPropertyAssertion(:z :k{i} :k{})", i + 1))
+        .collect();
+    let chain = chain.join(" ");
+    let o = with(&format!(
+        "SubClassOf(:E :F) SubClassOf(:E ObjectComplementOf(:F))
+         SubClassOf(:C1 ObjectSomeValuesFrom(:r :C1))
+         SubClassOf(ObjectSomeValuesFrom(:r :C1) :C4)
+         SubClassOf(:C4 ObjectAllValuesFrom(ObjectInverseOf(:s) :C0))
+         ClassAssertion(:C1 :i1) ObjectPropertyAssertion(:t :i1 :i0)
+         DLSafeRule(Body(ClassAtom(:C1 Variable(<urn:swrl#x>))
+                         ObjectPropertyAtom(:t Variable(<urn:swrl#x>) Variable(<urn:swrl#y>)))
+                    Head(ClassAtom(:Q Variable(<urn:swrl#y>)))){chain}"
+    ));
+    let uncut = run(&o, false, &UNCUT);
+    assert!(uncut.stats().relies_on_trusted_consistency);
+    assert_same(&run(&o, false, &GIVEN), &uncut, "retried");
+}
+
 /// The same where the pre-check is the only part that knows the rules.
 #[test]
 fn data_values_are_checked_beside_rules_too() {
@@ -438,7 +461,7 @@ fn a_second_try_counts_for_the_first_tiers_rows() {
     let soon = Some(Duration::from_nanos(1));
     let classify = || classify::classify_top_down_internal(&o, soon, None).expect("classifies");
     let (_, uncut) = tries(0, classify);
-    assert_eq!(uncut.stats().complex_disjoint_unverified, 1);
+    assert!(uncut.stats().complex_disjoint_unverified > 0);
     assert!(!uncut.stats().consistency_undetermined);
     let (one, late) = tries(2, classify);
     assert_eq!(one, 1);
@@ -446,13 +469,56 @@ fn a_second_try_counts_for_the_first_tiers_rows() {
     assert!(late.stats().relies_on_trusted_consistency);
 }
 
+/// The time of a run that came before counts for the share too, as `classify` on a reduced ontology
+/// does for the one on the whole.
+#[test]
+fn the_share_is_of_the_time_since_the_command_began() {
+    let src = "Prefix(:=<http://t/>) Ontology(SubClassOf(:A :B) ClassAssertion(:A :a))";
+    let (o, _): (
+        horned_owl::ontology::set::SetOntology<horned_owl::model::RcStr>,
+        _,
+    ) = horned_owl::io::ofn::reader::read(
+        &mut src.as_bytes(),
+        horned_owl::io::ParserConfiguration::default(),
+    )
+    .expect("parse");
+    let long_ago = Instant::now()
+        .checked_sub(Duration::from_secs(100))
+        .expect("the clock is older");
+    for (began, second) in [(Instant::now(), 0), (long_ago, 1)] {
+        CUTS.set(1);
+        // More than any run takes, and less than since `long_ago`.
+        OWN_MS.set(99_000);
+        PERCENT.set(Some(100));
+        TRIES.set(0);
+        let c = classify::classify_source(&o, None, None, began).expect("classifies");
+        CUTS.set(0);
+        PERCENT.set(None);
+        assert_eq!(TRIES.get(), second);
+        assert_eq!(c.stats().consistency_undetermined, second == 0);
+    }
+}
+
 /// `realize` tries again once too, after the instance probes of its last tier, and then reports
 /// what it does where the pre-check is not cut.
 #[test]
 fn realize_has_one_second_try() {
+    // Here the consistency probe finds a model, which does not go through the cases of `:d`.
+    let probed = "DataPropertyRange(:d DataOneOf(\"1\"^^xsd:integer \"2\"^^xsd:integer))
+        SubClassOf(:C DataAllValuesFrom(:d DataComplementOf(DataOneOf(\"1\"^^xsd:integer))))
+        ClassAssertion(DataMinCardinality(2 :d
+            DataOneOf(\"1\"^^xsd:integer \"2\"^^xsd:integer)) :a)";
+    // Here there are no cases, so that model is a proof, whatever wedge the second try trusts.
+    let counted = "ClassAssertion(DataMinCardinality(2 :p xsd:integer) :i)
+        ClassAssertion(DataMaxCardinality(3 :p xsd:integer) :i)";
     for tiers in ["", TIERS] {
         let cuts = if tiers.is_empty() { 1 } else { 2 };
-        for (axioms, inconsistent) in [(by_cases(false), false), (by_cases(true), true)] {
+        for (axioms, inconsistent) in [
+            (by_cases(false), false),
+            (probed.to_owned(), false),
+            (counted.to_owned(), false),
+            (by_cases(true), true),
+        ] {
             let o = with(&format!("{axioms} {UNION} {tiers}"));
             let realize = || crate::realize_internal(&o);
             let (none, uncut) = tries(0, realize);

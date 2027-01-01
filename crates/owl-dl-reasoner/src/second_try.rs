@@ -96,6 +96,11 @@ pub(crate) struct Started {
 }
 
 impl Started {
+    /// The command began `at` that time, with runs whose counts are not in question.
+    pub(crate) fn since(at: Instant) -> Self {
+        Self { at, ..Self::now() }
+    }
+
     pub(crate) fn now() -> Self {
         Self {
             at: Instant::now(),

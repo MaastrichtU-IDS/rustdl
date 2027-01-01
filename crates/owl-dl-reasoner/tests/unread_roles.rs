@@ -374,11 +374,10 @@ fn a_checked_model_shows_the_members() {
     let searched =
         "SubClassOf(:D ObjectUnionOf(:E :F)) DisjointClasses(:D :E) DisjointClasses(:D :F)";
     assert_eq!(run(&format!("{two} {searched}")), (1, false));
-    // Only the proof that follows a clash in the construction of the models finds this one, since the
-    // saturation has no contexts for it.
-    let proved = "SubClassOf(:D ObjectUnionOf(:C1 :C2)) SubClassOf(:D ObjectUnionOf(:P :Q)) SubClassOf(:D :G) \
-         SubClassOf(ObjectIntersectionOf(:C1 :G) :E) SubClassOf(ObjectIntersectionOf(:C2 :P) :E) \
-         SubClassOf(ObjectIntersectionOf(:C2 :Q) :E) DisjointClasses(:D :E)";
+    // Without its contexts for inverses the saturation does not find this one. The proof that
+    // follows a clash in the construction of the models does.
+    let proved = "SubClassOf(:D ObjectSomeValuesFrom(:s :F)) DisjointClasses(:D :G) \
+         SubClassOf(:F ObjectAllValuesFrom(ObjectInverseOf(:s) :G))";
     let c = classify(
         &format!("{two} {proved}"),
         &[ON, ANY, MODEL, ("RUSTDL_SAT_INVERSE", "0")],
@@ -540,13 +539,16 @@ fn axioms_are_put_back_three_times() {
 /// its own, however long the chain is.
 #[test]
 fn a_chain_is_put_back_at_once() {
-    let mut body =
-        "SubClassOf(:X ObjectSomeValuesFrom(:r :Y)) SubClassOf(:B0 owl:Nothing)".to_owned();
-    for i in 0..9 {
-        let j = i + 1;
-        body +=
-            &format!(" SubClassOf(:A{j} ObjectSomeValuesFrom(:r :B{i})) SubClassOf(:B{j} :A{j})");
-    }
+    let chain: Vec<String> = (0..9)
+        .map(|i| {
+            let j = i + 1;
+            format!(" SubClassOf(:A{j} ObjectSomeValuesFrom(:r :B{i})) SubClassOf(:B{j} :A{j})")
+        })
+        .collect();
+    let body = format!(
+        "SubClassOf(:X ObjectSomeValuesFrom(:r :Y)) SubClassOf(:B0 owl:Nothing) {}",
+        chain.concat()
+    );
     let c = classify(&body, &[ON, ANY]);
     let u = unread(&c);
     assert_eq!((u.left_out, u.put_back, u.full_run), (1, 9, false));

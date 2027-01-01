@@ -184,7 +184,7 @@ trusted consistency is right, see C4), so each signal of the run on `K` is true 
 - **`consistent`.** In case 2 a model proves it, and `relies_on_trusted_consistency` is set to false
   (without the flag the shared model does not change that field), and with it the two counts of clauses that the
   trusted wedge refused or deferred. In case 1 see C4, and the next paragraph. An undetermined consistency of `K`
-  leads to the run on `O`.
+  leads to the run on `O`, unless a checked model decides it; then `consistency_undetermined` is false too.
 - **The check of a wedge model (#661).** The wedge's `Sat` for the consistency is trusted, unless its graph has a
   node that is blocked by one with more labels; then the main tableau decides within 2 s. An axiom that is left
   out can be what makes that node (`B ⊑ ∃r.B` is the simplest). So the run on `O` could prove what the run on `K` only trusts.
@@ -340,12 +340,14 @@ Measured on the pool (default settings, one thread, busy host, one run each, lim
 - 755 files have an axiom to leave out, 441 have 300 or more. In all 755 the five diagnostics of the
   conversion are equal with and without them. The two refusals that the first version did not have
   cost 7 files, none with 300.
-- 27 of the 441 are refused: 23 have less than one axiom in 50 to leave out, 3 (`ore_ont_3733`, `12536`, `15623`)
+- 30 of the 441 are refused: 26 have less than one axiom in 50 to leave out, 3 (`ore_ont_3733`, `12536`, `15623`)
   have a data domain or range, which the checker of the models does not know, and one (`786`) has functional roles.
-  403 stand, and 11 finish neither with nor without. *None was classified in full after all.*
+  409 stand, 6 of them only with a limit of 900 s, and 2 (`1194`, `12128`) do not finish in that time. *None was
+  classified in full after all.* Until a checked model could decide an undetermined consistency, `15695` and
+  `6627` were, in 365 and 657 CPU-s; now they take 172 and 326.
 - Axioms were put back in two files, in one round each: 14 of 35,406 in `5857` and one of 5,189 in `13690`.
   They take 73 to 77 and 1.6 to 0.9 CPU-s; before, they were classified in full, in 119 and 2.1.
-- The 23 files would gain nothing. With the reduction they took at least 640 instead of 480 CPU-s, three of them
+- The 26 files would gain nothing. With the reduction the 23 that finish in 150 s took at least 640 instead of 480 CPU-s, three of them
   about twice as long: hence the threshold.
 - 425 finish with and without, all with the same content, in 2,704 instead of 3,632 CPU-s. Another 5 finish only
   with the option: `7246` 10, `7507` 11, `345` 13, `15203` 34 and `4604` 141 CPU-s (that one is close to the

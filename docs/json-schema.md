@@ -111,14 +111,14 @@ that does not help, or if a class was not shown to have a member, the whole onto
 after all (`full_run`); the result and every other field are then those of that run, and `left_out` and `put_back`
 say what was tried. `full_run_reason` is a text for people: a class is empty (and why no more axioms were put
 back), a class was not shown to have a member, no checked model was made (and why), the consistency of the rest is
-undetermined, a limit cut the run, or an error. `not_used` says why nothing was left out: fewer than 300
+undetermined (and no checked model decides it), a limit cut the run, or an error. `not_used` says why nothing was left out: fewer than 300
 such axioms (`RUSTDL_UNREAD_ROLES_MIN`) or less than one axiom in 50, a `--global-timeout-ms`, something in the ontology for which this is
 not proved to be safe, such as an individual in a class axiom, or a rest outside the EL fragment
 where the run could not show that the classes have members: with `RUSTDL_SHARED_MODEL=0`, or with an axiom that the
 checker of the models does not support, such as a data property domain.
 
 With a rest outside the EL fragment, a result with axioms left out rests on a
-checked model of the rest, so `relies_on_trusted_consistency` is then `false` and
+checked model of the rest, so `relies_on_trusted_consistency` and `consistency_undetermined` are then `false` and
 `consistency_wedge_clauses_refused` and `_deferred` are 0. Inside it, the main tableau tries for up to 2 s
 (`RUSTDL_WEDGE_BLOCK_VERIFY_MS`) to prove the consistency, since a left-out axiom can be what makes the run on the whole
 ontology do so.

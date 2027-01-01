@@ -250,6 +250,12 @@ pub(crate) struct ClassifyJson {
     /// `--saturation-only`. See [`SharedModelJson`]. Added without a `schema_version` bump.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) shared_model: Option<SharedModelJson>,
+    /// `RUSTDL_UNREAD_ROLES=1` (experimental, off by default): the axioms `A ⊑ ∃r.F` left out
+    /// because nothing reads them. Absent with the flag off, and with `--n2-classify`,
+    /// `--saturation-only` and a parse cut, which leave nothing out. See
+    /// [`UnreadExistentialsJson`]. Added without a `schema_version` bump.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) unread_existentials: Option<UnreadExistentialsJson>,
     /// #712: main-tableau `Sat`s in this run that rested on any pair block in a context
     /// whose role chains the #671 encoding does not cover (a fallback such as the state
     /// cap, a late reader, or `RUSTDL_NONSIMPLE_ENCODE=0`). Pair blocking is not proven to
@@ -383,7 +389,8 @@ pub(crate) struct ClassifyJson {
     pub(crate) consistency_wedge_merge_churn_stops: u64,
     /// #571: what the main-tableau fallback after a `Stalled` consistency wedge
     /// answered: `"consistent"` (a model), `"inconsistent"` (a clash), `"gave_up"`
-    /// (no verdict in budget; `consistency_undetermined` stays set), or `null` when
+    /// (no verdict in budget; `consistency_undetermined` stays set, unless a checked
+    /// model settles it under `RUSTDL_UNREAD_ROLES=1`), or `null` when
     /// it did not run (`RUSTDL_CLASSIFY_STALLED_WEDGE_FALLBACK=0`, no budget left,
     /// or no `Stalled` wedge).
     pub(crate) stalled_wedge_fallback: Option<&'static str>,
@@ -461,6 +468,24 @@ pub(crate) struct ClassifyJson {
     /// Added without a `schema_version` bump.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) saturation_count_cuts: Option<u64>,
+}
+
+/// `unread_existentials` in `classify --json` (`RUSTDL_UNREAD_ROLES=1`).
+#[derive(Serialize, Clone, Default)]
+pub(crate) struct UnreadExistentialsJson {
+    /// How many axioms were left out, annotations ignored.
+    pub(crate) left_out: usize,
+    /// How many others were put back, since a class that they refer to is empty.
+    pub(crate) put_back: usize,
+    /// The result did not stand, so the whole ontology was classified after all. The result and
+    /// every other field are those of that run.
+    pub(crate) full_run: bool,
+    /// Why, `null` without a full run.
+    pub(crate) full_run_reason: Option<String>,
+    /// Why nothing was left out, `null` if something was.
+    pub(crate) not_used: Option<String>,
+    /// Time of the search for such axioms, and of the copy without them and its conversion.
+    pub(crate) scan_ms: u64,
 }
 
 /// `shared_model` in `classify --json` (`RUSTDL_SHARED_MODEL`, on by default).
@@ -1456,6 +1481,14 @@ pub(crate) fn build_classify_json(
             cut: m.cut.clone(),
             wall_ms: m.wall_ms,
         }),
+        unread_existentials: stats.unread.as_ref().map(|u| UnreadExistentialsJson {
+            left_out: u.left_out,
+            put_back: u.put_back,
+            full_run: u.full_run,
+            full_run_reason: u.full_run_reason.clone(),
+            not_used: u.not_used.clone(),
+            scan_ms: u.scan_ms,
+        }),
         unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
         trusted_sat_refutations: trusted_sat_risk(&stats),
         completeness_guaranteed: h.completeness_guaranteed(),
@@ -1514,6 +1547,7 @@ pub(crate) fn parse_timed_out_classify_json() -> ClassifyJson {
             &owl_dl_reasoner::ClassificationStats::default(),
         )),
         shared_model: None,
+        unread_existentials: None,
         unencoded_chain_block_sats: 0,
         trusted_sat_refutations: 0,
         completeness_guaranteed: false,

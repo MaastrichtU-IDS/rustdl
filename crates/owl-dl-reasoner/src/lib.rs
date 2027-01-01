@@ -68,6 +68,7 @@ mod rules_last;
 mod shared_model;
 mod union_find;
 mod unlowered_guard;
+mod unread;
 
 pub use check_limit::{CheckLimit, one_check_limit};
 pub use class_expr_query::{
@@ -130,6 +131,7 @@ pub use shared_model::{
 };
 #[doc(hidden)]
 pub use unlowered_guard::{CertifiedUnlowered, UnloweredReport, certified_unlowered};
+pub use unread::{UnreadStats, unread_roles_enabled};
 
 /// Run the standalone `ABox` consequence-based saturator on `ontology` and return
 /// `true` iff a disjoint-class clash was detected under named-only semantics.
@@ -4397,33 +4399,27 @@ pub(crate) fn classify_inconsistency_precheck_capturing(
     // Route 2: the ABox-seeded wedge (#89). Its deadline is kept: a `Stalled` wedge
     // hands what is left of it to the main tableau (#571).
     let wedge_deadline = route_deadline();
-    match classify_wedge_consistency(
+    // `RUSTDL_UNREAD_ROLES`: what was left out could have made the wedge block.
+    let check_sat =
+        internal.left_out.check_consistency && wedge_consistency_verify_blocks_enabled();
+    let wedge = classify_wedge_consistency(
         internal,
         wedge_deadline,
         global_deadline,
         wedge_cache,
         capture,
-    ) {
+    );
+    let blocks = |c: &ConsistencyCache| c.blocks_rejected() > 0;
+    let check =
+        check_sat && wedge == Some(HyperResult::Sat) || wedge_cache.as_ref().is_some_and(blocks);
+    match wedge {
         Some(HyperResult::Unsat) => return true,
-        // A wedge model decides consistency, whatever route 1 did. Nothing verifies
-        // it here, so classify's "consistent" now rests on it (#429).
-        Some(HyperResult::Sat) => {
-            cut = false;
-            mark_consistency_trusted_wedge();
-            if let Some(cache) = wedge_cache.as_ref() {
-                note_consistency_trusted_gaps(cache.weaker_kb_gaps());
-            }
-        }
         // #661: the wedge reached `Sat`, but its graph holds a non-equality block, so
         // it need not be a model. Decide on the main tableau within
         // `wedge_block_verify_ms` (and what is left of the route's deadline), with no
         // `ABox`-components retry. A give-up keeps the wedge's `Sat`, trusted as in the
-        // arm above. `bounded_prep` is sound here for the reason given in the next arm.
-        Some(HyperResult::Stalled)
-            if wedge_cache
-                .as_ref()
-                .is_some_and(|c| c.blocks_rejected() > 0) =>
-        {
+        // next arm. `bounded_prep` is sound here for the reason given in the one after it.
+        Some(HyperResult::Sat | HyperResult::Stalled) if check => {
             let own = std::time::Instant::now()
                 + std::time::Duration::from_millis(wedge_block_verify_ms());
             let deadline = wedge_deadline.map_or(own, |d| d.min(own));
@@ -4473,6 +4469,15 @@ pub(crate) fn classify_inconsistency_precheck_capturing(
                         note_consistency_trusted_gaps(cache.weaker_kb_gaps());
                     }
                 }
+            }
+        }
+        // A wedge model decides consistency, whatever route 1 did. Nothing verifies
+        // it here, so classify's "consistent" now rests on it (#429).
+        Some(HyperResult::Sat) => {
+            cut = false;
+            mark_consistency_trusted_wedge();
+            if let Some(cache) = wedge_cache.as_ref() {
+                note_consistency_trusted_gaps(cache.weaker_kb_gaps());
             }
         }
         // #571: a `Stalled` wedge decides nothing (the merge-churn guard stops it on
@@ -5708,6 +5713,8 @@ fn sub_ontology(internal: &InternalOntology, idx: &[usize]) -> InternalOntology 
         complex_disjoint: internal.complex_disjoint,
         rules: internal.rules,
         values: std::sync::Arc::clone(&internal.values),
+        // Of the whole, not of a part.
+        left_out: owl_dl_core::ontology::LeftOut::default(),
         // Only a batch's verdict is read, never its classes.
         beside: None,
         beside_except: Vec::new(),
@@ -9020,6 +9027,11 @@ static CONSISTENCY_WEDGE_BLOCKS_REVERIFIED: std::sync::atomic::AtomicU64 =
 #[must_use]
 pub fn consistency_wedge_blocks_reverified() -> u64 {
     CONSISTENCY_WEDGE_BLOCKS_REVERIFIED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Take back what a discarded run counted ([`unread::ProcessCounts::take_back`]).
+fn take_back_blocks_reverified(n: u64) {
+    CONSISTENCY_WEDGE_BLOCKS_REVERIFIED.fetch_sub(n, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// #344: whether a wedge `Sat` on consistency is NOT trusted when the ontology

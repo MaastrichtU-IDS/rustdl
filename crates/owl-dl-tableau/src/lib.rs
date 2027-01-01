@@ -9918,6 +9918,24 @@ pub fn wedge_block_validation() -> WedgeBlockValidation {
     }
 }
 
+/// The numbers behind [`wedge_block_validation`], for [`take_back_counts`].
+#[doc(hidden)]
+#[must_use]
+pub fn wedge_block_counts() -> [u64; 10] {
+    std::array::from_fn(|i| WEDGE_BLOCK_COUNTS[i].load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Take back what a run counted whose result is discarded: in [`unencoded_chain_block_sats`]
+/// and in [`wedge_block_counts`]. Only for a process that runs nothing else.
+#[doc(hidden)]
+pub fn take_back_counts(chain_block_sats: u64, wedge_blocks: &[u64; 10]) {
+    use std::sync::atomic::Ordering::Relaxed;
+    UNENCODED_CHAIN_BLOCK_SATS.fetch_sub(chain_block_sats, Relaxed);
+    for (count, n) in WEDGE_BLOCK_COUNTS.iter().zip(wedge_blocks) {
+        count.fetch_sub(*n, Relaxed);
+    }
+}
+
 pub(crate) fn note_wedge_model_repaired() {
     WEDGE_BLOCK_COUNTS[7].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }

@@ -434,7 +434,8 @@ struct ContextLimits {
 }
 
 const MOST_CONTEXTS: usize = 4_000_000;
-/// These take about a second and 100 MB.
+/// These take about a second and 100 MB, but on dense inputs more: one of 30 classes took
+/// 12.7 CPU-s and 290 MB.
 const FEWEST_CONTEXTS: usize = 100_000;
 const CONTEXTS_PER_FACT: usize = 30;
 
@@ -499,6 +500,33 @@ static UNION_BOUND_CUTS: AtomicU64 = AtomicU64::new(0);
 static UNION_DEADLINE_CUTS: AtomicU64 = AtomicU64::new(0);
 static UNION_CLASSES_ONLY: AtomicU64 = AtomicU64::new(0);
 static COUNT_CUTS: AtomicU64 = AtomicU64::new(0);
+
+fn all_cut_counts() -> [&'static AtomicU64; 6] {
+    [
+        &INVERSE_BOUND_CUTS,
+        &INVERSE_DEADLINE_CUTS,
+        &UNION_BOUND_CUTS,
+        &UNION_DEADLINE_CUTS,
+        &UNION_CLASSES_ONLY,
+        &COUNT_CUTS,
+    ]
+}
+
+/// All counts of saturations of this process that stopped early, for [`take_back_cut_counts`].
+#[doc(hidden)]
+#[must_use]
+pub fn cut_counts() -> [u64; 6] {
+    all_cut_counts().map(|n| n.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Take back what a run counted whose result is discarded. Only for a process that runs
+/// nothing else.
+#[doc(hidden)]
+pub fn take_back_cut_counts(discarded: &[u64; 6]) {
+    for (count, n) in all_cut_counts().into_iter().zip(discarded) {
+        count.fetch_sub(*n, std::sync::atomic::Ordering::Relaxed);
+    }
+}
 
 fn count(n: &AtomicU64, yes: bool) {
     n.fetch_add(u64::from(yes), std::sync::atomic::Ordering::Relaxed);
@@ -2351,7 +2379,7 @@ impl WorklistEngine {
         };
         let limit = InverseDeadline::limit();
         let unions = inverse.for_unions;
-        let size = self.num_user_classes + self.rules.existential_facts.len();
+        let size = self.rules.size();
         let max = ContextLimits::new(size, unions);
         let (mut cut, mut late, mut aborted) = (false, false, false);
         // Whether the contexts got as far as they would without unions, each time.
@@ -4669,6 +4697,27 @@ impl Subsumers {
     }
 }
 
+/// The size that the usual limit on contexts follows ([`ContextLimits::usual`]), for tests.
+#[doc(hidden)]
+#[must_use]
+pub fn size_for_limits(internal: &InternalOntology) -> usize {
+    collect_el_rules_with_provenance(
+        internal,
+        &build_role_super(internal),
+        false,
+        &inverse::unions::Unions::default(),
+    )
+    .0
+    .size()
+}
+
+impl ElRules {
+    /// Classes and existential facts, also those that were left out.
+    fn size(&self) -> usize {
+        self.num_user_classes + self.existential_facts.len() + self.left_out
+    }
+}
+
 #[derive(Debug, Default, Clone)]
 struct ElRules {
     /// Direct named-to-named `A ⊑ B` facts.
@@ -4842,6 +4891,8 @@ struct ElRules {
     /// Number of user-declared classes (synthetic ids start here). The
     /// inverse-functional merge only concludes named heads.
     num_user_classes: usize,
+    /// Existential axioms that `RUSTDL_UNREAD_ROLES` left out.
+    left_out: usize,
     /// `RUSTDL_SAT_INVERSE`: the rules of `inverse.rs`. `None` when off, or when no role
     /// axiom or universal gives a parent anything to say about its successor.
     inverse: Option<std::sync::Arc<inverse::Inverse>>,
@@ -6242,6 +6293,7 @@ fn collect_el_rules_with(
         rules.functional_supers_of[r_idx] = supers;
     }
     rules.num_user_classes = internal.vocabulary.num_classes();
+    rules.left_out = internal.left_out.existentials;
 
     // #180: two rules that read the SIGNED role hierarchy, i.e. inclusions that
     // cross polarity through declared inverses and symmetry. The named-only

@@ -931,6 +931,10 @@ fn run_classify(args: &ClassifyArgs, after_parse: impl FnOnce() -> bool) -> Resu
             .context("classify_with_budget")?
     };
     let classify_ms = t_classify.elapsed().as_secs_f64() * 1000.0;
+    // `RUSTDL_UNREAD_ROLES`: the counts below are those of the run that gave the result.
+    if let Some(unread) = &h.stats().unread {
+        unread.discarded.take_back();
+    }
     if timing {
         eprintln!("TIMING parse_ms={parse_ms:.1} classify_ms={classify_ms:.1}");
     }
@@ -2355,6 +2359,21 @@ fn write_classification<W: Write>(out: &mut W, h: &Classification) -> std::io::R
                 .as_ref()
                 .map(|why| format!(" (not used: {why})"))
                 .unwrap_or_default()
+        )?;
+    }
+    if let Some(unread) = &stats.unread {
+        writeln!(
+            out,
+            "# unread existentials: left_out={} put_back={} full_run={} scan_ms={}{}",
+            unread.left_out,
+            unread.put_back,
+            unread.full_run,
+            unread.scan_ms,
+            match (&unread.not_used, &unread.full_run_reason) {
+                (Some(why), _) => format!(" (not used: {why})"),
+                (_, Some(why)) => format!(" (classified whole: {why})"),
+                (None, None) => String::new(),
+            }
         )?;
     }
     // Phase line items, in execution order, each MEASURED DIRECTLY. These eight

@@ -6,6 +6,15 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
+### Added
+- `RUSTDL_UNREAD_ROLES=1` (experimental, off by default): `classify` leaves out axioms
+  "every A has an r to an F" when nothing in the ontology can make use of them. If a class in F is
+  empty it puts the axiom back; if it is not shown to have a member, it classifies everything after all. Only for ontologies with
+  at least 300 such axioms (and one in 50), no individuals in class axioms, no keys, no rules and no counts over a data range,
+  whose other axioms are in the EL fragment or for which the shared model works, and not with
+  `--global-timeout-ms` (in Python: only with `global_timeout_ms=0`). `classify --json` has the new
+  field `unread_existentials`.
+
 ### Changed
 - Two settings that were opt-in in 0.9.0 are now on by default. `RUSTDL_SHARED_MODEL=0` and
   `RUSTDL_SAT_INVERSE=0` turn them off again.
@@ -15,7 +24,8 @@ All notable changes to rustdl are documented here. Format is based on
     (`RUSTDL_SHARED_MODEL_MAX_MS`, `0` for no limit). Proofs that follow may take as long again.
   - In `classify` (also with `--saturation-only`, and in Python) and `consistent`, the saturation
     engine follows inverse properties. All other commands work as before;
-    `RUSTDL_SAT_INVERSE=1` turns it on for them too.
+    `RUSTDL_SAT_INVERSE=1` turns it on for them too. So a session of `rustdl incremental` can find
+    less than `classify` outside the EL fragment.
 
   On 1,920 ORE files (60 s and 8 GB each), `classify` now answers 1,823 instead of 1,778, and the
   1,777 that both answer take 8% less CPU in all. One file close to the limit ran out of time in that

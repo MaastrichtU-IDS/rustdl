@@ -293,6 +293,17 @@ impl PyClassification {
         self.inner.stats().derived_same_undecided
     }
 
+    /// `RUSTDL_UNREAD_ROLES=1` (experimental) and `global_timeout_ms=None` or 0 only:
+    /// `(left_out, full_run)`: how many axioms `A ⊑ ∃r.F` were left out because nothing reads
+    /// them, and whether the whole ontology was classified after all, because a class they
+    /// refer to is empty or was not shown to have a member. Axioms that were put
+    /// back do not count as left out. `None` with the flag off, `(0, False)` if nothing was left out.
+    #[getter]
+    fn unread_existentials(&self) -> Option<(usize, bool)> {
+        let stats = self.inner.stats();
+        stats.unread.map(|u| (u.left_out, u.full_run))
+    }
+
     /// How many pairs the transitive closure of the recorded relation added (#448,
     /// `RUSTDL_CLASSIFY_CLOSE_MATRIX`, default on): pairs recorded "not subsumed" (a cut
     /// or a trusted wedge `Sat`) that recorded subsumptions imply, and pairs that follow

@@ -1366,6 +1366,9 @@ pub struct ClassificationStats {
     /// unbounded rather than returning 0 rows. Non-vacuity signal for the
     /// monotonicity fix — if this is never true, the dead zone is not being hit.
     pub prep_empty_retry: bool,
+    /// `RUSTDL_UNREAD_ROLES`: what became of the existentials that nothing reads; `None` with
+    /// the flag off, and on every entry point but [`classify_with_budget`].
+    pub unread: Option<crate::unread::UnreadStats>,
 }
 
 impl ClassificationStats {
@@ -1449,6 +1452,9 @@ impl ClassificationStats {
     /// 16. no `DisjointClasses` or `DisjointUnion` axiom repeated a class (#775,
     ///     `collapsed_operands.class_disjointness`). The operands are a set (#538), so
     ///     nothing is missed under rustdl's reading; a list reader finds that class empty.
+    ///
+    /// With `RUSTDL_UNREAD_ROLES=1` they may be those of a run on an ontology with fewer axioms and
+    /// the same entailments (`src/unread.rs`).
     ///
     /// `docs/assurance/completeness-guarantee-ledger.md` records each condition
     /// with its source issue, the CLI/Python field that reports it and the test
@@ -1862,6 +1868,13 @@ impl Classification {
         }
     }
 
+    /// A model of every axiom was checked: nothing rests on the consistency wedge.
+    pub(crate) fn consistency_is_proved(&mut self) {
+        self.stats.relies_on_trusted_consistency = false;
+        self.stats.consistency_undetermined = false;
+        self.stats.set_consistency_wedge_gaps((0, 0));
+    }
+
     /// Per-call instrumentation for this classification: how many
     /// subsumption queries each engine handled, and how many
     /// unsatisfiable classes each engine flagged.
@@ -2164,6 +2177,9 @@ mod prep_bounding_tests {
 /// (FP=0; the hierarchy may MISS a real subsumption — inspect
 /// [`ClassificationStats`]`::complete` / `timed_out_pairs`).
 ///
+/// With `RUSTDL_UNREAD_ROLES=1` and no `global_budget` it first leaves out the axioms
+/// `A ⊑ ∃r.F` that nothing reads (`src/unread.rs`). This is the only entry point that does.
+///
 /// # Errors
 ///
 /// See [`ReasonError`].
@@ -2173,6 +2189,35 @@ pub fn classify_with_budget<A: ForIRI>(
     global_budget: Option<std::time::Duration>,
 ) -> Result<Classification, ReasonError> {
     let _on = owl_dl_saturation::InverseByDefault::enter(true);
+    if !crate::unread::unread_roles_enabled() {
+        return classify_source(ontology, per_pair_timeout, global_budget);
+    }
+    let (c, unread) = if global_budget.is_some() {
+        // A run on the whole ontology after one on the reduced one has less of a global budget left
+        // than today's only run, so it could lose answers.
+        (
+            None,
+            crate::unread::UnreadStats::not_used("a global time limit is set"),
+        )
+    } else {
+        crate::unread::classify(ontology, |internal, source| {
+            classify_top_down_source(internal, Some(source), per_pair_timeout, None)
+        })
+    };
+    let mut c = match c {
+        Some(c) => c,
+        None => classify_source(ontology, per_pair_timeout, global_budget)?,
+    };
+    c.stats.unread = Some(unread);
+    Ok(c)
+}
+
+/// [`classify_with_budget`] on the axioms as they are.
+fn classify_source<A: ForIRI>(
+    ontology: &SetOntology<A>,
+    per_pair_timeout: Option<std::time::Duration>,
+    global_budget: Option<std::time::Duration>,
+) -> Result<Classification, ReasonError> {
     let t0 = Instant::now();
     // #162: in hard mode conversion is held to the budget too. A cut conversion
     // is a subset of the axioms, so the answer stays sound; the deadline has then
@@ -3932,6 +3977,19 @@ pub(crate) fn saturation_fast_path_admits(internal: &InternalOntology) -> bool {
         || (crate::classify_tbox_fragment_enabled() && tbox_only_saturator_eligible(internal))
 }
 
+/// Whether the EL saturation finds each empty class and each subsumption of this ontology *if it is
+/// consistent*. Narrower than the gate above: pure EL
+/// without the assertions, so neither functional roles, for which the guarantee does not hold
+/// either (#124), nor nominals, nor data values that need reasoning by cases.
+///
+/// Without nominals the assertions only matter for consistency: put a model of the class and
+/// property axioms beside one of the whole ontology, and no axiom can tell.
+pub(crate) fn saturation_decides_classes(internal: &InternalOntology) -> bool {
+    is_pure_el_impl(internal, true)
+        && !crate::ontology_uses_nominals(internal)
+        && !owl_dl_core::convert::data_case_split_risk(internal)
+}
+
 /// An axiom the fast-path gates admit although the EL lowering deliberately makes no
 /// rule of it, so an `unlowered` record on it is no certification gap:
 /// - the conversion-derived `∃R.⊤ ⊑ ≤1 R` (functional) and its inverse-functional twin,
@@ -5168,7 +5226,7 @@ fn classify_top_down_source(
     global_deadline: Option<Instant>,
 ) -> Result<Classification, ReasonError> {
     let mut c = classify_top_down_tiers(internal, source, per_pair_timeout, global_deadline)?;
-    c.stats.shared_model = source.map(crate::shared_model::Source::stats);
+    c.stats.shared_model = source.and_then(crate::shared_model::Source::stats);
     Ok(c)
 }
 
@@ -5229,7 +5287,7 @@ fn classify_top_down_tiers(
 
 /// #613: whether a run left any verdict undecided (a cut pair or probe, a cut
 /// preparation, or an undetermined consistency check).
-fn classification_cut(stats: &ClassificationStats) -> bool {
+pub(crate) fn classification_cut(stats: &ClassificationStats) -> bool {
     stats.wedge_refire_cut
         || stats.saturation_inverse_late
         || stats.timed_out_pairs > 0
@@ -5631,6 +5689,11 @@ fn classify_top_down_internal_impl(
         ));
     }
 
+    // `RUSTDL_UNREAD_ROLES`: the caller would not use the result, so it need not wait for it.
+    if source.is_some_and(|source| source.finds_empty(&closure)) {
+        return Err(ReasonError::NoVerdict);
+    }
+
     let t_precheck = Instant::now();
     // Sound KB-level inconsistency pre-check (`RUSTDL_CLASSIFY_INCONSISTENCY`,
     // default OFF). Placed BEFORE the fast-path branch so both dispatch arms —
@@ -5918,7 +5981,7 @@ fn classify_top_down_internal_impl(
     // classes that have an element in it. See `shared_model`.
     let certified_row = |i: usize| proven.oracle(reported.class_id(i));
     let shared = source
-        .filter(|_| crate::label_heuristic_enabled())
+        .filter(|source| source.on() && crate::label_heuristic_enabled())
         .map(|source| {
             let undecided = |i: &usize| {
                 !closure.is_unsatisfiable(reported.class_id(*i)) && certified_row(*i).is_none()
@@ -5926,6 +5989,12 @@ fn classify_top_down_internal_impl(
             let searches = (0..n).filter(undecided).count();
             source.model(internal, &closure, searches, global_deadline)
         });
+    // `RUSTDL_UNREAD_ROLES`: as above, now that there is a model.
+    if let (Some(source), Some(shared)) = (source, shared)
+        && !source.fill(shared, &closure)
+    {
+        return Err(ReasonError::NoVerdict);
+    }
     // Its clash candidates are searched before the other classes.
     let clashing = shared.map_or(&[][..], |shared| &shared.clashing);
     let search_order = first_then_rest(clashing.iter().filter_map(|&c| reported.report_pos(c)), n);

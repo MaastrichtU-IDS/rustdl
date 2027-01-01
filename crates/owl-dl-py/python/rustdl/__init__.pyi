@@ -191,6 +191,15 @@ class Classification:
         so entailments that need them may be missing (#354)."""
         ...
     @property
+    def unread_existentials(self) -> tuple[int, bool] | None:
+        """`RUSTDL_UNREAD_ROLES=1` (experimental) with `global_timeout_ms` 0 or None:
+        `(left_out, full_run)`, how many axioms `A ⊑ ∃r.F` were left out because
+        nothing reads them, and whether the whole ontology was classified after all,
+        because a class they refer to is empty or was not shown to have a member.
+        Axioms that were put back because their class turned out empty do not count
+        as left out. `None` with the flag off."""
+        ...
+    @property
     def matrix_closure_added_pairs(self) -> int:
         """How many pairs the transitive closure of the recorded relation added
         (#448, `RUSTDL_CLASSIFY_CLOSE_MATRIX`, default on): pairs recorded

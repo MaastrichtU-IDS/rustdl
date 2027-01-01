@@ -720,6 +720,7 @@ mod tests {
             beside_except: Vec::new(),
             rule_check: None,
             values: std::sync::Arc::default(),
+            left_out: owl_dl_core::ontology::LeftOut::default(),
         };
         let prepared =
             crate::PreparedOntology::from_internal(internal).expect("empty ontology prepares");

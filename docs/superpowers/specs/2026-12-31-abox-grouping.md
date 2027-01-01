@@ -1,9 +1,30 @@
 # Grouping individuals for the consistency check
 
 **Date:** 2026-12-31 · **Status:** design with proof, corrected after an independent
-review. Nothing is built; to be measured only.
+review. **Measured on 2027-01-01, not built** (see the next section).
 **Evidence:** `~/rustdl/tmp/kmprof/REPORT.md` (proposal 2), prototype `quot.rs` in `proto.patch`,
 scratch in `~/rustdl/tmp/unread`.
+
+## Result: measured on 2027-01-01, not built
+
+A prototype of the smallest first step (the last section), on the ORE pool with one thread and one run for each arm.
+
+- **Bound.** In the 60 s sweep of 1,920 files the consistency check takes 1,190 of 5,312 CPU-s (22%). On the
+  eligible files with at most half as many groups as individuals it takes 591, that is 11%.
+- **Prototype**, 359 such files, limit 90 s. The grouped wedge says "consistent" on 290 and fails on 63: 34 models
+  rejected for a block (#661), 18 stalled, 11 inconsistent. The other 6 gave no result for the attempt.
+- **It loses time.** The 347 files that finish in both arms take 1,725 instead of 1,646 CPU-s, all with the same
+  content: the successes save 161, the failures cost 240.
+- **Two answers are lost.** `ore_ont_1579` and `5295` go from 10 CPU-s to no answer in 90 s.
+- **The grouped wedge overran its limit of 12 s**, in these two and, with 20 to 24 s, in four others. Seen only on
+  grouped ontologies; the cause was not traced.
+- **With a limit on the attempt** (*calculated from the single runs, not run*): 2 s would save about 157 CPU-s (3.0%),
+  1 s about 115 (2.2%), and 227 (4.3%) if failures cost nothing. This assumes that the wedge keeps to its limit.
+- **No unanswered file is rescued within 60 s.** Where the check of these files was reached it takes 1 to 10 s, and the
+  rest of the run is too long. `11745` finished in 79 CPU-s with grouping and not in 90 s without.
+
+Why it gains little: most of the checks that cost the most are ones where the grouped wedge fails too (`15680`, `1182`, `6923`,
+`11207`, `10697`), so the attempt comes on top. Where it succeeds the check was mostly cheap already.
 
 ## Statement
 

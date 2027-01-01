@@ -363,8 +363,9 @@ Random ontologies: 5,000 with assertions, `⊤ ⊑ A`, data that needs cases and
 of 1, 5 and 300 ms, with the default settings and without the two new ones. In 3,089 of them something is left out.
 Nothing that HermiT does not entail, no miss under `completeness_guaranteed`, no inconsistency lost, no weaker
 signal for the consistency. (Without the check of #661 on `K` 49 of the first 2,568 trusted what the run on `O` proves.)
-In 11 of some 15,300 comparisons a subsumption was missing, each in a run that a limit of 1 or 5 ms cut; repeated
-eight times they were the same with and without. Hard pigeonhole files can take twice as long, for the second run.
+In 11 of 16,128 comparisons with something left out a subsumption was missing, all with a limit of 1 or 5 ms; repeated,
+both arms gave the same answers. The final code was run again on the first 2,500 files, with the same outcome.
+Hard pigeonhole files can take twice as long, for the second run.
 
 The scan of a refused file takes well under 1 s; with 3.4 million axioms (`12898`) about 1 CPU-s.
 

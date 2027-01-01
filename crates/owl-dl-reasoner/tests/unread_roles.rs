@@ -635,6 +635,44 @@ fn the_consistency_is_proved_where_the_whole_one_proves_it() {
     }
 }
 
+/// The only inverse is in a left-out axiom. With it the main tableau blocks anywhere, also under a
+/// deadline (#664), and the rest is checked in the same way. Else its chains grow until the time is up.
+#[test]
+fn a_left_out_inverse_does_not_change_how_the_rest_is_blocked() {
+    let body = "SubClassOf(:C8 ObjectSomeValuesFrom(ObjectInverseOf(:v) :C8))
+        SubClassOf(:C2 ObjectSomeValuesFrom(:t ObjectSomeValuesFrom(:t :C6)))
+        SubClassOf(ObjectSomeValuesFrom(:t :C6) ObjectSomeValuesFrom(:t ObjectSomeValuesFrom(:t :C7)))
+        EquivalentClasses(:C6 ObjectIntersectionOf(:C8 ObjectSomeValuesFrom(:t :C5)))
+        SubClassOf(owl:Thing :C2) ClassAssertion(:C5 :c)";
+    for vars in [&[OFF, NO_MODEL][..], &[ON, ANY, NO_MODEL]] {
+        let c = classify(body, vars);
+        assert!(!c.stats().relies_on_trusted_consistency, "{vars:?}");
+        assert!(!c.stats().consistency_undetermined);
+    }
+}
+
+/// What the wedge decides once for the whole ontology, and an axiom with an unread role could change:
+/// with an inverse role that a `≤` counts backwards, no individual may block; and a name that is a data
+/// and an object property leads to values only by its range. Both make the role a read one.
+#[test]
+fn what_changes_the_wedge_as_a_whole_is_read() {
+    let inverse =
+        "SubClassOf(:A ObjectSomeValuesFrom(ObjectInverseOf(:r) :B)) ClassAssertion(:E :a)";
+    for (reader, left) in [
+        ("", 1),
+        ("ClassAssertion(ObjectMaxCardinality(1 :s) :a)", 1),
+        ("ClassAssertion(ObjectMaxCardinality(1 :r) :a)", 0),
+        (
+            "SubObjectPropertyOf(:r :s) ClassAssertion(ObjectMaxCardinality(1 :s) :a)",
+            0,
+        ),
+        ("DataPropertyAssertion(:r :a \"1\")", 0),
+    ] {
+        let u = unread(&classify(&format!("{inverse} {reader}"), &[ON, ANY]));
+        assert_eq!(u.left_out, left, "{reader}");
+    }
+}
+
 /// A left-out axiom that no element of the wedge's model needs changes nothing there, so the
 /// consistency is trusted as in the whole ontology and the main tableau is not asked.
 #[test]

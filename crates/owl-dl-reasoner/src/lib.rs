@@ -15756,6 +15756,9 @@ pub(crate) struct BlockingProfileCell {
     /// (`InternalOntology::nonsimple_out_of_profile > 0`), so a merge can give an edge a
     /// chain-`sup` role: no strict-first rerun and no chain-`sup` edge filter.
     out_of_profile: bool,
+    /// Anywhere blocking also under a deadline, as the regime has it: `RUSTDL_UNREAD_ROLES`
+    /// left axioms out, and an `∃r⁻` in them would have put the whole ontology in the regime.
+    anywhere: bool,
     /// Copies of the prepared pool that finished queries gave back, each cut to the
     /// prepared pool's length: a query needs its own copy to intern its test concept, and
     /// copying the whole pool cost more than many of the queries. At most one per query
@@ -15778,12 +15781,14 @@ impl BlockingProfileCell {
         nonsimple: Option<NonSimpleTableau>,
         out_of_profile: bool,
         irregular_chains: bool,
+        anywhere: bool,
     ) -> Self {
         Self {
             profile: std::sync::OnceLock::new(),
             nonsimple,
             irregular_chains,
             out_of_profile,
+            anywhere,
             spare_pools: std::sync::Mutex::default(),
         }
     }
@@ -16656,6 +16661,8 @@ impl PreparedOntology {
         // #712: the chain-`sup` edge filter runs only in profile (see
         // `TableauContext::set_chain_edge_filter`). Read before `internal` is replaced.
         let out_of_profile = internal.nonsimple_out_of_profile > 0;
+        let axioms_left_out =
+            internal.left_out.check_consistency != owl_dl_core::ontology::CheckConsistency::No;
         // #671 PR 4: the tableau reads the same encoded copy as the wedges.
         let num_roles = internal.vocabulary.num_roles();
         let irregular_chains = wedge_in.analysis().is_some_and(|a| !a.regular);
@@ -16741,6 +16748,7 @@ impl PreparedOntology {
                 nonsimple,
                 out_of_profile,
                 irregular_chains,
+                axioms_left_out,
             ),
         };
         prepared.report_blocking_regime();
@@ -18958,7 +18966,7 @@ where
         let anywhere = match std::env::var("RUSTDL_ANYWHERE_BLOCKING").as_deref() {
             Ok("1") => true,
             Ok("0") => false,
-            _ => deadline.is_none() || keep_unbounded_search,
+            _ => deadline.is_none() || keep_unbounded_search || blocking_profile.anywhere,
         };
         ctx.set_anywhere_blocking(anywhere);
         // Concrete-domain solver (P3): supply the DKey range side-map so the

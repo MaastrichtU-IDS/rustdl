@@ -403,3 +403,16 @@ reason of a full run, and why the consistency was trusted in the 49 random files
 
 After the first run over the whole pool the check of the consistency of `K` was limited to the files where a left-out axiom
 applies, and the copy of `K` went.
+
+*What is decided once for the whole ontology.* The fifth review asked whether a left-out axiom could switch something in an
+engine as a whole, so that the run on `O` checks a `Sat` and the one on `K` does not. Nothing in the wedge: its clause
+`A -> ∃r.F` has one class in its body, so it is in none of the indexes that guard blocks (parent obligations, joint readers, guarded
+paths), and the two settings that read its head or its role cannot change, because they make `r` a read role: no individual
+may block if a `≤` counts an edge backwards (`compute_visible_nominals`), and a name that is a data and an object property
+(`ValueSort`). An individual in a filler is checked always. `K` can have other class ids, so another order of cases and another model, but
+that model is scanned for its own blocks, and without a member of `A` it is a graph for `O` as well.
+
+In the main tableau there is one: an `∃r⁻` anywhere puts an ontology in the blocking regime of #664, with anywhere blocking also under a
+deadline. Without it `K` was blocked only by ancestors, and in 2 of 700 random files that did not end in 2 s what takes `O` 0.04 s. `K`
+now has anywhere blocking there as well. The 18 ORE files where the main tableau gives up are another case: no inverse,
+no difference with anywhere blocking, and `O` is not decided by it either.

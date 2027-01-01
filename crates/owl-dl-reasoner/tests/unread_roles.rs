@@ -374,11 +374,18 @@ fn a_checked_model_shows_the_members() {
     let searched =
         "SubClassOf(:D ObjectUnionOf(:E :F)) DisjointClasses(:D :E) DisjointClasses(:D :F)";
     assert_eq!(run(&format!("{two} {searched}")), (1, false));
-    // Only the cases of both unions together show that it has none: the proof that follows a clash in the
-    // construction of the models, and not the saturation.
-    let proved = "SubClassOf(:D ObjectUnionOf(:E1 :E2)) SubClassOf(:D ObjectUnionOf(:F1 :F2)) \
-         DisjointClasses(:E1 :F1) DisjointClasses(:E1 :F2) DisjointClasses(:E2 :F1) DisjointClasses(:E2 :F2)";
-    assert_eq!(run(&format!("{two} {proved}")), (1, false));
+    // Only the proof that follows a clash in the construction of the models finds this one, since the
+    // saturation has no contexts for it.
+    let proved = "SubClassOf(:D ObjectUnionOf(:C1 :C2)) SubClassOf(:D ObjectUnionOf(:P :Q)) SubClassOf(:D :G) \
+         SubClassOf(ObjectIntersectionOf(:C1 :G) :E) SubClassOf(ObjectIntersectionOf(:C2 :P) :E) \
+         SubClassOf(ObjectIntersectionOf(:C2 :Q) :E) DisjointClasses(:D :E)";
+    let c = classify(
+        &format!("{two} {proved}"),
+        &[ON, ANY, MODEL, ("RUSTDL_SAT_INVERSE", "0")],
+    );
+    let u = unread(&c);
+    assert_eq!((u.left_out, u.put_back, u.full_run), (1, 1, false));
+    assert!(c.unsatisfiable_classes().contains(&iri("C").as_str()));
     // Nor has the class that needs it.
     let both = "SubClassOf(:C owl:Nothing) SubClassOf(:D owl:Nothing)";
     assert_eq!(run(&format!("{two} {both}")), (2, false));

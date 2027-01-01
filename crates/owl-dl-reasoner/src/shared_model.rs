@@ -274,9 +274,6 @@ impl<'a> Source<'a> {
     /// Whether the saturation shows that the run is of no use: a class that is needed is empty
     /// and the one that needs it is not. Then [`Self::empty`] has all that follow from it.
     pub(crate) fn finds_empty(&self, closure: &Subsumers) -> bool {
-        if closure.globally_inconsistent() || closure.top_is_unsat() {
-            return false;
-        }
         self.note_empty(closure, |c| closure.is_unsatisfiable(c))
     }
 

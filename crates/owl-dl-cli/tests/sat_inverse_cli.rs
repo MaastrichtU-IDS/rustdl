@@ -206,11 +206,12 @@ fn a_small_ontology_does_not_get_millions_of_contexts() {
         why.is_some_and(|w| w.contains("bound on contexts")),
         "{json}"
     );
+    // It also finds that `X` is empty, which has no row then.
+    let empty = field(&json, "unsatisfiable");
+    assert_eq!(empty, serde_json::json!(["http://ex/#X"]), "{json}");
     let found = rows(&json);
-    assert!(
-        rows(&off).iter().all(|r| found.contains(r)),
-        "{json}\n{off}"
-    );
+    let kept = |r: &String| found.contains(r) || r.contains("http://ex/#X\"");
+    assert!(rows(&off).iter().all(kept), "{json}\n{off}");
 }
 
 /// A command without a verdict exits early, and still tells of the bound, once.

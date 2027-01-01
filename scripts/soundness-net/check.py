@@ -81,13 +81,19 @@ from owl_readers import THING, closure  # noqa: E402
 
 DATA = REPO / "tests" / "soundness-net"
 CALL_TIMEOUT = 120
+# (case, surface): a limit of its own, in seconds, for a call that is known to need more and does
+# finish. `r-ro perpair` asks the tableau about every pair of ro.owl: 117 to 143 CPU-s on one thread
+# when measured alone (2026-12-31), whatever the early answers. On a CI runner with four calls side
+# by side that is around the common limit, and it went over it.
+OWN_TIMEOUT = {("r-ro", "perpair"): 360}
 INCONSISTENT_ERR = "ontology is inconsistent"
 UNBOUNDED = ["--pair-timeout-ms", "0", "--global-timeout-ms", "0"]
 
-# `--early-answers off`: the environment, and the JSON keys that are present exactly when it is not
-# set (`shared_model` on classify only).
+# `--early-answers off`: the environment, and the JSON keys that show whether an answer had them. By
+# default only these commands have them; no other command may have such a key.
 EARLY_OFF = {"RUSTDL_SHARED_MODEL": "0", "RUSTDL_SAT_INVERSE": "0"}
 EARLY_KEYS = ("saturation_inverse_cuts", "shared_model")
+EARLY_IN = {"classify": EARLY_KEYS, "consistent": EARLY_KEYS[:1]}
 
 # Per surface: the JSON fields that declare the answer may be incomplete. Read with strict key
 # access (a missing key is schema drift and fails the run). `cg` means `completeness_guaranteed`
@@ -201,14 +207,14 @@ def compare(mine, truth, excluded):
 
 
 # ------------------------------------------------------------------ running
-def run(binary, args, env_extra, defaults):
+def run(binary, args, env_extra, defaults, limit):
     env = {k: v for k, v in os.environ.items() if not k.startswith("RUSTDL_")}
     if not defaults:
         env["RAYON_NUM_THREADS"] = "1"
     env.update(env_extra)
     try:
         p = subprocess.run([binary, *args], capture_output=True, text=True, env=env,
-                           timeout=CALL_TIMEOUT)
+                           timeout=limit)
     except subprocess.TimeoutExpired:
         return None
     return p
@@ -296,9 +302,10 @@ def check_case(case, binary, real_dir, mode, early=True):
         # Exit 3 is a signalled give-up (no verdict, incomplete) on every surface; its JSON
         # carries the signal. Without parseable JSON it is still an error.
         off = {} if early else EARLY_OFF
-        p = run(binary, args, {**off, **(env_extra or {})}, defaults)
+        limit = OWN_TIMEOUT.get((case["id"], surface), CALL_TIMEOUT)
+        p = run(binary, args, {**off, **(env_extra or {})}, defaults, limit)
         if p is None:
-            r.add(surface, "-", "error", f"timeout after {CALL_TIMEOUT}s (hang)")
+            r.add(surface, "-", "error", f"timeout after {limit}s (hang)")
             return None, None
         if p.returncode == 1 and INCONSISTENT_ERR in p.stderr:
             return "inconsistent", p
@@ -310,9 +317,10 @@ def check_case(case, binary, real_dir, mode, early=True):
         except json.JSONDecodeError as e:
             r.add(surface, "-", "error", f"bad JSON: {e}")
             return None, None
-        for key in EARLY_KEYS[:2 if args[0] == "classify" else 1]:
-            if (key in j) != early:
-                r.add(surface, "-", "error", f"JSON key {key} is {'absent' if early else 'present'}"
+        due = EARLY_IN.get(args[0], ()) if early else ()
+        for key in EARLY_KEYS:
+            if (key in j) != (key in due):
+                r.add(surface, "-", "error", f"JSON key {key} is {'present' if key in j else 'absent'}"
                       f" with --early-answers {'on' if early else 'off'}")
         return j, p
 
@@ -540,9 +548,9 @@ t = table[Path(path).stem]
 if os.environ.get("RUSTDL_CLASSIFY_VERIFY_REFUTATIONS") == "1" and "perpair" in t:
     key = "perpair"
 sc = t.get(key) or t[cmd]
-for opt, k in (("RUSTDL_SAT_INVERSE", "saturation_inverse_cuts"),
-               ("RUSTDL_SHARED_MODEL", "shared_model")):
-    if "json" in sc and os.environ.get(opt) != "0" and (cmd == "classify" or k != "shared_model"):
+for opt, k, cmds in (("RUSTDL_SAT_INVERSE", "saturation_inverse_cuts", ("classify", "consistent")),
+                     ("RUSTDL_SHARED_MODEL", "shared_model", ("classify",))):
+    if "json" in sc and os.environ.get(opt) != "0" and cmd in cmds:
         sc["json"].setdefault(k, {})
 for k in sc.get("drop", []) if "json" in sc else []:
     sc["json"].pop(k, None)
@@ -812,10 +820,20 @@ def self_test():
                  [("classify", model)]),
                 ("off, but inverse roles are on",
                  early("e4", False, consistent={**con, "force": {cut: {}}}),
-                 [("consistent", cut)])):
+                 [("consistent", cut)]),
+                ("on, and a query has them too",
+                 early("e5", True, **{"property-hierarchy": {"json": {**_ph_json(), cut: {}}}}),
+                 [("prophier", cut)])):
             ok = got_ == want_
             fails += not ok
             print(f"{'ok  ' if ok else 'FAIL'} {name}: got {got_}, want {want_}")
+        OWN_TIMEOUT["hang", "classify"] = 1
+        hang = next(c for c in cases if c["id"] == "hang")
+        rows = check_case(hang, str(fake), d, "full").rows
+        del OWN_TIMEOUT["hang", "classify"]
+        ok = ("classify", "-", "error", "timeout after 1s (hang)") in rows
+        fails += not ok
+        print(f"{'ok  ' if ok else 'FAIL'} a call can have its own limit: got {rows}")
         # defaults mode reports FPs, plus tier P's input-derived signal
         res = [check_case(c, str(fake), d, "defaults") for c in cases if c["id"] in
                ("miss_unsig", "fp", "p_nosig")]

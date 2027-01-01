@@ -79,8 +79,8 @@ pub fn shared_model_enabled() -> bool {
 /// ([`proofs_until`]). A global budget holds for both together: they get half of what is left.
 ///
 /// The bounds of [`Limits`] are for one attempt, not for all. `ore_ont_11085` (22,642 classes,
-/// 9,486 individuals) takes 125 CPU-s without the model. With it and no limit it did not finish
-/// in 450, and with this one it takes 241.
+/// 9,486 individuals) takes 171 CPU-s without the model. With it and no limit it did not finish
+/// in 450, and with this one it takes 234.
 /// What is certified by then is used, and the other classes are searched as without the model.
 /// Constructions that succeed took up to 3.3 ms for a class (`ore_ont_1066`, 38 to 43 s), and up to
 /// 164 s in all (`ore_ont_4208`, 83,036 classes).

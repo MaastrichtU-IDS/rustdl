@@ -88,9 +88,9 @@ It needs an ontology without data axioms, `ObjectHasValue` and `SameIndividual`.
 at main `128ae278`, `classify --json`, 60 s and 8 GB per file: 1,822 files answered instead of 1,777, none
 lost, and 4,560 instead of 4,925 CPU-s on the 1,777. Of the 45 new answers 42 equal those of Konclude
 and KM, two have no answer to compare with, and `ore_ont_1508` misses 5 subsumptions and says
-`incomplete`. Beyond those 60 s, `ore_ont_11085` was lost (123 CPU-s without the model, unfinished at 446
+`incomplete`. Beyond those 60 s, `ore_ont_11085` was lost (171 CPU-s without the model, unfinished at 450
 with it), so building the model now has a time limit (`RUSTDL_SHARED_MODEL_MAX_MS`), and it takes
-189 CPU-s with the same number of subsumptions.
+234 CPU-s with the same number of subsumptions.
 
 **On by default since 0.9.0:** the check of the wedge's models
 (`RUSTDL_WEDGE_DISTRUST_INVALID=0` turns it off). It finds the misses of [#896](https://github.com/MaastrichtU-IDS/rustdl/issues/896). On all 1,920 ORE

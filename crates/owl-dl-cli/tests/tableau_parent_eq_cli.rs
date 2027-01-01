@@ -888,7 +888,10 @@ fn the_retry_fallbacks_match_hermit() {
             assert_eq!(v["unencoded_chain_block_sats"], 0, "{f} {c}: {v}");
             assert!(!err.contains(NOTE), "{f} {c}: {err}");
         }
-        let classify = || cli_json(&["classify", "--json", &fixture(f)], &[], 120);
+        // Checking the shared model of `oc_lp3` (2,600 restrictions on a property with 100
+        // transitive ones below it) takes 12 to 24 CPU-s in release and minutes here.
+        let short = &[("RUSTDL_SHARED_MODEL_MAX_MS", "5000")];
+        let classify = || cli_json(&["classify", "--json", &fixture(f)], short, 120);
         // HermiT finds P, Q and X empty.
         let expected = serde_json::json!(["http://ex/#P", "http://ex/#Q", "http://ex/#X"]);
         let v = classify();

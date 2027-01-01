@@ -223,9 +223,8 @@ pub(crate) fn classify<A: ForIRI>(
             let checker = converted.checker.take();
             let source = converted.source(checker);
             let c = run(&converted.internal, &source);
-            let inconsistent = c.as_ref().is_ok_and(|c| c.stats().inconsistent);
             let empty = source.empty();
-            if empty.is_empty() || inconsistent {
+            if empty.is_empty() {
                 match converted.stands(c, &source) {
                     Ok(mut c) => {
                         if source.has_model() {

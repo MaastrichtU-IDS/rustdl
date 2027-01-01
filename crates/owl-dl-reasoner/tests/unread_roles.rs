@@ -373,6 +373,11 @@ fn a_checked_model_shows_the_members() {
     let searched =
         "SubClassOf(:D ObjectUnionOf(:E :F)) DisjointClasses(:D :E) DisjointClasses(:D :F)";
     assert_eq!(run(&format!("{two} {searched}")), (1, false));
+    // Only the cases of both unions together show that it has none: the proof that follows a clash in the
+    // construction of the models, and not the saturation.
+    let proved = "SubClassOf(:D ObjectUnionOf(:E1 :E2)) SubClassOf(:D ObjectUnionOf(:F1 :F2)) \
+         DisjointClasses(:E1 :F1) DisjointClasses(:E1 :F2) DisjointClasses(:E2 :F1) DisjointClasses(:E2 :F2)";
+    assert_eq!(run(&format!("{two} {proved}")), (1, false));
     // Nor has the class that needs it.
     let both = "SubClassOf(:C owl:Nothing) SubClassOf(:D owl:Nothing)";
     assert_eq!(run(&format!("{two} {both}")), (2, false));
@@ -513,6 +518,43 @@ fn axioms_are_put_back_three_times() {
     assert_eq!(
         reason(&levels(4), &[]),
         "a class that is referred to is empty, after 3 rounds"
+    );
+}
+
+/// What follows from an axiom that is put back through others that are left out needs no round of
+/// its own, however long the chain is.
+#[test]
+fn a_chain_is_put_back_at_once() {
+    let mut body =
+        "SubClassOf(:X ObjectSomeValuesFrom(:r :Y)) SubClassOf(:B0 owl:Nothing)".to_owned();
+    for i in 0..9 {
+        let j = i + 1;
+        body +=
+            &format!(" SubClassOf(:A{j} ObjectSomeValuesFrom(:r :B{i})) SubClassOf(:B{j} :A{j})");
+    }
+    let c = classify(&body, &[ON, ANY]);
+    let u = unread(&c);
+    assert_eq!((u.left_out, u.put_back, u.full_run), (1, 9, false));
+    assert!(c.unsatisfiable_classes().contains(&iri("B9").as_str()));
+}
+
+/// What can make an axiom stay out for good, once its class is known to be empty.
+#[test]
+fn what_cannot_be_put_back_takes_the_full_run() {
+    let other = "SubClassOf(:C ObjectSomeValuesFrom(:q :D)) SubClassOf(:B owl:Nothing)";
+    // It would be a class axiom that names an individual.
+    let value =
+        "SubClassOf(:A ObjectSomeValuesFrom(:r ObjectIntersectionOf(:B ObjectHasValue(:r :a))))";
+    assert_eq!(
+        reason(&format!("{value} {other}"), &[]),
+        "a class that is referred to is empty: its axiom names an individual"
+    );
+    // With it `r` is used, so the axiom about `r` takes the ontology out of the EL fragment. Now a model
+    // is needed, and the checker does not know the data domain.
+    let symmetric = format!("{RB} {other} SymmetricObjectProperty(:r) DataPropertyDomain(:d :E)");
+    assert_eq!(
+        reason(&symmetric, &[MODEL]),
+        format!("{NO_CHECKER}unsupported: DataPropertyDomain")
     );
 }
 

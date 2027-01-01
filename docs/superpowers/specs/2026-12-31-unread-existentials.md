@@ -337,7 +337,7 @@ Measured on the pool (default settings, one thread, busy host, one run each, bef
 - In 49 of the 2,568 the result trusts the consistency where the run on `O` proves it: there an axiom that was
   left out (such as `B ⊑ ∃r.B`) makes the wedge block, and then the main tableau decides. It claims less than
   it could, nothing wrong. It happened in no pool file.
-- The scan of a refused file takes under 1 s, also with 3.3 million axioms.
+- The scan of a refused file takes well under 1 s; with 3.4 million axioms (`12898`) about 1 CPU-s.
 
 ## Changed after the review
 

@@ -1,5 +1,6 @@
-//! `RUSTDL_UNREAD_ROLES=1` on the command line: what `classify` reports, and the commands and
-//! options that must keep every axiom, since they read more than `classify` does.
+//! `RUSTDL_UNREAD_ROLES`, on by default, on the command line: what `classify` reports, `=0` as the
+//! way back, and the commands and options that must keep every axiom, since they read more than
+//! `classify` does.
 
 #![allow(clippy::unwrap_used)]
 
@@ -29,7 +30,8 @@ const AMPLE: [(&str, &str); 7] = [
     ("RUSTDL_WEDGE_RECHECK_MS", "600000"),
 ];
 
-fn run(on: bool, env: &[(&str, &str)], args: &[&str]) -> Output {
+/// As shipped (`on`), but for the minimum, or with `RUSTDL_UNREAD_ROLES=0`.
+fn command(on: bool, env: &[(&str, &str)], args: &[&str]) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_rustdl"));
     cmd.args(args);
     if args[0] == "classify" {
@@ -41,10 +43,14 @@ fn run(on: bool, env: &[(&str, &str)], args: &[&str]) -> Output {
         .env("RUSTDL_UNREAD_ROLES_MIN", "1")
         .envs(AMPLE)
         .envs(env.iter().copied());
-    if on {
-        cmd.env("RUSTDL_UNREAD_ROLES", "1");
+    if !on {
+        cmd.env("RUSTDL_UNREAD_ROLES", "0");
     }
-    cmd.output().unwrap()
+    cmd
+}
+
+fn run(on: bool, env: &[(&str, &str)], args: &[&str]) -> Output {
+    command(on, env, args).output().unwrap()
 }
 
 fn json(on: bool, env: &[(&str, &str)], args: &[&str]) -> serde_json::Value {
@@ -162,6 +168,7 @@ fn the_other_commands_keep_all_axioms() {
             String::from_utf8_lossy(&off.stderr)
         );
         assert_eq!(off.status, on.status, "{args:?}");
+        assert_eq!(off.stderr, on.stderr, "{args:?}");
         let (off, on) = (
             String::from_utf8(off.stdout).unwrap(),
             String::from_utf8(on.stdout).unwrap(),
@@ -169,6 +176,27 @@ fn the_other_commands_keep_all_axioms() {
         assert_eq!(off, on, "{args:?}");
         assert!(!on.contains("unread"), "{args:?}");
     }
+    // A session reads its ontology from standard input.
+    let request = serde_json::json!({"op": "init", "functional_syntax": std::fs::read_to_string(&path).unwrap()});
+    let input = path.with_extension("jsonl");
+    std::fs::write(&input, format!("{request}\n")).unwrap();
+    let session = |on| {
+        let out = command(on, &[], &["incremental", "--jsonl"])
+            .stdin(std::fs::File::open(&input).unwrap())
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let (off, on) = (session(false), session(true));
+    assert_eq!(off["status"], "ok", "{off}");
+    assert_eq!(off["rows"], on["rows"]);
+    assert_eq!(
+        off["completeness_guaranteed"],
+        on["completeness_guaranteed"]
+    );
+    assert!(!on.to_string().contains("unread"), "{on}");
+    let _ = std::fs::remove_file(input);
     // These two answers need the axiom that `classify` leaves out.
     let sub = json(true, &[], commands[4]);
     assert_eq!(sub["entailed"], true);

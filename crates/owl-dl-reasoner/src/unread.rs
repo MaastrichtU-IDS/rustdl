@@ -1,4 +1,4 @@
-//! `RUSTDL_UNREAD_ROLES=1` (experimental, **default OFF**): `classify` leaves out axioms
+//! `RUSTDL_UNREAD_ROLES` (**default ON**, `=0` turns it off): `classify` leaves out axioms
 //! `A ⊑ ∃r.F` that nothing in the ontology can make use of.
 //!
 //! `O` is the ontology, `D` the axioms left out and `K = O \ D`. The proof is in
@@ -66,11 +66,11 @@ const DEFAULT_MIN_AXIOMS: usize = 300;
 /// since the whole was classified after all; the best gained 4.
 const MIN_SHARE: usize = 50;
 
-/// `RUSTDL_UNREAD_ROLES=1`: leave out existentials that nothing reads. Experimental,
-/// **default OFF**.
+/// `RUSTDL_UNREAD_ROLES`: `classify` without a global time limit leaves out existentials that
+/// nothing reads. **Default ON**; `=0` turns it off. Every other value, also an empty one, is on.
 #[must_use]
 pub fn unread_roles_enabled() -> bool {
-    std::env::var_os("RUSTDL_UNREAD_ROLES").is_some_and(|v| v == "1")
+    std::env::var_os("RUSTDL_UNREAD_ROLES").is_none_or(|v| v != "0")
 }
 
 /// `RUSTDL_UNREAD_ROLES_MIN` (default 300): how many axioms must go for the reduction to be made.
@@ -81,7 +81,7 @@ fn min_axioms() -> usize {
         .unwrap_or(DEFAULT_MIN_AXIOMS)
 }
 
-/// What `RUSTDL_UNREAD_ROLES=1` did in one classification.
+/// What `RUSTDL_UNREAD_ROLES` did in one classification.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UnreadStats {
     /// Axioms left out, annotations ignored. With [`Self::full_run`] they were put back.

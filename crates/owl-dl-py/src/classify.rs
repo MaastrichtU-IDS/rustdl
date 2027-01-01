@@ -293,11 +293,13 @@ impl PyClassification {
         self.inner.stats().derived_same_undecided
     }
 
-    /// `RUSTDL_UNREAD_ROLES=1` (experimental) and `global_timeout_ms=None` or 0 only:
+    /// Where `classify` has no global time limit (`global_timeout_ms=None` or 0):
     /// `(left_out, full_run)`: how many axioms `A ⊑ ∃r.F` were left out because nothing reads
     /// them, and whether the whole ontology was classified after all, because a class they
     /// refer to is empty or was not shown to have a member. Axioms that were put
-    /// back do not count as left out. `None` with the flag off, `(0, False)` if nothing was left out.
+    /// back do not count as left out. `(0, False)` if nothing was
+    /// left out, as always under the default limit of 60 s; `None` with `RUSTDL_UNREAD_ROLES=0`
+    /// and with `saturation_only`.
     #[getter]
     fn unread_existentials(&self) -> Option<(usize, bool)> {
         let stats = self.inner.stats();

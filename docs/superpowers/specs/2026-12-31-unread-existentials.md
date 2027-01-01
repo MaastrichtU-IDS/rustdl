@@ -1,7 +1,7 @@
 # Unread existentials: leaving out `A ⊑ ∃r.F` when nothing can use it
 
 **Date:** 2026-12-31 · **Status:** the first step is built (`crates/owl-dl-reasoner/src/unread.rs`,
-`RUSTDL_UNREAD_ROLES=1`, default OFF); see "What was built". The proof was corrected after two
+on by default, `RUSTDL_UNREAD_ROLES=0` turns it off); see "What was built". The proof was corrected after two
 independent reviews, and the use of undecided fillers after a third (C4). **Evidence:** `~/rustdl/tmp/kmprof/REPORT.md` (proposal 1), scratch in
 `~/rustdl/tmp/unread`. "Changed after the review" at the end lists what the first version had wrong.
 
@@ -310,7 +310,7 @@ refused for a key or a universal property. Leaving out `≥n` costs no file: 13 
   key and one `A ⊑ ∃r.F` still reports `HasKey`; a cut conversion does not lead to a second run.
 - `realize`, `prove`, `subclass-expr` and the Rust functions listed above: unchanged.
 - Sabotage: remove one row at a time; a named test must fail for each.
-- Two-arm sweep over the pool, closures compared, before the default changes.
+- Two-arm sweep over the pool, closures compared, before the default changes (done, see "On by default").
 
 ## What was built
 
@@ -325,7 +325,7 @@ in `classify_with_budget` only, if at least 300 distinct axioms go. Where it dif
   and one filler has no member in them. So another run comes before the searches, not after.
 - `UnreadStats::full_run_reason` says why `O` was classified after all, and `put_back` how many axioms went back.
 - With a global time limit nothing is left out. After a filler is found empty, the full run would have
-  less time than today's only run. Python's `classify` is therefore unaffected by the flag
+  less time than today's only run. Python's `classify` is therefore unaffected
   unless it is called with `global_timeout_ms=0`, because of its default limit of 60 s.
 - An error in the run on `K` leads to the run on `O`.
 - Two limits follow the size of an ontology: the contexts of `RUSTDL_SAT_INVERSE` (classes and existential
@@ -353,7 +353,7 @@ Measured on the pool (default settings, one thread, busy host, one run each, lim
 - The 26 files would gain nothing. With the reduction the 23 that finish in 150 s took at least 640 instead of 480 CPU-s, three of them
   about twice as long: hence the threshold.
 - 424 finish with and without, all with the same content, in 2,594 instead of 3,677 CPU-s. Another 4 finish only
-  with the option: `7246` 10, `7507` 11, `345` 13 and `15203` 37 CPU-s. `4604` and `6952` take 130 to 145, close
+  with the reduction: `7246` 10, `7507` 11, `345` 13 and `15203` 37 CPU-s. `4604` and `6952` take 130 to 145, close
   to the limit, in both arms. Large gains among the 424: `8737` 257 to 36, `16744` 249 to 45, `955` 142 to 5,
   `14742` 144 to 5.
 - `consistent` is the same in all, and no signal for it is weaker. In 17 files the check of `O` gave up
@@ -382,6 +382,13 @@ So was the code that checks the consistency only where a left-out axiom applies.
 Hard pigeonhole files can take twice as long, for the second run.
 
 The scan of a refused file takes well under 1 s; with 3.4 million axioms (`12898`) about 1 CPU-s.
+
+## On by default
+
+Full run over the 1,920 ORE files with a limit of 60 s, main with its defaults against this code with the
+option: 1,835 files answered instead of 1,824, and 4,657 instead of 5,038 CPU-s on the files that both
+answer. 86 files were faster and 9 slower; 8 of the 9 were repeated, and none is really slower. 13
+files were answered only with it, which repeats confirmed, and no answer was lost in the repeats.
 
 ## Changed after the review
 

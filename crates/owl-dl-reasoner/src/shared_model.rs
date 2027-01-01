@@ -28,7 +28,7 @@
 //! *Operand lists* are sets on both sides (#538). *Rules* are read as DL-safe by the checker;
 //! `classify` drops them, which 2 allows.
 //!
-//! *`RUSTDL_UNREAD_ROLES=1`.* `O` is then the ontology without the axioms that nothing reads
+//! *`RUSTDL_UNREAD_ROLES`.* `O` is then the ontology without the axioms that nothing reads
 //! (`src/unread.rs`). Outside the EL fragment its result is used only if the models have a member
 //! of each class that these axioms ask for, and then it has the consequences of the whole one.
 //!
@@ -174,7 +174,7 @@ pub(crate) struct Source<'a> {
 }
 
 /// `RUSTDL_UNREAD_ROLES`: for each pair the second class must have a member, or the first be
-/// empty. Empty without that flag.
+/// empty. Empty with `=0`.
 #[derive(Default)]
 pub(crate) struct Need {
     pairs: Vec<(ClassId, ClassId)>,

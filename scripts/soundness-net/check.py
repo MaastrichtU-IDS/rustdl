@@ -52,9 +52,10 @@ other surfaces have no such flags and run at their defaults. A cut there is sign
 only, because an FP does not depend on timing and a miss can. Tier P is checked too: its signal
 is read off the input, not cut by a budget.
 
-`--early-answers off` sets `RUSTDL_SHARED_MODEL=0` and `RUSTDL_SAT_INVERSE=0` for every call. Both
-are on by default and answer before the hypertableau and the main tableau are asked, so without this
-run a fault in those engines could stay hidden. Known rows and certificates are the same in both
+`--early-answers off` sets `RUSTDL_SHARED_MODEL=0`, `RUSTDL_SAT_INVERSE=0` and `RUSTDL_UNREAD_ROLES=0`
+for every call. All are on by default. The first two answer before the hypertableau and the main
+tableau are asked, and the third keeps axioms from every engine, so without this run a fault in the
+engines could stay hidden. Known rows and certificates are the same in both
 runs. Each JSON answer must show which run it is from (EARLY_KEYS), else it is an error.
 
 `--self-test` replays scripted answers through a fake binary (one scenario per outcome row);
@@ -91,8 +92,8 @@ UNBOUNDED = ["--pair-timeout-ms", "0", "--global-timeout-ms", "0"]
 
 # `--early-answers off`: the environment, and the JSON keys that show whether an answer had them. By
 # default only these commands have them; no other command may have such a key.
-EARLY_OFF = {"RUSTDL_SHARED_MODEL": "0", "RUSTDL_SAT_INVERSE": "0"}
-EARLY_KEYS = ("saturation_inverse_cuts", "shared_model")
+EARLY_OFF = {"RUSTDL_SHARED_MODEL": "0", "RUSTDL_SAT_INVERSE": "0", "RUSTDL_UNREAD_ROLES": "0"}
+EARLY_KEYS = ("saturation_inverse_cuts", "shared_model", "unread_existentials")
 EARLY_IN = {"classify": EARLY_KEYS, "consistent": EARLY_KEYS[:1]}
 
 # Per surface: the JSON fields that declare the answer may be incomplete. Read with strict key
@@ -549,7 +550,8 @@ if os.environ.get("RUSTDL_CLASSIFY_VERIFY_REFUTATIONS") == "1" and "perpair" in 
     key = "perpair"
 sc = t.get(key) or t[cmd]
 for opt, k, cmds in (("RUSTDL_SAT_INVERSE", "saturation_inverse_cuts", ("classify", "consistent")),
-                     ("RUSTDL_SHARED_MODEL", "shared_model", ("classify",))):
+                     ("RUSTDL_SHARED_MODEL", "shared_model", ("classify",)),
+                     ("RUSTDL_UNREAD_ROLES", "unread_existentials", ("classify",))):
     if "json" in sc and os.environ.get(opt) != "0" and cmd in cmds:
         sc["json"].setdefault(k, {})
 for k in sc.get("drop", []) if "json" in sc else []:
@@ -807,17 +809,22 @@ def self_test():
             rows = check_case({**case, "id": cid, "src": str(f)}, str(fake), d, "full", on).rows
             return sorted((s, det.split(" ")[2]) for s, _, o, det in rows if o == "error")
         cls, con = table["ok"]["classify"], table["ok"]["consistent"]
-        cut, model = EARLY_KEYS
+        cut, model, unread = EARLY_KEYS
         for name, got_, want_ in (
                 ("early answers on", early("e_on", True), []),
                 ("early answers off", early("e_off", False), []),
                 ("on, but the model is off", early("e1", True, classify={**cls, "drop": [model]}),
                  [("classify", model)]),
+                ("on, but all axioms are kept",
+                 early("e6", True, classify={**cls, "drop": [unread]}), [("classify", unread)]),
                 ("on, but inverse roles are off",
                  early("e2", True, consistent={**con, "drop": [cut]}), [("consistent", cut)]),
                 ("off, but the model is on",
                  early("e3", False, classify={**cls, "force": {model: {}}}),
                  [("classify", model)]),
+                ("off, but axioms may be left out",
+                 early("e7", False, classify={**cls, "force": {unread: {}}}),
+                 [("classify", unread)]),
                 ("off, but inverse roles are on",
                  early("e4", False, consistent={**con, "force": {cut: {}}}),
                  [("consistent", cut)]),

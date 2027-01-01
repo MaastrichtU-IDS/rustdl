@@ -139,7 +139,8 @@ jobs:
     #
     # Two jobs side by side. "soundness net" (a required check: keep the name) tests rustdl as
     # shipped. The other one turns off the shared model and the inverse roles in saturation, which
-    # answer before the hypertableau and the main tableau are asked, so that these stay tested.
+    # answer before the hypertableau and the main tableau are asked, so that these stay tested,
+    # and has the engines see every axiom (`RUSTDL_UNREAD_ROLES=0`).
     name: soundness net${{ matrix.suffix }}
     strategy:
       fail-fast: false

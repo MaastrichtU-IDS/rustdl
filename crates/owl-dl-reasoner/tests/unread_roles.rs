@@ -1,4 +1,4 @@
-//! `RUSTDL_UNREAD_ROLES=1` (`src/unread.rs`): `classify` without the existentials that nothing
+//! `RUSTDL_UNREAD_ROLES` (`src/unread.rs`): `classify` without the existentials that nothing
 //! reads.
 //!
 //! [`CASES`] has one ontology per row of the tables in
@@ -836,6 +836,17 @@ fn annotations_do_not_count() {
     );
 }
 
+/// On unless the value is `0`, as for the other settings that are on by default. That it is on
+/// without one is in `flag_defaults.rs` and in `unread_roles_cli.rs` of `owl-dl-cli`.
+#[test]
+fn only_0_turns_it_off() {
+    for value in ["", "1", "off"] {
+        let c = classify(RB, &[("RUSTDL_UNREAD_ROLES", value), ANY]);
+        assert_eq!(unread(&c).left_out, 1, "{value:?}");
+    }
+    assert!(classify(RB, &[OFF, ANY]).stats().unread.is_none());
+}
+
 #[test]
 fn the_default_threshold_is_300() {
     use std::fmt::Write;
@@ -884,7 +895,7 @@ fn the_signals_after_a_full_run_are_those_of_the_full_run() {
     assert_eq!(on.timed_out_pairs, full.timed_out_pairs);
 }
 
-/// A second run would have less of the budget than the only one has without the flag.
+/// A second run would have less of the budget than the only one has with `=0`.
 #[test]
 fn a_global_budget_switches_it_off() {
     let onto = parse(RB);

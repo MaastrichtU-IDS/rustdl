@@ -696,6 +696,10 @@ fn the_guarantee_covers_the_whole_ontology() {
     let c = classify(body, &[ON, ANY]);
     assert_eq!(unread(&c).left_out, 1);
     assert!(c.completeness_guaranteed());
+    // Nothing is said about a model where the flag for it is off.
+    assert!(c.stats().shared_model.is_some());
+    let without = classify(body, &[ON, ANY, NO_MODEL]).stats();
+    assert!(without.unread.is_some_and(|u| u.left_out == 1) && without.shared_model.is_none());
 
     let body = "SubClassOf(:A ObjectSomeValuesFrom(ObjectInverseOf(:r) :B)) SubClassOf(:B :C)\n\
                 SubClassOf(:A ObjectHasValue(:r :a))";

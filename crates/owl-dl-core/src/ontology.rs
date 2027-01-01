@@ -185,6 +185,18 @@ pub struct InternalOntology {
     pub rule_check: Option<std::sync::Arc<crate::rules::RuleCheck>>,
     /// #915: which roles lead to data values, on which no axiom about `owl:Thing` holds.
     pub values: std::sync::Arc<crate::ValueSort>,
+    /// What this ontology has less than the one the user gave.
+    pub left_out: LeftOut,
+}
+
+/// What `RUSTDL_UNREAD_ROLES` left out of an ontology. Limits that follow the size of an ontology add
+/// it, so that the rest does not reach one where the whole would not. Zero otherwise.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LeftOut {
+    /// Restrictions `∃r.F`, nested ones included.
+    pub existentials: usize,
+    /// Individuals that occur nowhere else.
+    pub individuals: usize,
 }
 
 /// #645: one axiom the data-capacity fold rewrote.

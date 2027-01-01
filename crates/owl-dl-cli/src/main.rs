@@ -610,7 +610,7 @@ enum Command {
         max_rounds: Option<usize>,
     },
     /// Diagnostic: build one finite model for all classes and print what it certifies, what
-    /// stays open, and the cost. No other command uses it. Exit code 3: nothing certified.
+    /// stays open, and the cost. `classify` uses such models too. Exit code 3: nothing certified.
     #[command(hide = true)]
     SharedModel(shared_model::Args),
 }
@@ -1324,11 +1324,11 @@ fn warn_classify_incomplete(
     }
     if stats.saturation_inverse_late {
         let flag = if owl_dl_reasoner::sat_union_enabled() {
-            "RUSTDL_SAT_UNION"
+            "reasoning with unions (RUSTDL_SAT_UNION)"
         } else {
-            "RUSTDL_SAT_INVERSE"
+            "reasoning with inverse roles"
         };
-        eprintln!("INCOMPLETE: {flag} was cut by the time limit.");
+        eprintln!("INCOMPLETE: the saturation's {flag} was cut by the time limit.");
     }
     let prep_cut = usize::from(stats.prep_timed_out);
     if stats.conversion_timed_out {
@@ -2341,7 +2341,7 @@ fn write_classification<W: Write>(out: &mut W, h: &Classification) -> std::io::R
         writeln!(
             out,
             "# shared model: classes={} class_sat={} pruned={} open_pairs={} proved_empty={} clash_candidates={} \
-             wall_ms={}{}",
+             wall_ms={}{}{}",
             model.certified,
             stats.shared_model_sat_hits,
             stats.shared_model_pruned,
@@ -2349,6 +2349,11 @@ fn write_classification<W: Write>(out: &mut W, h: &Classification) -> std::io::R
             model.proved_empty,
             model.clash_candidates,
             model.wall_ms,
+            model
+                .cut
+                .as_ref()
+                .map(|why| format!(" (some classes left: {why})"))
+                .unwrap_or_default(),
             model
                 .not_used
                 .as_ref()
@@ -2647,8 +2652,8 @@ fn exit_undecided() -> ! {
     std::process::exit(3)
 }
 
-/// `RUSTDL_SAT_INVERSE` or `RUSTDL_SAT_UNION` stopped early, in any saturation of this run. Printed as the note below,
-/// once.
+/// `RUSTDL_SAT_INVERSE` or `RUSTDL_SAT_UNION` stopped early, in any saturation of this run.
+/// Printed as the note below, once.
 fn note_inverse_cuts() {
     static DONE: std::sync::Once = std::sync::Once::new();
     DONE.call_once(print_inverse_cuts);
@@ -2658,15 +2663,15 @@ fn print_inverse_cuts() {
     let (bound, deadline) = owl_dl_reasoner::saturation_inverse_cuts();
     if bound > 0 {
         eprintln!(
-            "note: RUSTDL_SAT_INVERSE stopped at a bound (RUSTDL_SAT_INVERSE_MAX contexts, what \
-             they store, or the size of the role chains): what it found is entailed, but it may \
-             have missed some."
+            "note: the saturation's reasoning with inverse roles stopped at a bound (on contexts, \
+             what they store, or the size of the role chains): what it found is entailed, but it \
+             may have missed some. RUSTDL_SAT_INVERSE_MAX sets how many contexts it may make."
         );
     }
     if deadline > 0 {
         eprintln!(
-            "note: RUSTDL_SAT_INVERSE ran out of time: what it found is entailed, but it may \
-             have missed some. A larger time limit gives it more."
+            "note: the saturation's reasoning with inverse roles ran out of time: what it found \
+             is entailed, but it may have missed some. A larger time limit gives it more."
         );
     }
     if owl_dl_reasoner::saturation_count_cuts() > 0 {

@@ -136,7 +136,17 @@ jobs:
     # (tests/soundness-net/). No reasoner runs here except rustdl: the expectations were
     # computed locally from Konclude and HermiT (scripts/soundness-net/export.py). Linux only:
     # the semantics are platform-independent and build-and-test covers the platforms.
-    name: soundness net
+    #
+    # Two jobs side by side. "soundness net" (a required check: keep the name) tests rustdl as
+    # shipped. The other one turns off the shared model and the inverse roles in saturation, which
+    # answer before the hypertableau and the main tableau are asked, so that these stay tested.
+    name: soundness net${{ matrix.suffix }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { early: "on", suffix: "" }
+          - { early: "off", suffix: " (early answers off)" }
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -161,12 +171,14 @@ jobs:
         run: >-
           python3 scripts/soundness-net/check.py --bin target/ci-net/rustdl
           --real-dir "$RUNNER_TEMP/soundness-net-real" --jobs 4 --mode full
+          --early-answers ${{ matrix.early }}
       # Runs even when the full pass failed, so a red job reports both passes.
       - name: check (shipped defaults, false positives only)
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: >-
           python3 scripts/soundness-net/check.py --bin target/ci-net/rustdl
           --real-dir "$RUNNER_TEMP/soundness-net-real" --jobs 4 --mode defaults
+          --early-answers ${{ matrix.early }}
 
   mutant-registry:
     # #363 F: every stored mutant patch has a registry row and still applies to this tree.

@@ -46,6 +46,57 @@ fn pool() {
     assert_eq!(differ, 0, "diagnostics differ");
 }
 
+/// Limits that follow the size of an ontology must not shrink with it.
+#[test]
+fn limits_follow_the_size_of_the_whole() {
+    let sizes = |body: &str| {
+        let src = format!("Prefix(:=<http://t/>)\nOntology(<http://t/x>\n{body}\n)\n");
+        let (onto, _) = read_ofn::<RcStr, _, SetOntology<RcStr>, _>(
+            &mut src.as_bytes(),
+            ParserConfiguration::default(),
+        )
+        .expect("parse");
+        let whole = owl_dl_core::convert::convert_ontology(&onto).expect("convert");
+        let reduced = super::reduce(&onto).and_then(super::Reduced::convert);
+        let rest = reduced.unwrap_or_else(|why| panic!("{why}")).internal;
+        [whole, rest].map(|o| {
+            (
+                owl_dl_saturation::size_for_limits(&o),
+                crate::shared_model::size(&o),
+            )
+        })
+    };
+    let many = |sup: &dyn Fn(usize) -> String| -> String {
+        let axiom = |i| format!("SubClassOf(:A{i} {})", sup(i));
+        (0..300).map(axiom).collect::<Vec<_>>().join("\n")
+    };
+    let some = |r: &str, f: &str| format!("ObjectSomeValuesFrom(:{r} {f})");
+    for sup in [
+        &(|i| some("r", &format!(":B{i}"))) as &dyn Fn(usize) -> String,
+        &|i| {
+            some(
+                "r",
+                &format!(
+                    "ObjectIntersectionOf(:B{i} {})",
+                    some("s", &format!(":C{i}"))
+                ),
+            )
+        },
+    ] {
+        let [whole, rest] = sizes(&many(sup));
+        assert_eq!(whole, rest);
+        assert!(whole.0 >= 900, "{whole:?}");
+    }
+    for sup in [
+        &(|i| format!("ObjectHasValue(:r :a{i})")) as &dyn Fn(usize) -> String,
+        &|i| some("r", &format!("ObjectOneOf(:a{i} :b)")),
+    ] {
+        let [whole, rest] = sizes(&format!("{} ClassAssertion(:A1 :b)", many(sup)));
+        assert_eq!(whole.1, rest.1);
+        assert!(whole.0 <= rest.0, "{whole:?} {rest:?}");
+    }
+}
+
 /// Shapes that the functional-syntax reader refuses but another reader or a caller can make: a
 /// conjunction of one or of none, and an empty enumeration. The axioms stay.
 #[test]

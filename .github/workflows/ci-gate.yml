@@ -3,7 +3,8 @@ name: CI gate
 # Reusable check, called first by every release workflow (release-cli.yml,
 # release-python.yml, publish-crates.yml). It refuses to release a commit unless
 # the checks that main's branch protection requires have passed ON THAT COMMIT:
-# the soundness net and build & test on Linux and Windows. ("On that commit" means
+# the soundness net and build & test on Linux and Windows; and also the second soundness net,
+# with the early answers off. ("On that commit" means
 # check runs attached to its SHA: a main push, the nightly, or a PR whose head it
 # was.) Without it, a tag on a
 # commit whose CI was red (or never ran) would build and publish anyway, and the
@@ -36,7 +37,7 @@ jobs:
           SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          required=("soundness net" "build & test (ubuntu-latest)" "build & test (windows-latest)")
+          required=("soundness net" "soundness net (early answers off)" "build & test (ubuntu-latest)" "build & test (windows-latest)")
           deadline=$(( $(date +%s) + 120*60 ))
           while :; do
             pending=0

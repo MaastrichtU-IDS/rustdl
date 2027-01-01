@@ -1,4 +1,6 @@
 //! `HermiT` answers for `n7_qualmax` and `conj_ret` from fixtures/codex-754, recheck-754-765/hermit.tsv.
+mod early;
+
 use serde_json::{Value, json};
 use std::process::Command;
 
@@ -23,6 +25,7 @@ fn run_classify(name: &str, recheck: bool, cap: bool, env: &[(&str, &str)]) -> V
     }
     // The recheck by itself: by default an invalid graph is not used at all (#896).
     cmd.env("RUSTDL_WEDGE_DISTRUST_INVALID", "0");
+    cmd.envs(early::vars().iter().copied());
     cmd.envs(env.iter().copied());
     if recheck {
         // A debug worker can spend more than 50 ms on a single retry.
@@ -135,6 +138,7 @@ fn capped_recheck_preserves_answers_and_marks_incomplete() {
 // establishes emptiness even for this irregular role hierarchy.
 #[test]
 fn n5823414_empty_fillers_recover_c3_and_c5() {
+    early::off();
     let result = classify("n5823414", true, false);
     assert_eq!(result["wedge_block_validation"]["changed"], 4);
     assert_eq!(
@@ -157,6 +161,7 @@ fn n5823414_empty_fillers_recover_c3_and_c5() {
 /// and the recheck beside it finds the same as alone.
 #[test]
 fn n5823414_needs_the_recheck_beside_the_default_check_too() {
+    early::off();
     let on = [("RUSTDL_WEDGE_DISTRUST_INVALID", "1")];
     let plain = run_classify("n5823414", false, false, &on);
     assert_eq!(plain["unsatisfiable"], json!([]));
@@ -177,6 +182,7 @@ fn n5823414_satisfiable_filler_cycle_stays_open() {
 
 #[test]
 fn n5823414_three_existentials_then_subclass_then_positive_minimum() {
+    early::off();
     // D0 -> D1 -> D2 -> C3. D3 is below D0 and D4 requires two D3s.
     // Free (minimum zero) and Optional (universal) need no witness.
     let result = classify("n5823414_chain", true, false);

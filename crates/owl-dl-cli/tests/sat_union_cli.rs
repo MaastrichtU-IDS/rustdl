@@ -62,6 +62,7 @@ impl Drop for Fixture {
 
 const ON: (&str, &str) = ("RUSTDL_SAT_UNION", "1");
 const INVERSE: (&str, &str) = ("RUSTDL_SAT_INVERSE", "1");
+const NO_INVERSE: (&str, &str) = ("RUSTDL_SAT_INVERSE", "0");
 const CLASSES: (&str, &str) = ("RUSTDL_SAT_UNION_EVERYWHERE", "0");
 const FAST: &[&str] = &["classify", "--saturation-only", "--json"];
 
@@ -78,8 +79,9 @@ fn field(json: &str, name: &str) -> serde_json::Value {
 #[test]
 fn the_closure_splits_unions_only_with_the_flag() {
     let f = Fixture::new("closure", SRC);
-    let (off, _) = f.run(&[], FAST);
+    let (off, _) = f.run(&[NO_INVERSE], FAST);
     let (inverse, _) = f.run(&[INVERSE], FAST);
+    assert_eq!(inverse, f.run(&[], FAST).0, "the default");
     assert!(!holds(&off, "A", "C") && !holds(&off, "V", "F") && !holds(&off, "X", "G"));
     assert!(!holds(&inverse, "A", "C") && holds(&inverse, "X", "G"));
     for out in [&off, &inverse] {
@@ -99,8 +101,9 @@ fn the_closure_splits_unions_only_with_the_flag() {
     assert_eq!(field(&on, "saturation_union_cuts"), none);
     // Its names do not show.
     assert!(!on.contains("urn:rustdl"), "{on}");
-    let (with_both, _) = f.run(&[ON, INVERSE], FAST);
-    assert_eq!(on, with_both);
+    for inverse in [INVERSE, NO_INVERSE] {
+        assert_eq!(on, f.run(&[ON, inverse], FAST).0);
+    }
 }
 
 /// The names for unions are no answer: not in any command, or in any form of the output.
@@ -139,7 +142,7 @@ DLSafeRule(Body(ClassAtom(:A Variable(:x)) ObjectPropertyAtom(:r Variable(:x) Va
 Head(ClassAtom(:B Variable(:y))))
 )";
     let f = Fixture::new("rule-names", src);
-    for env in [&[][..], &[INVERSE], &[ON]] {
+    for env in [&[NO_INVERSE][..], &[INVERSE], &[ON]] {
         for command in [
             FAST,
             &["classify", "--saturation-only"],

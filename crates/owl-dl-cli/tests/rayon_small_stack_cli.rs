@@ -13,6 +13,8 @@
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used)]
 
+mod early;
+
 use std::fmt::Write as _;
 use std::process::Output;
 
@@ -37,6 +39,7 @@ fn classify_on_2_mib_workers(n: usize) -> (Output, serde_json::Value) {
             cmd.env_remove(k);
         }
     }
+    cmd.envs(early::vars().iter().copied());
     let o = cmd
         .env("RUSTDL_RAYON_STACK_MB", "2")
         .env("RAYON_NUM_THREADS", "2")
@@ -57,6 +60,7 @@ fn classify_on_2_mib_workers(n: usize) -> (Output, serde_json::Value) {
 
 #[test]
 fn a_probe_cut_at_the_depth_limit_fits_a_2_mib_worker_stack() {
+    early::off();
     let (_, json) = classify_on_2_mib_workers(276);
     assert!(
         json["depth_capped_pairs"].as_u64().unwrap() >= 1,

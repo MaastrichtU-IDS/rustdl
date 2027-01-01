@@ -989,6 +989,8 @@ fn trusted_sat(c: &owl_dl_reasoner::Classification) -> usize {
 #[test]
 fn issue_568_unsat_probe_counts_the_wedge_label_verdicts() {
     let _l = lock();
+    // It would decide these classes before the wedge.
+    let _m = SetEnvGuard::set("RUSTDL_SHARED_MODEL", "0");
     let c = owl_dl_reasoner::classify(&onto(&repro())).unwrap();
     assert!(
         c.unsatisfiable_classes()
@@ -1011,6 +1013,8 @@ fn issue_568_unsat_probe_counts_the_wedge_label_verdicts() {
 #[test]
 fn issue_568_the_564_miss_is_counted() {
     let _l = lock();
+    // It would decide these classes before the wedge.
+    let _m = SetEnvGuard::set("RUSTDL_SHARED_MODEL", "0");
     let _b = SetEnvGuard::set("RUSTDL_CLASSIFY_WEDGE_IF_BOUND", "0");
     let c = owl_dl_reasoner::classify(&onto(&repro())).unwrap();
     assert!(
@@ -1032,6 +1036,8 @@ fn issue_568_the_564_miss_is_counted() {
 #[test]
 fn issue_568_wedge_counters_follow_the_channel() {
     let _l = lock();
+    // It would decide these classes before the wedge.
+    let _m = SetEnvGuard::set("RUSTDL_SHARED_MODEL", "0");
     {
         let _u = SetEnvGuard::set("RUSTDL_UNSAT_VIA_LABELS", "0");
         let c = owl_dl_reasoner::classify(&onto(&repro())).unwrap();

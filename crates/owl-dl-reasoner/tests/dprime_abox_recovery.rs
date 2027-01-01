@@ -79,10 +79,12 @@ fn unsat(c: &Classification, a: &str) -> bool {
     c.unsatisfiable_classes().contains(&iri(a).as_str())
 }
 
-/// Assert `pairs` hold with D' and do not hold without it (the miss the fix recovers).
+/// Assert `pairs` hold with D' and do not hold without it (the miss the fix recovers). Without
+/// the contexts of the saturation, which derive some of them by themselves.
 fn recovered(name: &str, body: &str, pairs: &[(&str, &str)]) {
-    let on = run(body, true);
-    let off = run(body, false);
+    let no_contexts = &[("RUSTDL_SAT_INVERSE", "0")];
+    let on = run_env(body, true, no_contexts);
+    let off = run_env(body, false, no_contexts);
     for &(a, b) in pairs {
         assert!(sub(&on, a, b), "{name}: {a} ⊑ {b} with D'\n{body}");
         assert!(

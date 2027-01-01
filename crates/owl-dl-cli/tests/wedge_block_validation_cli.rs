@@ -37,6 +37,8 @@
 //! The helper removes every inherited `RUSTDL_*`, so these run at the defaults.
 #![allow(clippy::unwrap_used)]
 
+mod early;
+
 use std::collections::BTreeSet;
 use std::process::Command;
 
@@ -71,7 +73,7 @@ fn json_with_env(cmd: &str, extra: &[&str], name: &str, env: &[(&str, &str)]) ->
     let mut args = vec![cmd, "--json"];
     args.extend_from_slice(extra);
     args.push(name);
-    let out = c.envs(env.iter().copied()).args(&args).output().unwrap();
+    let out = early::output(c.envs(env.iter().copied()).args(&args));
     serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
         panic!(
             "{cmd} {name}: {e}: {}",
@@ -448,7 +450,7 @@ fn json_in(
     let mut args = vec![cmd, "--json"];
     args.extend_from_slice(extra);
     args.push(&path);
-    let out = c.args(&args).envs(env.iter().copied()).output().unwrap();
+    let out = early::output(c.args(&args).envs(env.iter().copied()));
     serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
         panic!(
             "{cmd} {name}: {e}: {}",
@@ -481,6 +483,7 @@ fn count(v: &serde_json::Value, key: &str) -> u64 {
 /// No silent zero: every wrong file has an exit counted with the verdict its shape needs.
 #[test]
 fn the_block_check_flags_every_wrong_file() {
+    early::off();
     for &(dir, name, expect) in WRONG {
         let v = json_in(dir, "classify", PAIR_MS, name, ON);
         let (inv, unv) = (count(&v, "invalid"), count(&v, "unvalidatable"));
@@ -546,6 +549,7 @@ const PROBE_UNCUT: &[(&str, &str)] = &[("RUSTDL_CLASSIFY_CONSISTENCY_PROBE_MS", 
 /// run of the two, so it gets more.
 #[test]
 fn the_block_check_changes_no_output_but_its_own_field() {
+    early::off();
     let names = WRONG
         .iter()
         .map(|&(d, n, _)| (d, n))
@@ -654,6 +658,7 @@ const CLOSED_WITH_GUARD_OFF: &[(&str, &[&str])] = &[
 /// so it is listed in `flagged_sat_classes`.
 #[test]
 fn each_wrongly_satisfiable_class_is_answered_from_a_flagged_exit() {
+    early::off();
     let mut bad = Vec::new();
     for &(dir, name, classes) in WRONG_CLASSES {
         let v = json_in(dir, "classify", PAIR_MS, name, ON);
@@ -746,6 +751,7 @@ fn the_guard_alone_finds_the_rest_and_the_diagnostic_flags_what_is_left() {
 /// `X`, flagged here only through the completeness half (#753 re-review, N4).
 #[test]
 fn late1_ctl_is_invalid_but_right() {
+    early::off();
     let v = json_in("nonsimple_tableau", "classify", PAIR_MS, "late1_ctl", ON);
     assert_eq!(v["consistent"], true, "{v}");
     assert_eq!(unsat(&v), BTreeSet::new(), "{v}");

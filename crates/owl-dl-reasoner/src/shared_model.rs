@@ -1,4 +1,4 @@
-//! `RUSTDL_SHARED_MODEL=1` (experimental, **default OFF**): `classify` asks
+//! `RUSTDL_SHARED_MODEL` (**default ON**, `=0` turns it off): `classify` asks
 //! [`owl_dl_verify::shared_model`] for checked finite models of the ontology and refutes
 //! class pairs with them, instead of building a wedge model per class.
 //!
@@ -42,8 +42,8 @@
 //!
 //! `completeness_guaranteed` is not raised, also when no pair is open.
 //!
-//! With `RUSTDL_SAT_INVERSE=1` the saturation proves more of the subsumptions that no model can
-//! refute, so fewer pairs stay open (on `ore_ont_1066` none instead of 66). The two flags are
+//! With `RUSTDL_SAT_INVERSE` (also default ON) the saturation proves more of the subsumptions
+//! that no model can refute, so fewer pairs stay open (on `ore_ont_1066` none instead of 66). The two flags are
 //! independent: neither turns the other on.
 //!
 //! # Safeguards against a defect
@@ -61,16 +61,64 @@ use owl_dl_core::ClassId;
 use owl_dl_core::ir::{ConceptExpr, ConceptId, IndividualId, Role, RoleId};
 use owl_dl_core::ontology::{Axiom, InternalOntology, SubRolePath};
 use owl_dl_saturation::Subsumers;
-use owl_dl_verify::shared_model::checker::{Checker, Refusal};
-use owl_dl_verify::shared_model::{Attempt, Limits, Report, run_on};
+use owl_dl_verify::shared_model::checker::{CheckFailure, Checker, Refusal};
+use owl_dl_verify::shared_model::{Attempt, GaveUp, Limits, Report, run_on};
 
 use crate::{LabelOracle, LabelOrigin, PreparedOntology};
 
-/// `RUSTDL_SHARED_MODEL=1`: refute class pairs with a checked model shared by all classes.
-/// Experimental, **default OFF**. It does not affect `completeness_guaranteed`.
+/// `RUSTDL_SHARED_MODEL`: refute class pairs with a checked model shared by all classes.
+/// **Default ON**; `=0` turns it off. It does not affect `completeness_guaranteed`.
 #[must_use]
 pub fn shared_model_enabled() -> bool {
-    std::env::var_os("RUSTDL_SHARED_MODEL").is_some_and(|v| v == "1")
+    std::env::var_os("RUSTDL_SHARED_MODEL").is_none_or(|v| v != "0")
+}
+
+/// Longest construction where the run has no limit of its own that ends it earlier: 6 ms for
+/// each class that would need a search, and at least two minutes. `RUSTDL_SHARED_MODEL_MAX_MS` sets
+/// another time in milliseconds, `0` none.
+///
+/// It is for building and checking models, also for [`Checker::new`] before that, which itself
+/// is not interrupted (it reads the axioms once). Not in it are the proofs for clash
+/// candidates that follow: at most as long again as all before them, or 10 s if that is longer
+/// ([`proofs_until`]). A global budget holds for both together: they get half of what is left.
+///
+/// The bounds of [`Limits`] are for one attempt, not for all. `ore_ont_11085` (22,642 classes,
+/// 9,486 individuals) takes 171 CPU-s without the model. With it and no limit it did not finish
+/// in 450, and with this one it takes 234.
+/// What is certified by then is used, and the other classes are searched as without the model.
+/// Constructions that succeed took up to 3.3 ms for a class (`ore_ont_1066`, 38 to 43 s), and up to
+/// 164 s in all (`ore_ont_4208`, 83,036 classes).
+fn longest(searches: usize) -> Option<Duration> {
+    let set = std::env::var("RUSTDL_SHARED_MODEL_MAX_MS").ok();
+    let usual = || {
+        u64::try_from(searches)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(6)
+            .max(120_000)
+    };
+    let ms = set.and_then(|v| v.parse().ok()).unwrap_or_else(usual);
+    (ms > 0).then(|| Duration::from_millis(ms))
+}
+
+/// Classes and individuals, those that `RUSTDL_UNREAD_ROLES` left out included.
+pub(crate) fn size(internal: &InternalOntology) -> usize {
+    internal.vocabulary.num_classes()
+        + internal.vocabulary.num_individuals()
+        + internal.left_out.individuals
+}
+
+/// Largest construction for an ontology with this many classes and individuals.
+///
+/// An ontology of 30 classes can have millions of contexts, and took a minute and 1.5 GB to reach
+/// the bounds of [`Limits`], where `classify` without the model takes a second. So smaller ones
+/// get fewer contexts. Of the ORE ontologies that are far enough from the bound of a million,
+/// `ore_ont_5769` comes closest to this one: 54,827 contexts of 190,100.
+fn largest(size: usize) -> Limits {
+    let most = Limits::default();
+    Limits {
+        max_contexts: size.saturating_mul(100).clamp(20_000, most.max_contexts),
+        ..most
+    }
 }
 
 /// The model pays only when it replaces enough searches: at most this many axioms per class
@@ -80,7 +128,7 @@ pub fn shared_model_enabled() -> bool {
 /// search, and those above 50 lost up to 2.9 CPU-s.
 const MAX_AXIOMS_PER_SEARCH: usize = 50;
 
-/// What `RUSTDL_SHARED_MODEL=1` did in one classification.
+/// What `RUSTDL_SHARED_MODEL` did in one classification.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SharedModelStats {
     /// Classes with an element in a checked model: satisfiable, and most of their pairs
@@ -97,6 +145,9 @@ pub struct SharedModelStats {
     /// Why nothing was certified: what the checker does not support, which bound or deadline
     /// stopped the construction, or why it was not tried.
     pub not_used: Option<String>,
+    /// The first limit (on time, contexts, memory…) that stopped an attempt, if something was
+    /// certified and some classes were left. These are searched as without the model.
+    pub cut: Option<String>,
     /// Wall time of the construction, the checks and the proofs.
     pub wall_ms: u64,
 }
@@ -141,7 +192,8 @@ impl<'a> Source<'a> {
     }
 
     /// The certificate for a run in which `searches` classes would need a search of their
-    /// own. The first call makes it, within half of the time left until `deadline`.
+    /// own. The first call makes it, within [`longest`] and half of the time left until
+    /// `deadline`.
     pub(crate) fn model(
         &self,
         internal: &InternalOntology,
@@ -154,9 +206,14 @@ impl<'a> Source<'a> {
                 return SharedModel::unused("too few classes need a search");
             }
             let started = Instant::now();
+            let half = deadline.map(|d| d.saturating_duration_since(started) / 2);
             let limits = Limits {
-                deadline: deadline.map(|d| started + d.saturating_duration_since(started) / 2),
-                ..Limits::default()
+                deadline: half
+                    .into_iter()
+                    .chain(longest(searches))
+                    .min()
+                    .map(|t| started + t),
+                ..largest(size(internal))
             };
             let made = (self.read)()
                 .map_err(|refusal| format!("refused: {refusal}"))
@@ -165,7 +222,7 @@ impl<'a> Source<'a> {
                 });
             let mut out = match made {
                 Ok(report) => {
-                    let until = proofs_until(started, limits.deadline);
+                    let until = proofs_until(started, half.map(|t| started + t));
                     SharedModel::read(&report, internal).prove(&report, internal, until)
                 }
                 Err(why) => SharedModel::unused(&why),
@@ -186,6 +243,29 @@ impl<'a> Source<'a> {
             || SharedModel::unused("no class needed a search").stats,
             |made| made.stats.clone(),
         )
+    }
+}
+
+/// Whether more time or memory could have helped.
+fn stopped_by_a_limit(attempt: &Attempt) -> bool {
+    match attempt {
+        Attempt::Checked => false,
+        Attempt::GaveUp(why) => match why {
+            GaveUp::Contexts | GaveUp::Facts | GaveUp::Bytes | GaveUp::Deadline | GaveUp::Rules => {
+                true
+            }
+            GaveUp::Cardinality | GaveUp::SameIndividual | GaveUp::IndividualClash => false,
+        },
+        Attempt::Failed(why) => match why {
+            CheckFailure::TooLarge
+            | CheckFailure::RuleBound
+            | CheckFailure::Deadline
+            | CheckFailure::WorkBound
+            | CheckFailure::RoundBound => true,
+            CheckFailure::Malformed(_)
+            | CheckFailure::MissingIndividual
+            | CheckFailure::IndividualRemoved => false,
+        },
     }
 }
 
@@ -526,6 +606,13 @@ impl SharedModel {
         out.clashing = report.clashing.iter().filter_map(|&i| id(i)).collect();
         out.stats.certified = out.labels.len();
         out.stats.clash_candidates = out.clashing.len();
+        let settled = report.certificate.certified()
+            + report.clashing.len()
+            + report.closure_unsatisfiable.len();
+        if !out.labels.is_empty() && settled < report.classes.len() {
+            let limit = report.attempts.iter().find(|a| stopped_by_a_limit(a));
+            out.stats.cut = limit.map(ToString::to_string);
+        }
         if out.labels.is_empty() {
             let failed = report.attempts.iter().filter(|&&a| a != Attempt::Checked);
             let why = failed.fold("no model:".to_owned(), |why, a| format!("{why} {a};"));
@@ -592,7 +679,12 @@ mod tests {
 
     fn report(body: &str) -> (Report, InternalOntology) {
         let (onto, internal) = read(body);
-        let closure = owl_dl_saturation::saturate(&internal);
+        // While proofs are recorded, the saturation has no contexts for inverse roles
+        // (`RUSTDL_SAT_INVERSE`), which would prove the clashes these tests are about.
+        let no_contexts = owl_dl_saturation::SaturateConfig {
+            record_proofs: true,
+        };
+        let (closure, _) = owl_dl_saturation::saturate_with_config(&internal, &no_contexts);
         let checker = Checker::new(&onto).expect("supported");
         let made = run_on(checker, &internal, &closure, &Limits::default());
         (made.expect("a model"), internal)
@@ -604,6 +696,12 @@ mod tests {
                         SubClassOf(ObjectIntersectionOf(:C :G) :E)
                         SubClassOf(ObjectIntersectionOf(:D :P) :E)
                         SubClassOf(ObjectIntersectionOf(:D :Q) :E)";
+
+    #[test]
+    fn the_construction_has_a_time_limit() {
+        assert_eq!(longest(10), Some(Duration::from_secs(120)));
+        assert_eq!(longest(83_036), Some(Duration::from_millis(498_216)));
+    }
 
     #[test]
     fn labels_are_the_superclasses_left() {
@@ -624,6 +722,25 @@ mod tests {
         };
         assert_eq!(labels, HashSet::from(["A", "B", "E", "G"].map(id)));
         assert!(origin.is_proved() && origin == LabelOrigin::SharedModel);
+    }
+
+    #[test]
+    fn a_limit_after_a_partial_success_is_told() {
+        let (mut report, internal) = report(BODY);
+        let cut = |report: &Report| SharedModel::read(report, &internal).stats.cut;
+        report.attempts.push(Attempt::GaveUp(GaveUp::Contexts));
+        assert_eq!(cut(&report), None, "every class is certified");
+        // A class more that nobody certified.
+        report.classes.push("urn:t#More".to_owned());
+        let why = cut(&report).expect("told");
+        assert!(why.contains("the bound on contexts"), "{why}");
+        report.attempts = vec![Attempt::Checked, Attempt::GaveUp(GaveUp::Cardinality)];
+        assert_eq!(cut(&report), None, "no limit");
+        report.attempts = vec![Attempt::Failed(CheckFailure::Deadline)];
+        assert!(cut(&report).is_some());
+        report.certificate = owl_dl_verify::shared_model::checker::Certificate::default();
+        let model = SharedModel::read(&report, &internal).stats;
+        assert!(model.cut.is_none() && model.not_used.is_some());
     }
 
     /// A clash in the construction decides nothing.
@@ -768,6 +885,15 @@ mod tests {
         let search = |time| proved(&internal, &clashes, later(), [time; 2]);
         assert_eq!(search(Duration::ZERO), []);
         assert_eq!(search(PROOF_BUDGET), [clashes[0].0]);
+    }
+
+    #[test]
+    fn a_small_ontology_gets_fewer_contexts() {
+        let contexts = |size| largest(size).max_contexts;
+        assert_eq!([0, 30, 200].map(contexts), [20_000; 3]);
+        assert_eq!(contexts(2_000), 200_000);
+        assert_eq!([10_000, 1_000_000].map(contexts), [1_000_000; 2]);
+        assert_eq!(largest(30).max_bytes, Limits::default().max_bytes);
     }
 
     #[test]

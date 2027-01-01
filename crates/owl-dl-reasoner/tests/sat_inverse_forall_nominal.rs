@@ -215,9 +215,12 @@ fn an_inverse_role_forall_is_derived_by_the_wedge() {
     SubClassOf(:C ObjectSomeValuesFrom(:R :A))
     ClassAssertion(:D :a)";
     assert!(c_subsumed_by(body, "D", &[]));
+    // The contexts of the saturation derive it as well: off, to see the wedge alone.
+    let no_contexts = ("RUSTDL_SAT_INVERSE", "0");
+    assert!(c_subsumed_by(body, "D", &[no_contexts]));
     assert!(!c_subsumed_by(
         body,
         "D",
-        &[("RUSTDL_CLASSIFY_NOMINAL_TYPES", "0")]
+        &[no_contexts, ("RUSTDL_CLASSIFY_NOMINAL_TYPES", "0")]
     ));
 }

@@ -125,7 +125,7 @@ enum Expect {
     /// The ontology is refused, for a reason with these words.
     Refused(&'static str),
     /// This many could go, but what stays is not in the EL fragment. Then it takes a checked model
-    /// (`RUSTDL_SHARED_MODEL=1`).
+    /// (`RUSTDL_SHARED_MODEL`).
     NotEl(usize),
     /// This many are left out, but a filler is empty.
     FullRun(usize),
@@ -359,15 +359,15 @@ fn a_checked_model_shows_the_members() {
     assert_eq!(run(&format!("{two} {both}")), (2, false));
 }
 
-/// Eight pigeons in seven places: `P{i}_{j}` says that pigeon `i` is in place `j`, and `of` makes an
-/// axiom from "pigeon `i` is in some place". Together they cannot hold of one element.
-fn pigeons(of: impl Fn(&str) -> String) -> String {
-    let unions = (0..8).map(|i| {
+/// `n` pigeons in seven places: `P{i}_{j}` says that pigeon `i` is in place `j`, and `of` makes an
+/// axiom from "pigeon `i` is in some place". For more than seven no element fits.
+fn pigeons(n: usize, of: impl Fn(&str) -> String) -> String {
+    let unions = (0..n).map(|i| {
         let places: Vec<String> = (0..7).map(|j| format!(":P{i}_{j}")).collect();
         of(&format!("ObjectUnionOf({})", places.join(" ")))
     });
     let apart = (0..7).map(|j| {
-        let same: Vec<String> = (0..8).map(|i| format!(":P{i}_{j}")).collect();
+        let same: Vec<String> = (0..n).map(|i| format!(":P{i}_{j}")).collect();
         format!("DisjointClasses({})", same.join(" "))
     });
     unions.chain(apart).collect::<Vec<_>>().join("\n")
@@ -385,7 +385,7 @@ const SPLIT: &str = "SubClassOf(:B DataAllValuesFrom(:d DataOneOf(\"0\"^^xsd:int
 fn an_empty_filler_that_needs_a_search_keeps_all_axioms() {
     let asserted = format!("{RB} ClassAssertion(:A :a) SubClassOf(:Y ObjectUnionOf(:A :Z))");
     let top = format!("{RB} SubClassOf(owl:Thing :A)");
-    let of_b = pigeons(|places| format!("SubClassOf(:B {places})"));
+    let of_b = pigeons(8, |places| format!("SubClassOf(:B {places})"));
     let counted = "SubClassOf(:B DataAllValuesFrom(:d DataOneOf(\"0\"^^xsd:integer \"1\"^^xsd:integer))) \
                    SubClassOf(:B DataMinCardinality(3 :d))";
     for (name, body) in [
@@ -419,26 +419,34 @@ fn an_empty_filler_that_needs_a_search_keeps_all_axioms() {
 }
 
 /// The consistency of what stays is undetermined, so the whole ontology is classified: its
-/// check has other axioms, and may end.
+/// check has other axioms, and may end. Also if a model has all members that are needed.
 #[test]
 fn an_undetermined_consistency_takes_the_full_run() {
-    let body = format!(
-        "{RB} ClassAssertion(:A :b) {}",
-        pigeons(|places| format!("ClassAssertion({places} :a)"))
-    );
-    let onto = parse(&body);
-    let run = |vars: &[(&str, &str)]| {
-        with_env(vars, || {
-            classify_with_budget(&onto, Some(Duration::from_millis(1)), None).unwrap()
-        })
-    };
-    let off = run(&[OFF]).stats();
-    assert!(off.consistency_undetermined || off.inconsistent);
-    let c = run(&[ON, ANY]);
-    let u = unread(&c);
-    assert_eq!(u.left_out, 1);
-    assert!(u.full_run || c.stats().inconsistent, "{u:?}");
-    assert!(c.stats().consistency_undetermined || c.stats().inconsistent);
+    let hard = pigeons(7, |places| format!("ClassAssertion({places} :a)"));
+    let body = format!("{RB} ClassAssertion(:A :b) {hard}");
+    let union = format!("{body} SubClassOf(:Y ObjectUnionOf(:A :Z))");
+    // No time for the check.
+    let short = ("RUSTDL_CLASSIFY_INCONSISTENCY_MS", "1");
+    for (body, model) in [(&body, NO_MODEL), (&union, MODEL)] {
+        let off = classify(body, &[OFF, model, short]).stats();
+        assert!(off.consistency_undetermined, "{body}");
+        let c = classify(body, &[ON, ANY, model, short]);
+        let u = unread(&c);
+        assert_eq!((u.left_out, u.full_run), (1, true), "{body}");
+        assert!(c.stats().consistency_undetermined, "{body}");
+    }
+}
+
+/// Without the label heuristic no model is made, and with functional roles nobody asks for one.
+#[test]
+fn no_model_no_reduction() {
+    let union = format!("{RB} SubClassOf(:Y ObjectUnionOf(:A :Z))");
+    let c = classify(&union, &[ON, ANY, MODEL, ("RUSTDL_LABEL_HEURISTIC", "0")]);
+    assert!(unread(&c).full_run);
+    let functional =
+        format!("{RB} SubClassOf(:B ObjectSomeValuesFrom(:s :F)) FunctionalObjectProperty(:s)");
+    let c = classify(&functional, &[ON, ANY, MODEL]);
+    assert_eq!(unread(&c).not_used.as_deref(), Some(NOT_EL));
 }
 
 /// The cases as files, for another reasoner: `UNREAD_CASES_DIR` gets `NAME.ofn` and, without the

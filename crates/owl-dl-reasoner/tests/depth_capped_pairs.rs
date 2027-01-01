@@ -36,8 +36,18 @@ fn unions(n: usize) -> SetOntology<RcStr> {
 /// what stops the probe, even on a slow debug build.
 const BUDGET: Duration = Duration::from_secs(20);
 
+/// The shared model answers these without a probe, so it is off in all tests of this file. Each
+/// calls this first: nothing reads the environment before it is set.
+#[allow(unsafe_code)]
+fn no_shared_model() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    // SAFETY: once, before any other use of the environment in this test binary.
+    ONCE.call_once(|| unsafe { std::env::set_var("RUSTDL_SHARED_MODEL", "0") });
+}
+
 #[test]
 fn a_probe_past_the_depth_limit_is_counted_as_depth_capped() {
+    no_shared_model();
     let c = classify_with_timeout(&unions(MAX_SEARCH_DEPTH + 20), BUDGET).unwrap();
     let s = c.stats();
     assert!(s.timed_out_pairs >= 1, "fixture must cut a probe: {s:?}");
@@ -49,6 +59,7 @@ fn a_probe_past_the_depth_limit_is_counted_as_depth_capped() {
 
 #[test]
 fn a_probe_within_the_depth_limit_is_decided() {
+    no_shared_model();
     let c = classify_with_timeout(&unions(MAX_SEARCH_DEPTH - 56), BUDGET).unwrap();
     let s = c.stats();
     assert_eq!(s.timed_out_pairs, 0, "{s:?}");

@@ -23,7 +23,7 @@
 //!   - The EL saturation finds every empty class of `K` ([`saturation_decides_classes`]), and not
 //!     `B`. That rests on `K` being consistent. If it is not, neither is `O`, and the result says
 //!     whether that was proved or trusted.
-//!   - A checked model (`RUSTDL_SHARED_MODEL=1`) has a member of `B`. It is a model of all of `K`,
+//!   - A checked model (`RUSTDL_SHARED_MODEL`) has a member of `B`. It is a model of all of `K`,
 //!     so this rests on nothing else. The run stops as soon as one `B` has none.
 //! - *Diagnostics* (`dropped`, `data_case_split_risk` and the like) must describe `O`. A
 //!   left-out axiom has nothing in it that conversion reports, and an ontology where it could
@@ -39,6 +39,7 @@ use horned_owl::model::{
     SubObjectPropertyExpression as SubOpe,
 };
 use horned_owl::ontology::set::SetOntology;
+use owl_dl_core::ontology::LeftOut;
 use owl_dl_core::rules::is_hidden_class_iri;
 use owl_dl_core::top_bottom_roles::{OWL_TOP_DATA_PROPERTY, OWL_TOP_OBJECT_PROPERTY};
 use owl_dl_core::{InternalOntology, OWL_NOTHING_IRI, OWL_THING_IRI};
@@ -133,6 +134,9 @@ pub(crate) struct Reduced<'a, A: ForIRI> {
     pub(crate) left_out: usize,
     /// `(A, B)`: a left-out axiom of `A` has the class name `B` in a filler.
     need: Vec<(&'a str, &'a str)>,
+    /// The `∃` in them, and the individuals.
+    existentials: usize,
+    individuals: HashSet<&'a str>,
 }
 
 /// The same, converted.
@@ -148,8 +152,13 @@ pub(crate) struct Converted<'a, A: ForIRI> {
 impl<'a, A: ForIRI> Reduced<'a, A> {
     /// Refused if no run could show which fillers have members.
     pub(crate) fn convert(self) -> Result<Converted<'a, A>, Refusal> {
-        let internal = owl_dl_core::convert::convert_ontology(&self.ontology)
+        let mut internal = owl_dl_core::convert::convert_ontology(&self.ontology)
             .map_err(|_| "the rest could not be converted")?;
+        let gone = |a: &&&str| internal.vocabulary.individual_id(a).is_none();
+        internal.left_out = LeftOut {
+            existentials: self.existentials,
+            individuals: self.individuals.iter().filter(gone).count(),
+        };
         let saturation_decides = saturation_decides_classes(&internal);
         // The fast path asks for no model.
         if !saturation_decides
@@ -527,8 +536,8 @@ struct Existential<'a, A: ForIRI> {
     roles: Vec<&'a Ope<A>>,
     /// The class names in fillers, `owl:Thing` left out.
     names: Vec<&'a Class<A>>,
-    /// Some filler is an individual.
-    individual: bool,
+    /// The individuals in fillers.
+    individuals: Vec<&'a Individual<A>>,
 }
 
 /// `A` and the parts of `E`, if the component has the right shape: `A` is a named class, and
@@ -551,7 +560,7 @@ fn existential<A: ForIRI>(component: &C<A>) -> Option<(&Class<A>, Existential<'_
     let mut out = Existential {
         roles: Vec::new(),
         names: Vec::new(),
-        individual: false,
+        individuals: Vec::new(),
     };
     let mut fillers = Vec::new();
     out.restriction(&ax.sup, &mut fillers)?;
@@ -563,7 +572,7 @@ fn existential<A: ForIRI>(component: &C<A>) -> Option<(&Class<A>, Existential<'_
                 if v.is_empty() || !v.iter().all(named) {
                     return None;
                 }
-                out.individual = true;
+                out.individuals.extend(v);
             }
             CE::ObjectIntersectionOf(_) => out.intersection(f, &mut fillers)?,
             // `restriction` refuses all but the first two.
@@ -597,10 +606,10 @@ impl<'a, A: ForIRI> Existential<'a, A> {
             }
             CE::ObjectHasValue {
                 ope,
-                i: Individual::Named(_),
+                i: i @ Individual::Named(_),
             } => {
                 self.roles.push(ope);
-                self.individual = true;
+                self.individuals.push(i);
                 Some(())
             }
             CE::ObjectHasValue {
@@ -687,6 +696,8 @@ pub(crate) fn reduce<A: ForIRI>(ontology: &SetOntology<A>) -> Result<Reduced<'_,
     let mut annotated: HashSet<&C<A>> = HashSet::new();
     let mut classes: HashSet<&Class<A>> = HashSet::new();
     let mut need: Vec<(&str, &str)> = Vec::new();
+    let mut existentials = 0;
+    let mut individuals: HashSet<&str> = HashSet::new();
     for (at, ac) in candidates {
         let Some((a, e)) = existential(&ac.component) else {
             continue;
@@ -695,9 +706,14 @@ pub(crate) fn reduce<A: ForIRI>(ontology: &SetOntology<A>) -> Result<Reduced<'_,
             left_out.push(at);
             if ac.ann.is_empty() {
                 plain += 1;
-            } else {
-                annotated.insert(&ac.component);
+                existentials += e.roles.len();
+            } else if annotated.insert(&ac.component) {
+                existentials += e.roles.len();
             }
+            individuals.extend(e.individuals.iter().filter_map(|i| match i {
+                Individual::Named(i) => Some(i.0.as_ref()),
+                Individual::Anonymous(_) => None,
+            }));
             classes.insert(a);
             classes.extend(&e.names);
             // Such a name is left out of the list of classes, and of the empty ones.
@@ -705,7 +721,7 @@ pub(crate) fn reduce<A: ForIRI>(ontology: &SetOntology<A>) -> Result<Reduced<'_,
                 return Err("a name of rustdl's own is used");
             }
             need.extend(e.names.iter().map(|b| (iri(a), iri(b))));
-        } else if e.individual {
+        } else if !e.individuals.is_empty() {
             // It stays, so it is a class axiom of the reduced ontology.
             return Err("a class axiom names an individual");
         }
@@ -738,6 +754,8 @@ pub(crate) fn reduce<A: ForIRI>(ontology: &SetOntology<A>) -> Result<Reduced<'_,
         ontology: kept,
         left_out: distinct,
         need,
+        existentials,
+        individuals,
     })
 }
 

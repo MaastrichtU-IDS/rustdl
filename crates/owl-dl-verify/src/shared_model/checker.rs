@@ -417,6 +417,26 @@ fn reserved(iri: &str) -> bool {
     RESERVED.iter().any(|p| iri.starts_with(p))
 }
 
+/// Axioms that [`Checker::read`] refuses whatever they contain.
+fn never_read<A: ForIRI>(component: &Component<A>) -> bool {
+    use Component as C;
+    matches!(
+        component,
+        C::Import(_)
+            | C::SameIndividual(_)
+            | C::HasKey(_)
+            | C::SubDataPropertyOf(_)
+            | C::EquivalentDataProperties(_)
+            | C::DisjointDataProperties(_)
+            | C::DataPropertyDomain(_)
+            | C::DataPropertyRange(_)
+            | C::FunctionalDataProperty(_)
+            | C::DatatypeDefinition(_)
+            | C::DataPropertyAssertion(_)
+            | C::NegativeDataPropertyAssertion(_)
+    )
+}
+
 impl Checker {
     /// Read the ontology, or refuse it.
     pub fn new<A: ForIRI>(source: &SetOntology<A>) -> Result<Self, Refusal> {
@@ -442,6 +462,11 @@ impl Checker {
         };
         // The source is a hash set: order it, so that every run numbers names alike.
         let mut components: Vec<&Component<A>> = source.iter().map(|c| &c.component).collect();
+        // Most ontologies that are refused have one of these. Say so before the sort, which can
+        // take seconds.
+        if let Some(refused) = components.iter().filter(|c| never_read(c)).min() {
+            out.read(refused)?;
+        }
         components.sort_unstable();
         // Only rules quantify over the declared individuals.
         let rules = components.iter().any(|c| matches!(c, Component::Rule(_)));

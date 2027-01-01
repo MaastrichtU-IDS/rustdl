@@ -679,10 +679,11 @@ def unencoded_chain_block_sats() -> int:
     ...
 
 def saturation_inverse_cuts() -> tuple[int, int]:
-    """How often `RUSTDL_SAT_INVERSE=1` stopped early in this process: at one of its bounds,
-    and at a deadline (see `saturation_inverse_cuts` in `rustdl classify --json`). What it
-    derived is entailed; more may follow from inverse roles. Cumulative over the process,
-    and `(0, 0)` without the flag."""
+    """How often the saturation's reasoning with inverse roles stopped early in this process: at
+    one of its bounds, and at a deadline. By default only classification and the consistency
+    check have it; `RUSTDL_SAT_INVERSE=1` turns it on for every query (see
+    `saturation_inverse_cuts` in `rustdl classify --json`). What it derived is entailed;
+    more may follow from inverse roles. Cumulative over the process, and `(0, 0)` with `RUSTDL_SAT_INVERSE=0`."""
     ...
 
 def saturation_union_cuts() -> tuple[int, int, int]:

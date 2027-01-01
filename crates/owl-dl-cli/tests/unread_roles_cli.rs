@@ -84,9 +84,11 @@ fn a_full_run_reports_its_own_counts() {
     let file = path.to_str().unwrap();
     // One context is not enough for the inverse role, so every saturation is cut.
     for env in [
-        vec![],
+        vec![("RUSTDL_SAT_INVERSE", "0")],
         vec![("RUSTDL_SAT_INVERSE", "1"), ("RUSTDL_SAT_INVERSE_MAX", "1")],
     ] {
+        // The model replaces the searches whose counts are compared.
+        let env = [env, vec![("RUSTDL_SHARED_MODEL", "0")]].concat();
         let off = json(false, &env, &["classify", "--json", file]);
         let mut on = json(true, &env, &["classify", "--json", file]);
         let what = on

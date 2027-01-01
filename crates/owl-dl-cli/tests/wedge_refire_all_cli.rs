@@ -22,6 +22,8 @@
 //! The helper removes every inherited `RUSTDL_*` variable.
 #![allow(clippy::unwrap_used)]
 
+mod early;
+
 use std::collections::BTreeSet;
 use std::process::Command;
 
@@ -40,12 +42,10 @@ fn classify_path(path: &std::path::Path, env: &[(&str, &str)]) -> serde_json::Va
             c.env_remove(k);
         }
     }
-    let out = c
-        .args(["classify", "--json", "--pair-timeout-ms", "1000"])
+    c.args(["classify", "--json", "--pair-timeout-ms", "1000"])
         .arg(path)
-        .envs(env.iter().copied())
-        .output()
-        .unwrap();
+        .envs(env.iter().copied());
+    let out = early::output(&mut c);
     serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
         panic!(
             "{}: {e}: {}",
@@ -113,6 +113,7 @@ fn the_default_matches_hermit() {
 /// `Sat` signals stay.
 #[test]
 fn with_the_guard_off_the_closure_still_finds_every_class() {
+    early::off();
     for &(dir, name) in FIXTURES {
         let v = classify(dir, name, &[("RUSTDL_WEDGE_EQUAL_PARENT_LABELS", "0")]);
         assert_eq!(unsat(&v), set(&["G2", "P", "PM", "Q", "X"]), "{name}: {v}");
@@ -318,6 +319,7 @@ SubClassOf(:T2 ObjectIntersectionOf(ObjectSomeValuesFrom(ObjectInverseOf(:witnes
 /// Check the cached and uncached paths against the same `HermiT` results.
 #[test]
 fn scoped_parent_guard_recovers_stacked_delivery() {
+    early::off();
     for refire in ["0", "1"] {
         for caches in ["1", "0"] {
             let flags = [
@@ -363,6 +365,7 @@ fn parent_guard_finishes_recursive_generators() {
                     cmd.env_remove(key);
                 }
             }
+            cmd.envs(early::vars().iter().copied());
             let mut child = cmd
                 .args([
                     "classify",

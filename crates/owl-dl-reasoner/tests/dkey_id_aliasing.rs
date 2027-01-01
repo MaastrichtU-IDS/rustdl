@@ -551,8 +551,10 @@ fn inert_declarations_reject_truncated_runs() {
     let onto = parse(
         "SubClassOf(:A :P)
          SubClassOf(:A ObjectUnionOf(:B :C))
-         EquivalentClasses(:D ObjectIntersectionOf(:P ObjectUnionOf(:B :C)))",
+         EquivalentClasses(:D ObjectIntersectionOf(:P ObjectUnionOf(:B :C)))
+         SubClassOf(:H ObjectHasValue(:r :i))",
     );
+    // `:H` keeps the shared model away, which would answer without a search to cut.
     assert_inert_declarations_are_inert("forced cut", &onto, |onto| {
         owl_dl_reasoner::classify_with_timeout(onto, Duration::ZERO)
     });

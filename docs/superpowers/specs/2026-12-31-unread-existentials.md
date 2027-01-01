@@ -89,7 +89,7 @@ in full, and the result and all its signals are those of that run. There are two
 1. **The EL saturation decides every class of `K`** (`saturation_decides_classes`): without its
    assertions `K` is in the EL fragment, it has no nominal, no data value needs reasoning by cases
    (`data_case_split_risk`), and nothing was cut. Then a class that is not reported empty has a member.
-2. **A checked model** (`RUSTDL_SHARED_MODEL=1`) **has a member of `B`**. The checker reads the axioms
+2. **A checked model** (`RUSTDL_SHARED_MODEL`, on by default) **has a member of `B`**. The checker reads the axioms
    of `K`, assertions included, so this needs no other condition.
 
 If neither can hold (`K` is not EL and the shared model is off), `O` is classified without a run on `K`.
@@ -297,6 +297,10 @@ in `classify_with_budget` only, if at least 300 distinct axioms go. Where it dif
   less time than today's only run. Python's `classify` is therefore unaffected by the flag
   unless it is called with `global_timeout_ms=0`, because of its default limit of 60 s.
 - An error in the run on `K` leads to the run on `O`.
+- Two limits follow the size of an ontology: the contexts of `RUSTDL_SAT_INVERSE` (classes and existential
+  facts) and those of the shared model (classes and individuals). `K` could reach one that `O` would
+  not. So `InternalOntology::left_out` keeps how many `∃` and individuals are gone, and both add it.
+  Both runs are inside the scope that turns the inverse contexts on.
 - After a full run the counters that the process keeps (`saturation_inverse_cuts`,
   `wedge_block_validation`, ...) are set back in the command line program, so `classify --json` reports
   those of the full run. In a library they are cumulative and stay so.

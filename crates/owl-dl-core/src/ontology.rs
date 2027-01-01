@@ -191,15 +191,27 @@ pub struct InternalOntology {
 
 /// What `RUSTDL_UNREAD_ROLES` left out of an ontology. Limits that follow the size of an ontology add
 /// it, so that the rest does not reach one where the whole would not. Zero otherwise.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LeftOut {
     /// Restrictions `∃r.F`, nested ones included.
     pub existentials: usize,
     /// Individuals that occur nowhere else.
     pub individuals: usize,
-    /// Whether a trusted model of the consistency wedge is checked on the main tableau. The whole
-    /// ontology may have got that check because of an axiom that was left out (#661).
-    pub check_consistency: bool,
+    /// When a trusted model of the consistency wedge is checked on the main tableau.
+    pub check_consistency: CheckConsistency,
+}
+
+/// When to check a model of the consistency wedge that would be trusted otherwise. The whole ontology
+/// may get that check because of an axiom that was left out (#661), and the rest must not claim less.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum CheckConsistency {
+    /// Not because of what was left out.
+    #[default]
+    No,
+    /// If a node of it is in one of these classes: `A` of the axioms `A ⊑ ∃r.F` left out. If none is,
+    /// those axioms do nothing in the wedge, which then makes the same graph of the whole.
+    IfPresent(std::sync::Arc<[ClassId]>),
+    Yes,
 }
 
 /// #645: one axiom the data-capacity fold rewrote.

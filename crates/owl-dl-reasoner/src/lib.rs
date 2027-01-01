@@ -4399,9 +4399,6 @@ pub(crate) fn classify_inconsistency_precheck_capturing(
     // Route 2: the ABox-seeded wedge (#89). Its deadline is kept: a `Stalled` wedge
     // hands what is left of it to the main tableau (#571).
     let wedge_deadline = route_deadline();
-    // `RUSTDL_UNREAD_ROLES`: what was left out could have made the wedge block.
-    let check_sat =
-        internal.left_out.check_consistency && wedge_consistency_verify_blocks_enabled();
     let wedge = classify_wedge_consistency(
         internal,
         wedge_deadline,
@@ -4410,8 +4407,13 @@ pub(crate) fn classify_inconsistency_precheck_capturing(
         capture,
     );
     let blocks = |c: &ConsistencyCache| c.blocks_rejected() > 0;
-    let check =
-        check_sat && wedge == Some(HyperResult::Sat) || wedge_cache.as_ref().is_some_and(blocks);
+    // `RUSTDL_UNREAD_ROLES`: what was left out could have made the wedge block. Set for a `Sat` only.
+    let left_out = |c: &ConsistencyCache| {
+        wedge_consistency_verify_blocks_enabled()
+            && c.left_out_applies
+                .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let check = (wedge_cache.as_ref()).is_some_and(|c| blocks(c) || left_out(c));
     match wedge {
         Some(HyperResult::Unsat) => return true,
         // #661: the wedge reached `Sat`, but its graph holds a non-equality block, so
@@ -9957,6 +9959,9 @@ pub(crate) struct ConsistencyCache {
     /// #896: what repairs may take ([`mod@crate::check_limit`]).
     check_time: Option<std::sync::Arc<owl_dl_tableau::check_time::CheckTime>>,
     check_unravelling: bool,
+    /// `RUSTDL_UNREAD_ROLES`: when to check a `Sat`, and whether that was so for the last one.
+    left_out: owl_dl_core::ontology::CheckConsistency,
+    left_out_applies: std::sync::atomic::AtomicBool,
     /// The deeper guarded pass found a candidate requiring #661 verification.
     /// Never a consistency verdict, and only valid for this exact input.
     retry_candidate: std::sync::OnceLock<()>,
@@ -10076,6 +10081,8 @@ impl ConsistencyCache {
             merge_churn_stops: std::sync::atomic::AtomicU64::new(0),
             refire_cut: std::sync::atomic::AtomicBool::new(false),
             blocks_rejected: std::sync::atomic::AtomicU64::new(0),
+            left_out: internal.left_out.check_consistency.clone(),
+            left_out_applies: std::sync::atomic::AtomicBool::new(false),
             invalid_model: std::sync::atomic::AtomicBool::new(false),
             distrust_invalid,
             repair_invalid,
@@ -10242,6 +10249,7 @@ impl ConsistencyCache {
             (verdict, scan_cut)
         };
         self.note_probe(&engine, verdict);
+        self.note_left_out(&engine, verdict);
         // #754: on a wide ABox, independent choices can consume the scan
         // allowance before the search reaches a leaf (8911). Retry once
         // from the original seed on a larger stack, sharing the initial
@@ -10318,6 +10326,27 @@ impl ConsistencyCache {
         #[cfg(test)]
         let invalid = invalid || invalid_model_tests::FORCE_INVALID.get();
         invalid && verdict == HyperResult::Sat
+    }
+
+    /// Whether an axiom that `RUSTDL_UNREAD_ROLES` left out would do something in this graph.
+    fn note_left_out(
+        &self,
+        engine: &owl_dl_tableau::hyper::HyperEngine<'_>,
+        verdict: owl_dl_tableau::hyper::HyperResult,
+    ) {
+        use owl_dl_core::ontology::CheckConsistency as Check;
+        if verdict != owl_dl_tableau::hyper::HyperResult::Sat {
+            return;
+        }
+        let applies = match &self.left_out {
+            Check::No => return,
+            Check::Yes => true,
+            Check::IfPresent(classes) => engine.has_member_of(classes),
+        };
+        (self.left_out_applies).store(applies, std::sync::atomic::Ordering::Relaxed);
+        if std::env::var_os("RUSTDL_TRACE").is_some() {
+            eprintln!("consistency wedge: a left-out axiom applies: {applies}");
+        }
     }
 
     /// [`Self::is_invalid_model`], remembered on the cache.
@@ -15727,6 +15756,9 @@ pub(crate) struct BlockingProfileCell {
     /// (`InternalOntology::nonsimple_out_of_profile > 0`), so a merge can give an edge a
     /// chain-`sup` role: no strict-first rerun and no chain-`sup` edge filter.
     out_of_profile: bool,
+    /// Anywhere blocking also under a deadline, as the regime has it: `RUSTDL_UNREAD_ROLES`
+    /// left axioms out, and an `∃r⁻` in them would have put the whole ontology in the regime.
+    anywhere: bool,
     /// Copies of the prepared pool that finished queries gave back, each cut to the
     /// prepared pool's length: a query needs its own copy to intern its test concept, and
     /// copying the whole pool cost more than many of the queries. At most one per query
@@ -15749,12 +15781,14 @@ impl BlockingProfileCell {
         nonsimple: Option<NonSimpleTableau>,
         out_of_profile: bool,
         irregular_chains: bool,
+        anywhere: bool,
     ) -> Self {
         Self {
             profile: std::sync::OnceLock::new(),
             nonsimple,
             irregular_chains,
             out_of_profile,
+            anywhere,
             spare_pools: std::sync::Mutex::default(),
         }
     }
@@ -16627,6 +16661,8 @@ impl PreparedOntology {
         // #712: the chain-`sup` edge filter runs only in profile (see
         // `TableauContext::set_chain_edge_filter`). Read before `internal` is replaced.
         let out_of_profile = internal.nonsimple_out_of_profile > 0;
+        let axioms_left_out =
+            internal.left_out.check_consistency != owl_dl_core::ontology::CheckConsistency::No;
         // #671 PR 4: the tableau reads the same encoded copy as the wedges.
         let num_roles = internal.vocabulary.num_roles();
         let irregular_chains = wedge_in.analysis().is_some_and(|a| !a.regular);
@@ -16712,6 +16748,7 @@ impl PreparedOntology {
                 nonsimple,
                 out_of_profile,
                 irregular_chains,
+                axioms_left_out,
             ),
         };
         prepared.report_blocking_regime();
@@ -18929,7 +18966,7 @@ where
         let anywhere = match std::env::var("RUSTDL_ANYWHERE_BLOCKING").as_deref() {
             Ok("1") => true,
             Ok("0") => false,
-            _ => deadline.is_none() || keep_unbounded_search,
+            _ => deadline.is_none() || keep_unbounded_search || blocking_profile.anywhere,
         };
         ctx.set_anywhere_blocking(anywhere);
         // Concrete-domain solver (P3): supply the DKey range side-map so the

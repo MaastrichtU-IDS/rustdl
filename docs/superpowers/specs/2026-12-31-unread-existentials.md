@@ -188,7 +188,10 @@ trusted consistency is right, see C4), so each signal of the run on `K` is true 
 - **The check of a wedge model (#661).** The wedge's `Sat` for the consistency is trusted, unless its graph has a
   node that is blocked by one with more labels; then the main tableau decides within 2 s. An axiom that is left
   out can be what makes that node (`B ⊑ ∃r.B` is the simplest). So the run on `O` could prove what the run on `K` only trusts.
-  Therefore in case 1 the main tableau is always asked about `K`, by the same code and with the same limit.
+  Therefore in case 1 the main tableau is asked about `K` too, by the same code and with the same limit, **if the
+  wedge's graph for `K` has a node in the class `A` of some left-out `A ⊑ E`**. If it has none, those axioms do
+  nothing in the wedge: it builds the same graph for `O`, and trusts it as well. The exception is a left-out
+  axiom that names an individual, since nominals change how the wedge blocks; then the main tableau is always asked.
   What it proves of `K` holds for `O`; it can also find that `K` is inconsistent, and then `O` is.
 - **`completeness_guaranteed`** is asked of the run on `K`. It may be true where the run on `O` says
   false, because what is left out was outside pure EL: correct, by the theorem.
@@ -349,15 +352,25 @@ Measured on the pool (default settings, one thread, busy host, one run each, lim
   They take 73 to 77 and 1.6 to 0.9 CPU-s; before, they were classified in full, in 119 and 2.1.
 - The 26 files would gain nothing. With the reduction the 23 that finish in 150 s took at least 640 instead of 480 CPU-s, three of them
   about twice as long: hence the threshold.
-- 425 finish with and without, all with the same content, in 2,704 instead of 3,632 CPU-s. Another 5 finish only
-  with the option: `7246` 10, `7507` 11, `345` 13, `15203` 34 and `4604` 141 CPU-s (that one is close to the
-  limit). Large gains among the 425: `8737` 237 to 32, `16744` 233 to 39, `955` 139 to 7, `14742` 140 to 7. Where
-  little is gained the scan and the copy show: `10125` 30 to 32 and, in one run, 36.
+- 424 finish with and without, all with the same content, in 2,594 instead of 3,677 CPU-s. Another 4 finish only
+  with the option: `7246` 10, `7507` 11, `345` 13 and `15203` 37 CPU-s. `4604` and `6952` take 130 to 145, close
+  to the limit, in both arms. Large gains among the 424: `8737` 257 to 36, `16744` 249 to 45, `955` 142 to 5,
+  `14742` 144 to 5.
 - `consistent` is the same in all, and no signal for it is weaker. In 17 files the check of `O` gave up
   (`consistency_undetermined`) and that of `K` did not, so the result says `relies_on_trusted_consistency`
-  instead. In 107 the result proves what the run on `O` trusts.
-- The main tableau's check of the consistency of `K` proves it in 69 of 321 files that were compared, for 8 CPU-s in
-  all. In 45 it does not end, and costs 1.1 CPU-s on average and at most 3.7. That is 4% of the time of all 321.
+  instead. In 21 a model proves what the run on `O` trusts.
+- *What made small gains a loss.* The first version always asked the main tableau about the consistency of `K` where
+  the saturation decides the classes, and copied `K`. In 12 files it was slower with the option for that (3 runs for each
+  arm, CPU-s without, with, and with but without that check): `12992` 1.0, 3.0, 0.9; `6223` 8.8, 10.6, 9.0;
+  `8787` 4.9, 5.8, 4.9; `751` 8.6, 10.2, 8.5; `2486` 18.6, 19.0, 16.9; `5475` 15.7, 17.6, 15.6; `1370` 7.9, 9.2, 7.8;
+  `7578` 15.3, 18.1, 15.1; `12528` 15.9, 18.3, 15.7; `10380` 16.8, 20.2, 17.1; `12351` 25.4, 29.4, 27.2;
+  `10125` 27.3, 30.4, 28.5. In the last two the copy counts as well (2.1 and 2.3).
+- The check is now made only if it could differ from what `O` gets. Of 390 files that stand, no left-out axiom applies in the
+  wedge's model in 121: trusted, as with `O` (the first version proved the consistency in 69 of these). In 18 one applies, the
+  main tableau gives up in all of them, and the run on `O` is no cheaper. The axioms of `K` are converted without a copy.
+  The 12 files and 5 more now take 230 instead of 256 CPU-s, none of them more than without the option, in no more memory.
+- Files that looked slower in the single run were repeated 3 times for each arm: all are within 3% but `12536` (2.3 to 2.7
+  CPU-s) and `5857` (76 to 79 or 81, for the second round). `12536` is refused, after a conversion for nothing.
 
 Random ontologies: 5,000 with assertions, `⊤ ⊑ A`, data that needs cases and pigeonholes, with pair limits
 of 1, 5 and 300 ms, with the default settings and without the two new ones. In 3,089 of them something is left out.
@@ -365,6 +378,7 @@ Nothing that HermiT does not entail, no miss under `completeness_guaranteed`, no
 signal for the consistency. (Without the check of #661 on `K` 49 of the first 2,568 trusted what the run on `O` proves.)
 In 11 of 16,128 comparisons with something left out a subsumption was missing, all with a limit of 1 or 5 ms; repeated,
 both arms gave the same answers. The final code was run again on the first 2,500 files, with the same outcome.
+So was the code that checks the consistency only where a left-out axiom applies.
 Hard pigeonhole files can take twice as long, for the second run.
 
 The scan of a refused file takes well under 1 s; with 3.4 million axioms (`12898`) about 1 CPU-s.
@@ -386,3 +400,19 @@ also about consistency (C4), and that a filler with a reserved name was never se
 The fourth found no wrong result, but runs on `K` that were bound to be discarded and went on for long:
 where the checker of the models refuses `K`, and where the saturation already knows an empty filler. It also asked for the
 reason of a full run, and why the consistency was trusted in the 49 random files.
+
+After the first run over the whole pool the check of the consistency of `K` was limited to the files where a left-out axiom
+applies, and the copy of `K` went.
+
+*What is decided once for the whole ontology.* The fifth review asked whether a left-out axiom could switch something in an
+engine as a whole, so that the run on `O` checks a `Sat` and the one on `K` does not. Nothing in the wedge: its clause
+`A -> ∃r.F` has one class in its body, so it is in none of the indexes that guard blocks (parent obligations, joint readers, guarded
+paths), and the two settings that read its head or its role cannot change, because they make `r` a read role: no individual
+may block if a `≤` counts an edge backwards (`compute_visible_nominals`), and a name that is a data and an object property
+(`ValueSort`). An individual in a filler is checked always. `K` can have other class ids, so another order of cases and another model, but
+that model is scanned for its own blocks, and without a member of `A` it is a graph for `O` as well.
+
+In the main tableau there is one: an `∃r⁻` anywhere puts an ontology in the blocking regime of #664, with anywhere blocking also under a
+deadline. Without it `K` was blocked only by ancestors, and in 2 of 700 random files that did not end in 2 s what takes `O` 0.04 s. `K`
+now has anywhere blocking there as well. The 18 ORE files where the main tableau gives up are another case: no inverse,
+no difference with anywhere blocking, and `O` is not decided by it either.

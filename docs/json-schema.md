@@ -120,7 +120,7 @@ checker of the models does not support, such as a data property domain.
 With a rest outside the EL fragment, a result with axioms left out rests on a
 checked model of the rest, so `relies_on_trusted_consistency` and `consistency_undetermined` are then `false` and
 `consistency_wedge_clauses_refused` and `_deferred` are 0. Inside it, the main tableau tries for up to 2 s
-(`RUSTDL_WEDGE_BLOCK_VERIFY_MS`) to prove the consistency, since a left-out axiom can be what makes the run on the whole
+(`RUSTDL_WEDGE_BLOCK_VERIFY_MS`) to prove the consistency if a left-out axiom could be what makes the run on the whole
 ontology do so.
 
 All other fields are about the ontology that was classified, except those about

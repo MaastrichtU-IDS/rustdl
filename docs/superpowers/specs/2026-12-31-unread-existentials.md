@@ -188,7 +188,10 @@ trusted consistency is right, see C4), so each signal of the run on `K` is true 
 - **The check of a wedge model (#661).** The wedge's `Sat` for the consistency is trusted, unless its graph has a
   node that is blocked by one with more labels; then the main tableau decides within 2 s. An axiom that is left
   out can be what makes that node (`B ⊑ ∃r.B` is the simplest). So the run on `O` could prove what the run on `K` only trusts.
-  Therefore in case 1 the main tableau is always asked about `K`, by the same code and with the same limit.
+  Therefore in case 1 the main tableau is asked about `K` too, by the same code and with the same limit, **if the
+  wedge's graph for `K` has a node in the class `A` of some left-out `A ⊑ E`**. If it has none, those axioms do
+  nothing in the wedge: it builds the same graph for `O`, and trusts it as well. The exception is a left-out
+  axiom that names an individual, since nominals change how the wedge blocks; then the main tableau is always asked.
   What it proves of `K` holds for `O`; it can also find that `K` is inconsistent, and then `O` is.
 - **`completeness_guaranteed`** is asked of the run on `K`. It may be true where the run on `O` says
   false, because what is left out was outside pure EL: correct, by the theorem.

@@ -54,7 +54,7 @@ use crate::shared_model::{Need, Source, shared_model_enabled};
 const OWL_BOTTOM_OBJECT_PROPERTY: &str = "http://www.w3.org/2002/07/owl#bottomObjectProperty";
 const RDFS_LITERAL: &str = "http://www.w3.org/2000/01/rdf-schema#Literal";
 
-/// Deeper class expressions than this refuse the reduction: the copy of the ontology is made by
+/// Deeper class expressions than this refuse the reduction: the copy for the checker of models is made by
 /// recursive code of `horned-owl` on the caller's stack.
 const MAX_DEPTH: usize = 100;
 
@@ -96,7 +96,7 @@ pub struct UnreadStats {
     pub put_back: usize,
     /// Why nothing was left out.
     pub not_used: Option<String>,
-    /// Time of the search for such axioms, and of the copy without them and its conversion.
+    /// Time of the search for such axioms, and of the conversion of the others.
     pub scan_ms: u64,
     /// What the runs before the last one added to the counts that this process keeps.
     #[doc(hidden)]

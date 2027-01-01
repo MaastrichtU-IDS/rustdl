@@ -17,8 +17,9 @@ All notable changes to rustdl are documented here. Format is based on
     engine follows inverse properties. All other commands work as before;
     `RUSTDL_SAT_INVERSE=1` turns it on for them too.
 
-  On 1,920 ORE files (60 s and 8 GB each), `classify` now answers 1,822 instead of 1,777, none is
-  lost, and the 1,777 take 7% less CPU in all. Some files take longer, up to twice as long in one case.
+  On 1,920 ORE files (60 s and 8 GB each), `classify` now answers 1,823 instead of 1,778, and the
+  1,777 that both answer take 8% less CPU in all. One file close to the limit ran out of time in that
+  run and finished in three repeats. Some files take longer, the worst one 16 instead of 10 seconds.
   `classify --saturation-only` can take much longer where inverse properties matter: on full Uberon
   454 instead of 54 CPU-seconds and 2.9 instead of 0.4 GB, and it finds 361 empty classes instead of
   none.

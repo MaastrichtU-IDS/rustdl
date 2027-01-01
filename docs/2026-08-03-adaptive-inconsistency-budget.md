@@ -401,3 +401,37 @@ the pre-check on chain-sparse ontologies (`ore_ont_1579`, `5295`, `13647`) and w
 budget levels and the threshold are unchanged. The costs this record's table quotes for other
 ontologies may also be stale for the same reason; re-measure with `examples/abox_precheck_probe.rs`
 before relying on one.
+
+## The wedge under this budget, and a second try (2027-01-01)
+
+The rule predicts the cost of the `ABox` saturation, but its budget also limits the consistency
+wedge. `ore_ont_8445` (inconsistent) gets 3,000 ms and its wedge needs 2.1–2.5 s on a free core;
+beside busy neighbours it was cut, and the ontology reported consistent. Of the other 52 ORE files
+that `classify` reports inconsistent, none needs more than a 24th of its budget.
+
+Of 72 undetermined ORE files whose wedge stalled, a fixed budget per route decides 4 at 3 s, 15 at
+12 s, 30 at 30 s and 36 at 60 s, for 544, 1,201, 2,244 and 3,606 CPU-s. All are consistent. So the
+budget is unchanged, and a wedge that it cut runs once more after the classification, for half of the
+time taken until then and at most 12 s (`RUSTDL_CLASSIFY_INCONSISTENCY_RETRY`). Not where the `ABox`
+saturation was cut too: a second try decided none of those 13 files.
+
+After "consistent" the second try checks data values as an uncut pre-check is followed by: those
+checks start only from a trusted `Sat`, which the cut wedge did not give. A command has one second
+try, after the last of its classifications: the tiers of a complex `DisjointClasses`, or a reduced
+and a full run of `RUSTDL_UNREAD_ROLES`, share it, and it does not use up a tier's own 30 s. Its
+share is of the time since the command began classifying, the reduced run included.
+
+With two tiers the second try runs on the full clauses, if their run finished. They entail what the
+weaker ones do, but are harder, so an inconsistency that the weaker clauses alone would show in the
+time can be missed. Consistency is then reported as undetermined, as without a second try.
+
+Every command that classifies has it:
+
+- `realize` runs it after the instance probes, whose time counts for its share. An inconsistency is
+  then the error it is elsewhere. `realize` has no signal for an undetermined consistency.
+- `disjoint`, `diagnose`, `report` and the incremental session run it with their classification. What
+  they do next is wrong, or explains the wrong thing, if the ontology is inconsistent.
+
+The limit is soft. Building the clauses and the indexes, and the first step of the saturation, do not
+look at the clock: on a core shared with others a second try took 4.0 of its 2.8 s, and 3.8 of 1.3 s.
+A deadline there would have to go through the clausifier, for a part that is a small share of the run.

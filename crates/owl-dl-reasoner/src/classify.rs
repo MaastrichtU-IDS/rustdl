@@ -28,6 +28,7 @@ use owl_dl_core::{
 };
 use owl_dl_saturation::saturate;
 
+use crate::second_try::{PRECHECK_CUT, PrecheckCut, Started, settled, with_second_try};
 use crate::{PreparedOntology, ReasonError};
 
 /// `(i, j, entailed, used_saturation, timed_out, depth_capped)` — one entry per
@@ -1398,6 +1399,46 @@ impl ClassificationStats {
         }
     }
 
+    fn consistency_wedge_gaps(&self) -> (usize, usize) {
+        (
+            self.consistency_wedge_clauses_refused,
+            self.consistency_wedge_clauses_deferred,
+        )
+    }
+
+    /// Whether consistency rests on a trusted model after a second try of the pre-check that says
+    /// what `self` does, and a run that said `trusted`. `verified`: see [`PrecheckCut`].
+    pub(crate) fn trusted_after(
+        &self,
+        trusted: bool,
+        verified: bool,
+        internal: &InternalOntology,
+    ) -> bool {
+        if verified {
+            crate::consistent_needs_cases(internal) && !self.consistency_undetermined
+        } else {
+            self.relies_on_trusted_consistency || trusted
+        }
+    }
+
+    /// Take over what `decided`, a run whose pre-check was not cut, says about consistency. What
+    /// the consistency probe of this run left open stays so.
+    fn take_consistency_from(&mut self, decided: &Self) {
+        self.consistency_probe_admitted |= decided.consistency_probe_admitted;
+        self.consistency_probe_gave_up |= decided.consistency_probe_gave_up;
+        self.consistency_undetermined =
+            decided.consistency_undetermined || self.consistency_probe_gave_up;
+        self.relies_on_trusted_consistency = decided.relies_on_trusted_consistency;
+        self.consistency_wedge_clauses_refused = decided.consistency_wedge_clauses_refused;
+        self.consistency_wedge_clauses_deferred = decided.consistency_wedge_clauses_deferred;
+        self.string_check_incomplete =
+            (self.string_check_incomplete).max(decided.string_check_incomplete);
+        self.wedge_refire_cut |= decided.wedge_refire_cut;
+        self.consistency_wedge_stalled = decided.consistency_wedge_stalled;
+        self.consistency_wedge_merge_churn_stops = decided.consistency_wedge_merge_churn_stops;
+        self.stalled_wedge_fallback = decided.stalled_wedge_fallback;
+    }
+
     /// #558: store the trusted consistency wedge's gaps, masked to 0 when
     /// consistency does not rest on that wedge (set `relies_on_trusted_consistency`
     /// first).
@@ -1868,6 +1909,66 @@ impl Classification {
         }
     }
 
+    /// A consistent ontology without classes.
+    pub(crate) fn blank() -> Self {
+        let fragment = FragmentClassification::OutOfFragment;
+        let mut c = classify_inconsistent(Vec::new(), HashMap::new(), fragment);
+        c.stats.inconsistent = false;
+        c
+    }
+
+    /// The result for an inconsistent `internal`.
+    pub(crate) fn inconsistent(internal: &InternalOntology) -> Self {
+        let classes = ReportedClasses::collect(internal).iris().to_vec();
+        let index = classes.iter().cloned().zip(0..).collect();
+        let mut c = classify_inconsistent(classes, index, analyze_fragment(internal));
+        c.stats.shared_model = Some(crate::shared_model::not_asked());
+        c
+    }
+
+    /// `self`, or that of an inconsistent ontology, after a second try of the pre-check found
+    /// a wedge model ([`crate::data_check_after_sat`]).
+    pub(crate) fn with_data_check(
+        mut self,
+        internal: &InternalOntology,
+        closure: &owl_dl_saturation::Subsumers,
+        global_deadline: Option<Instant>,
+    ) -> Self {
+        let (data, probe) = crate::data_check_after_sat(internal, closure, global_deadline);
+        self.stats.consistency_probe_admitted |= probe;
+        if data == crate::FastPathDataVerify::Inconsistent {
+            return Self::inconsistent(internal);
+        }
+        apply_fast_path_data_verify(&mut self, data);
+        self
+    }
+
+    /// The result after a second try of the pre-check that decided, as `late` says.
+    /// `verified`: see [`PrecheckCut`].
+    pub(crate) fn after_second_try(
+        mut self,
+        late: Self,
+        verified: bool,
+        internal: &InternalOntology,
+    ) -> Self {
+        if late.stats.inconsistent {
+            return late;
+        }
+        let trusted = self.stats.relies_on_trusted_consistency;
+        let gaps = self.stats.consistency_wedge_gaps();
+        self.stats.take_consistency_from(&late.stats);
+        self.stats.relies_on_trusted_consistency =
+            self.stats.trusted_after(trusted, verified, internal);
+        let new = late.stats.consistency_wedge_gaps();
+        self.stats
+            .set_consistency_wedge_gaps((gaps.0.max(new.0), gaps.1.max(new.1)));
+        self
+    }
+
+    pub(crate) fn without_shared_model(&mut self) {
+        self.stats.shared_model = None;
+    }
+
     /// A model of every axiom was checked: nothing rests on the consistency wedge.
     pub(crate) fn consistency_is_proved(&mut self) {
         self.stats.relies_on_trusted_consistency = false;
@@ -1955,7 +2056,7 @@ pub fn classify<A: ForIRI>(ontology: &SetOntology<A>) -> Result<Classification, 
     let _on = owl_dl_saturation::InverseByDefault::enter(true);
     let internal = convert_ontology(ontology)?;
     let source = crate::shared_model::Source::new(ontology);
-    classify_top_down_source(&internal, source.as_ref(), None, None)
+    classify_top_down_source(&internal, source.as_ref(), None, None, Some(Instant::now()))
 }
 
 /// Like [`classify`] but each pairwise tableau query is bounded by
@@ -1973,7 +2074,13 @@ pub fn classify_with_timeout<A: ForIRI>(
     let _on = owl_dl_saturation::InverseByDefault::enter(true);
     let internal = convert_ontology(ontology)?;
     let source = crate::shared_model::Source::new(ontology);
-    classify_top_down_source(&internal, source.as_ref(), Some(per_pair_timeout), None)
+    classify_top_down_source(
+        &internal,
+        source.as_ref(),
+        Some(per_pair_timeout),
+        None,
+        Some(Instant::now()),
+    )
 }
 
 /// Classify under a single GLOBAL wall-clock budget: the whole run shares
@@ -1997,7 +2104,13 @@ pub fn classify_with_global_deadline<A: ForIRI>(
     let internal = convert_ontology(ontology)?;
     let source = crate::shared_model::Source::new(ontology);
     let deadline = budget_origin(t0, budget) + budget;
-    classify_top_down_source(&internal, source.as_ref(), None, Some(deadline))
+    classify_top_down_source(
+        &internal,
+        source.as_ref(),
+        None,
+        Some(deadline),
+        Some(Instant::now()),
+    )
 }
 
 /// Where a global budget's clock starts.
@@ -2189,8 +2302,9 @@ pub fn classify_with_budget<A: ForIRI>(
     global_budget: Option<std::time::Duration>,
 ) -> Result<Classification, ReasonError> {
     let _on = owl_dl_saturation::InverseByDefault::enter(true);
+    let began = Instant::now();
     if !crate::unread::unread_roles_enabled() {
-        return classify_source(ontology, per_pair_timeout, global_budget);
+        return classify_source(ontology, per_pair_timeout, global_budget, began);
     }
     let (c, unread) = if global_budget.is_some() {
         // A run on the whole ontology after one on the reduced one has less of a global budget left
@@ -2201,22 +2315,24 @@ pub fn classify_with_budget<A: ForIRI>(
         )
     } else {
         crate::unread::classify(ontology, |internal, source| {
-            classify_top_down_source(internal, Some(source), per_pair_timeout, None)
+            // If consistency stays undetermined, the whole ontology is classified.
+            classify_top_down_source(internal, Some(source), per_pair_timeout, None, None)
         })
     };
     let mut c = match c {
         Some(c) => c,
-        None => classify_source(ontology, per_pair_timeout, global_budget)?,
+        None => classify_source(ontology, per_pair_timeout, global_budget, began)?,
     };
     c.stats.unread = Some(unread);
     Ok(c)
 }
 
-/// [`classify_with_budget`] on the axioms as they are.
-fn classify_source<A: ForIRI>(
+/// [`classify_with_budget`], which `began` then, on the axioms as they are.
+pub(crate) fn classify_source<A: ForIRI>(
     ontology: &SetOntology<A>,
     per_pair_timeout: Option<std::time::Duration>,
     global_budget: Option<std::time::Duration>,
+    began: Instant,
 ) -> Result<Classification, ReasonError> {
     let t0 = Instant::now();
     // #162: in hard mode conversion is held to the budget too. A cut conversion
@@ -2249,6 +2365,7 @@ fn classify_source<A: ForIRI>(
         source.as_ref(),
         per_pair_timeout,
         global_deadline,
+        Some(began),
     )?;
     c.stats.prep_unbounded_budget_spent = budget_spent;
     if conversion_cut {
@@ -2428,17 +2545,20 @@ pub(crate) fn classify_internal_with_timeout(
     internal: &InternalOntology,
     per_pair_timeout: Option<std::time::Duration>,
 ) -> Result<Classification, ReasonError> {
-    with_classify_stats(internal, || {
-        classify_internal_with_timeout_impl(internal, per_pair_timeout)
+    with_second_try(internal, None, || {
+        with_classify_stats(internal, || {
+            classify_internal_with_timeout_impl(internal, per_pair_timeout)
+        })
     })
 }
 
 /// Both drivers collect the same per-call consistency signals, including
-/// when the classifier returns early.
-fn with_classify_stats(
+/// when the classifier returns early. Also whether the clock cut the pre-check, so that the
+/// caller can give it a second try.
+pub(crate) fn with_classify_stats(
     internal: &InternalOntology,
     classify: impl FnOnce() -> Result<Classification, ReasonError>,
-) -> Result<Classification, ReasonError> {
+) -> Result<(Classification, Option<PrecheckCut>), ReasonError> {
     // #792: while waiting for parallel work, a rayon worker can run another
     // classify on the same thread. Restore the caller even on error or unwind.
     struct Saved {
@@ -2446,6 +2566,7 @@ fn with_classify_stats(
         trusted: bool,
         report: crate::ConsistencyWedgeReport,
         gaps: (usize, usize),
+        cut: Option<PrecheckCut>,
     }
     impl Drop for Saved {
         fn drop(&mut self) {
@@ -2453,6 +2574,7 @@ fn with_classify_stats(
             crate::CONSISTENCY_TRUSTED_WEDGE.set(self.trusted);
             crate::CONSISTENCY_WEDGE_REPORT.set(self.report);
             crate::CONSISTENCY_TRUSTED_GAPS.set(self.gaps);
+            PRECHECK_CUT.set(self.cut);
         }
     }
     let _saved = Saved {
@@ -2460,6 +2582,7 @@ fn with_classify_stats(
         trusted: crate::take_consistency_trusted_wedge(),
         report: crate::take_consistency_wedge_report(),
         gaps: crate::take_consistency_trusted_gaps(),
+        cut: PRECHECK_CUT.take(),
     };
     let _limit = crate::case_split_limit::run();
     let (c, sci) = crate::with_string_check_scope(classify);
@@ -2491,7 +2614,8 @@ fn with_classify_stats(
     c.stats.stalled_wedge_fallback = wedge.fallback;
     c.stats
         .set_consistency_wedge_gaps(crate::take_consistency_trusted_gaps());
-    Ok(c)
+    let cut = PRECHECK_CUT.take().filter(|_| !c.stats.inconsistent);
+    Ok((c, cut))
 }
 
 /// Fold one probe's worker-local [`ClassificationStats`] into the run's
@@ -4797,7 +4921,7 @@ pub fn classify_top_down<A: ForIRI>(
     let _on = owl_dl_saturation::InverseByDefault::enter(true);
     let internal = convert_ontology(ontology)?;
     let source = crate::shared_model::Source::new(ontology);
-    classify_top_down_source(&internal, source.as_ref(), None, None)
+    classify_top_down_source(&internal, source.as_ref(), None, None, Some(Instant::now()))
 }
 
 /// Top-down classifier with an optional per-pair tableau timeout
@@ -4813,7 +4937,13 @@ pub fn classify_top_down_with_timeout<A: ForIRI>(
     let _on = owl_dl_saturation::InverseByDefault::enter(true);
     let internal = convert_ontology(ontology)?;
     let source = crate::shared_model::Source::new(ontology);
-    classify_top_down_source(&internal, source.as_ref(), Some(per_pair_timeout), None)
+    classify_top_down_source(
+        &internal,
+        source.as_ref(),
+        Some(per_pair_timeout),
+        None,
+        Some(Instant::now()),
+    )
 }
 
 /// Returns true iff the ontology contains any `ABox` axiom. Cheap
@@ -5214,19 +5344,32 @@ pub(crate) fn classify_top_down_internal(
     per_pair_timeout: Option<std::time::Duration>,
     global_deadline: Option<Instant>,
 ) -> Result<Classification, ReasonError> {
-    classify_top_down_source(internal, None, per_pair_timeout, global_deadline)
+    classify_top_down_source(
+        internal,
+        None,
+        per_pair_timeout,
+        global_deadline,
+        Some(Instant::now()),
+    )
 }
 
 /// [`classify_top_down_internal`] with the ontology that `internal` was converted from, for
-/// the callers that have it (`RUSTDL_SHARED_MODEL`, see [`crate::shared_model`]).
+/// the callers that have it (`RUSTDL_SHARED_MODEL`, see [`crate::shared_model`]). `began`: when
+/// the command did, which may have a second try now ([`mod@crate::second_try`]). `None` if another
+/// run follows where this one leaves consistency undetermined.
 fn classify_top_down_source(
     internal: &InternalOntology,
     source: Option<&crate::shared_model::Source<'_>>,
     per_pair_timeout: Option<std::time::Duration>,
     global_deadline: Option<Instant>,
+    began: Option<Instant>,
 ) -> Result<Classification, ReasonError> {
-    let mut c = classify_top_down_tiers(internal, source, per_pair_timeout, global_deadline)?;
-    c.stats.shared_model = source.and_then(crate::shared_model::Source::stats);
+    let mut c =
+        classify_top_down_tiers(internal, source, per_pair_timeout, global_deadline, began)?;
+    // A second try that found an inconsistency has set its own.
+    let late = c.stats.shared_model.take();
+    c.stats.shared_model =
+        (source.and_then(crate::shared_model::Source::stats)).map(|asked| late.unwrap_or(asked));
     Ok(c)
 }
 
@@ -5235,20 +5378,27 @@ fn classify_top_down_tiers(
     source: Option<&crate::shared_model::Source<'_>>,
     per_pair_timeout: Option<std::time::Duration>,
     global_deadline: Option<Instant>,
+    began: Option<Instant>,
 ) -> Result<Classification, ReasonError> {
+    let started = began.map(Started::since);
+    let settled = |run, internal: &InternalOntology| match &started {
+        Some(started) => settled(run, internal, started, global_deadline),
+        None => run.0,
+    };
     // One for both runs: what the first has no time for, the second does not try.
     let _inverse = owl_dl_saturation::InverseDeadline::enter(global_deadline);
     let Some((weak, full)) = crate::complex_disjoint::tiers(internal) else {
-        return classify_top_down_internal_capturing(
+        let run = classify_top_down_internal_capturing(
             internal,
             source,
             per_pair_timeout,
             global_deadline,
             None,
-        );
+        )?;
+        return Ok(settled(run, internal));
     };
     // #613: the weaker clause set first, with the caller's budgets: main's answers.
-    let w = classify_top_down_internal_capturing(
+    let (w, w_cut) = classify_top_down_internal_capturing(
         &weak,
         source,
         per_pair_timeout,
@@ -5260,19 +5410,25 @@ fn classify_top_down_tiers(
     }
     // Then the full clause set under its own budget, inside the caller's deadline.
     let Some(f_deadline) = crate::complex_disjoint::full_run_deadline(global_deadline) else {
-        let mut w = w;
-        w.stats.complex_disjoint_unverified = 1;
+        let mut w = settled((w, w_cut), &weak);
+        w.stats.complex_disjoint_unverified = usize::from(!w.stats.inconsistent);
         return Ok(w);
     };
     // A full tier that fails (an internal limit) must not discard the weaker
     // tier's answer: keep it, counted.
-    if let Ok(f) = classify_top_down_internal_capturing(
+    if let Ok(run) = classify_top_down_internal_capturing(
         &full,
         source,
         per_pair_timeout,
         Some(f_deadline),
         None,
     ) {
+        let f = settled(run, &full);
+        let mut w = w;
+        if w_cut.is_some() && !f.stats.consistency_undetermined {
+            // What satisfies the full clause set satisfies the weaker one.
+            w.stats.take_consistency_from(&f.stats);
+        }
         let requirements = if w.unsatisfiable_idxs.is_empty() && f.unsatisfiable_idxs.is_empty() {
             HashMap::new()
         } else {
@@ -5280,8 +5436,10 @@ fn classify_top_down_tiers(
         };
         return Ok(merge_complex_disjoint_tiers(w, f, requirements));
     }
-    let mut w = w;
-    w.stats.complex_disjoint_unverified = w.stats.complex_disjoint_unverified.max(1);
+    let mut w = settled((w, w_cut), &weak);
+    if !w.stats.inconsistent {
+        w.stats.complex_disjoint_unverified = w.stats.complex_disjoint_unverified.max(1);
+    }
     Ok(w)
 }
 
@@ -5491,7 +5649,7 @@ pub(crate) fn classify_top_down_internal_capturing(
     per_pair_timeout: Option<std::time::Duration>,
     global_deadline: Option<Instant>,
     capture: Option<&mut Option<crate::WedgeWitness>>,
-) -> Result<Classification, ReasonError> {
+) -> Result<(Classification, Option<PrecheckCut>), ReasonError> {
     // Opt-in census diagnostic for the CB Horn-ELHI gate (milestone 1 —
     // deliberately the gate's ONLY caller; nothing dispatches on it). stderr,
     // unbuffered, printed BEFORE any classification work so a `timeout`-killed
@@ -5565,10 +5723,15 @@ fn classify_beside_rules(
         let _passed = passed.then(crate::case_split_limit::passed);
         plain()?
     };
+    // A model of the rest need not satisfy the rules.
+    crate::set_consistency_verified(false);
     if trusted {
         crate::mark_consistency_trusted_wedge();
     }
-    c.stats.consistency_probe_gave_up |= undetermined || data == crate::FastPathDataVerify::GaveUp;
+    if undetermined {
+        crate::mark_consistency_undetermined();
+    }
+    c.stats.consistency_probe_gave_up |= data == crate::FastPathDataVerify::GaveUp;
     Ok(c)
 }
 
@@ -8646,10 +8809,10 @@ mod tests {
                     Ok(result)
                 })
                 .expect("outer classification");
-                assert!(outer.stats.consistency_undetermined);
-                assert!(outer.stats.relies_on_trusted_consistency);
-                assert_eq!(outer.stats.consistency_wedge_clauses_deferred, 3);
-                assert_eq!(outer.stats.consistency_wedge_merge_churn_stops, 4);
+                assert!(outer.0.stats.consistency_undetermined);
+                assert!(outer.0.stats.relies_on_trusted_consistency);
+                assert_eq!(outer.0.stats.consistency_wedge_clauses_deferred, 3);
+                assert_eq!(outer.0.stats.consistency_wedge_merge_churn_stops, 4);
             }
         });
     }
@@ -8753,7 +8916,7 @@ EquivalentClasses(:C1 ObjectSomeValuesFrom(:r0 :C4))
                 Ok(result)
             })
             .expect("classification");
-            let stats = result.stats;
+            let stats = result.0.stats;
             assert!(stats.consistency_probe_admitted);
             assert_eq!(stats.consistency_probe_gave_up, check.is_none());
             assert_eq!(stats.consistency_undetermined, check.is_none());

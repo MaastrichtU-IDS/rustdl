@@ -2929,12 +2929,34 @@ fn push_neighbour_readers<S: ClauseIndexSink>(
 /// call [`HyperEngine::with_sub_roles`] afterwards to rebuild with symmetry.
 #[must_use]
 pub fn build_clause_indexes(clauses: &[DlClause], sym: Option<&RoleHierarchy>) -> ClauseIndexes {
-    let mut ix = ClauseIndexes::default();
+    let mut ix = ClauseIndexes {
+        match_plans: Vec::with_capacity(clauses.len()),
+        ..ClauseIndexes::default()
+    };
     for (ci, cl) in clauses.iter().enumerate() {
         index_one_clause(&mut ix, ci, cl, sym);
     }
     ix.built_len = clauses.len();
     ix
+}
+
+/// What [`HyperEngine::new_seeded_shared`] reads off its clauses, built once for all
+/// engines over them.
+#[derive(Debug)]
+pub struct SeededIndexes {
+    clauses: std::sync::Arc<ClauseIndexes>,
+    disjoint_pairs: std::sync::Arc<DisjointPairs>,
+}
+
+impl SeededIndexes {
+    /// The indexes of `clauses` under `hierarchy`.
+    #[must_use]
+    pub fn build(clauses: &[DlClause], hierarchy: Option<&RoleHierarchy>) -> Self {
+        Self {
+            clauses: std::sync::Arc::new(build_clause_indexes(clauses, hierarchy)),
+            disjoint_pairs: std::sync::Arc::new(build_disjoint_pairs(clauses)),
+        }
+    }
 }
 
 /// Append ONE extra clause's entries (logical id `ci`) to an already-built
@@ -7876,6 +7898,28 @@ impl<'c> HyperEngine<'c> {
     /// `decide`, not by `merge`'s return.
     #[must_use]
     pub fn new_seeded(clauses: &'c [DlClause], seed: &AboxSeed) -> Self {
+        Self::new_seeded_with(clauses, seed, &SeededIndexes::build(clauses, None))
+    }
+
+    /// [`Self::new_seeded`] on indexes built before, so that engines over the same
+    /// clauses share them. `indexes` must be [`SeededIndexes::build`] of `clauses` and
+    /// `hierarchy`, which the engine then has: do not call [`Self::with_sub_roles`] on it.
+    #[must_use]
+    pub fn new_seeded_shared(
+        clauses: &'c [DlClause],
+        seed: &AboxSeed,
+        indexes: &SeededIndexes,
+        hierarchy: RoleHierarchy,
+    ) -> Self {
+        if seed.num_individuals == 0 {
+            // A single root, with indexes of its own.
+            return Self::new_seeded(clauses, seed).with_sub_roles(hierarchy);
+        }
+        Self::new_seeded_with(clauses, seed, indexes).with_sub_roles_keep_index(hierarchy)
+    }
+
+    fn new_seeded_with(clauses: &'c [DlClause], seed: &AboxSeed, indexes: &SeededIndexes) -> Self {
+        debug_assert_eq!(indexes.clauses.built_len, clauses.len());
         let n = seed.num_individuals as usize;
         if n == 0 {
             // Degenerate: no individuals. Fall back to a single root so
@@ -7902,7 +7946,7 @@ impl<'c> HyperEngine<'c> {
             clauses,
             extra_clauses: &[],
             nn_scratch: std::cell::RefCell::default(),
-            disjoint_pairs: std::sync::Arc::new(build_disjoint_pairs(clauses)),
+            disjoint_pairs: std::sync::Arc::clone(&indexes.disjoint_pairs),
             value_disjoint: None,
             value_sort: std::sync::Arc::default(),
             nodes: Nodes::from(nodes),
@@ -7915,7 +7959,7 @@ impl<'c> HyperEngine<'c> {
             partition_steps: 0,
             partition_deadline_hit: false,
             partition_stall_stop: crate::wedge_partition_stall_stop_enabled(),
-            indexes: std::sync::Arc::new(build_clause_indexes(clauses, None)),
+            indexes: std::sync::Arc::clone(&indexes.clauses),
             extra_indexes: ClauseIndexDelta::default(),
             worklist: Vec::new(),
             representative,
@@ -15014,6 +15058,59 @@ mod tests {
             HyperResult::Unsat,
             "Different(a,b)+Same(a,b) seeded ABox should be Unsat"
         );
+    }
+
+    /// Engines on shared indexes read the hierarchy as one with its own indexes does: here
+    /// the last clause matches at individual 1 once individual 0 has its class, which comes
+    /// late, and over an edge that only symmetry turns round.
+    #[test]
+    fn new_seeded_shared_answers_as_an_engine_with_its_own_indexes() {
+        let p = Role::named(owl_dl_core::ir::RoleId::new(0));
+        let step = |from, to| DlClause {
+            body: vec![Atom::Class(cls(from), X)],
+            head: vec![Atom::Class(cls(to), X)],
+        };
+        let (nominal_0, nominal_1) = (5, 6);
+        let clauses = vec![
+            step(nominal_1, 0),
+            step(nominal_0, 1),
+            step(1, 2),
+            step(2, 3),
+            step(3, 4),
+            DlClause {
+                body: vec![
+                    Atom::Class(cls(0), X),
+                    Atom::Role(p, X, 1),
+                    Atom::Class(cls(4), 1),
+                ],
+                head: vec![],
+            },
+        ];
+        let seed = AboxSeed {
+            num_individuals: 2,
+            nominal_base: nominal_0,
+            property_assertions: vec![(0, p, 1)],
+            same_pairs: vec![],
+        };
+        for (symmetric, expected) in [(false, HyperResult::Sat), (true, HyperResult::Unsat)] {
+            let hierarchy = || {
+                let mut roles = owl_dl_core::RoleHierarchyBuilder::with_roles(1);
+                if symmetric {
+                    roles.mark_symmetric(p.role_id());
+                }
+                roles.build()
+            };
+            let indexes = SeededIndexes::build(&clauses, Some(&hierarchy()));
+            let own = HyperEngine::new_seeded(&clauses, &seed).with_sub_roles(hierarchy());
+            let engines = [
+                own,
+                HyperEngine::new_seeded_shared(&clauses, &seed, &indexes, hierarchy()),
+                HyperEngine::new_seeded_shared(&clauses, &seed, &indexes, hierarchy()),
+            ];
+            for engine in engines {
+                assert_eq!(engine.with_nominals(nominal_0, 2).decide(64), expected);
+            }
+        }
     }
 
     /// Same disjointness clause but NO `SameIndividual` merge: the two

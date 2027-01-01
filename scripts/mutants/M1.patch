@@ -10,7 +10,7 @@ diff --git a/crates/owl-dl-reasoner/src/lib.rs b/crates/owl-dl-reasoner/src/lib.
 index a54711c9..0bd4c597 100644
 --- a/crates/owl-dl-reasoner/src/lib.rs
 +++ b/crates/owl-dl-reasoner/src/lib.rs
-@@ -3402,6 +3402,21 @@ pub(crate) fn classify_inconsistency_precheck(
+@@ -4375,6 +4375,21 @@ fn consistency_routes(
      if closure.globally_inconsistent() || closure.top_is_unsat() {
          return true;
      }
@@ -29,6 +29,6 @@ index a54711c9..0bd4c597 100644
 +            return true;
 +        }
 +    }
-     let own_ms = classify_inconsistency_budget_ms(internal);
-     // A route's deadline, computed when the route starts.
-     let route_deadline = || {
+     #[cfg(test)]
+     if second_try::tests::cut_by_force() {
+         return false;

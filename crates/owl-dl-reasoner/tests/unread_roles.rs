@@ -62,9 +62,21 @@ const MODEL: (&str, &str) = ("RUSTDL_SHARED_MODEL", "1");
 const NO_MODEL: (&str, &str) = ("RUSTDL_SHARED_MODEL", "0");
 const ANY: (&str, &str) = ("RUSTDL_UNREAD_ROLES_MIN", "1");
 
+/// The limits that are short by default, so that an answer does not depend on the load of the
+/// machine. What a test sets itself comes after these.
+const AMPLE: [(&str, &str); 7] = [
+    ("RUSTDL_CLASSIFY_INCONSISTENCY_MS", "600000"),
+    ("RUSTDL_CLASSIFY_CONSISTENCY_PROBE_MS", "600000"),
+    ("RUSTDL_CLASSIFY_DERIVED_SAME_MS", "600000"),
+    ("RUSTDL_CONSISTENCY_DATA_COUNTING_VERIFY_MS", "600000"),
+    ("RUSTDL_LABEL_CACHE_TIMEOUT_MS", "600000"),
+    ("RUSTDL_WEDGE_BLOCK_VERIFY_MS", "600000"),
+    ("RUSTDL_WEDGE_RECHECK_MS", "600000"),
+];
+
 fn classify(body: &str, vars: &[(&str, &str)]) -> Classification {
     let onto = parse(body);
-    with_env(vars, || {
+    with_env(&[&AMPLE[..], vars].concat(), || {
         classify_with_budget(&onto, PAIR, None).expect("classify")
     })
 }
@@ -454,7 +466,10 @@ fn an_empty_filler_that_needs_a_search_keeps_all_axioms() {
 #[test]
 fn an_undetermined_consistency_takes_the_full_run() {
     let hard = pigeons(7, |places| format!("ClassAssertion({places} :a)"));
-    let body = format!("{RB} ClassAssertion(:A :b) {hard}");
+    // One axiom with 45,000 clauses: without it a fast machine ends the check in 1 ms.
+    let wide: Vec<String> = (0..300).map(|i| format!(":V{i}")).collect();
+    let wide = format!("DisjointClasses({})", wide.join(" "));
+    let body = format!("{RB} ClassAssertion(:A :b) {hard} {wide}");
     // No time for the check, and no later probe: a fast machine ends that in its 200 ms.
     let short = ("RUSTDL_CLASSIFY_INCONSISTENCY_MS", "1");
     let no_probe = ("RUSTDL_CLASSIFY_CONSISTENCY_PROBE", "0");

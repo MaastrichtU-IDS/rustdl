@@ -65,6 +65,7 @@ mod realize;
 pub mod repair;
 mod rss_probe;
 mod rules_last;
+mod second_try;
 mod shared_model;
 mod union_find;
 mod unlowered_guard;
@@ -126,6 +127,7 @@ pub use realize::{
     realize_internal, realize_saturation_only, realize_saturation_only_internal,
 };
 pub use repair::{Repair, Repairs, find_repairs, find_repairs_prepared};
+pub use second_try::{classify_inconsistency_retry_percent, take_back_discarded_counts};
 pub use shared_model::{
     SharedModelStats, clashes, proofs_until, shared_model_enabled, unsatisfiable_by,
 };
@@ -3737,6 +3739,11 @@ pub fn classify_consistency_probe_enabled() -> bool {
 /// overshoot is fixed, which is the real blocker.
 #[must_use]
 pub fn classify_consistency_probe_ms() -> u64 {
+    // So that those tests do not depend on the load of the machine.
+    #[cfg(test)]
+    if second_try::tests::PERCENT.get().is_some() {
+        return 600_000;
+    }
     std::env::var("RUSTDL_CLASSIFY_CONSISTENCY_PROBE_MS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -4344,11 +4351,39 @@ pub(crate) fn classify_inconsistency_precheck_capturing(
     wedge_cache: &mut Option<ConsistencyCache>,
     capture: Option<&mut Option<WedgeWitness>>,
 ) -> bool {
+    let own_ms = classify_inconsistency_budget_ms(internal);
+    consistency_routes(
+        internal,
+        closure,
+        own_ms,
+        global_deadline,
+        false,
+        wedge_cache,
+        capture,
+    )
+}
+
+/// The routes of [`classify_inconsistency_precheck`]: each has `own_ms` (`0`: no limit of
+/// its own), and none runs past `global_deadline`. `abox_done`: the `ABox` saturation ran to its
+/// end before, without a clash, and is not repeated.
+#[allow(clippy::too_many_lines)]
+fn consistency_routes(
+    internal: &InternalOntology,
+    closure: &owl_dl_saturation::Subsumers,
+    own_ms: u64,
+    global_deadline: Option<std::time::Instant>,
+    abox_done: bool,
+    wedge_cache: &mut Option<ConsistencyCache>,
+    capture: Option<&mut Option<WedgeWitness>>,
+) -> bool {
     use owl_dl_tableau::hyper::HyperResult;
     if closure.globally_inconsistent() || closure.top_is_unsat() {
         return true;
     }
-    let own_ms = classify_inconsistency_budget_ms(internal);
+    #[cfg(test)]
+    if second_try::tests::cut_by_force() {
+        return false;
+    }
     // A route's deadline, computed when the route starts.
     let route_deadline = || {
         let own = (own_ms != 0)
@@ -4365,8 +4400,10 @@ pub(crate) fn classify_inconsistency_precheck_capturing(
     // Whether route 1 ran to completion (no clash, no timeout), or had nothing to
     // run, so the #571 fallback need not repeat it.
     let mut route1_done = true;
-    if abox_saturation_enabled() && classify::has_abox_axioms(internal) {
+    if !abox_done && abox_saturation_enabled() && classify::has_abox_axioms(internal) {
         let d = route_deadline();
+        #[cfg(test)]
+        second_try::tests::ABOX_RUNS.set(second_try::tests::ABOX_RUNS.get() + 1);
         if expired(d) {
             cut = true;
             route1_done = false;
@@ -4564,6 +4601,15 @@ pub(crate) fn classify_inconsistency_precheck_capturing(
     }
     if cut {
         CONSISTENCY_UNDETERMINED.with(|f| f.set(true));
+        // More time can only change the answer where the clock ended the wedge. And if the
+        // `ABox` saturation was cut as well, the check is far from its end: of 13 such ORE
+        // files a second try decided none, and it cost them up to 14 s.
+        if route1_done && expired(wedge_deadline) {
+            second_try::PRECHECK_CUT.set(Some(second_try::PrecheckCut {
+                own_ms,
+                verified: false,
+            }));
+        }
     }
     reflexive_empty_clause_inconsistent(internal)
 }
@@ -4847,6 +4893,13 @@ pub(crate) fn take_consistency_wedge_report() -> ConsistencyWedgeReport {
 /// Record that classify's consistency rests on a trusted wedge `Sat` (#429).
 pub(crate) fn mark_consistency_trusted_wedge() {
     CONSISTENCY_TRUSTED_WEDGE.with(|f| f.set(true));
+    set_consistency_verified(false);
+}
+
+/// Keep for a second try of the pre-check whether a later check verified consistency.
+pub(crate) fn set_consistency_verified(verified: bool) {
+    let cut = second_try::PRECHECK_CUT.get();
+    second_try::PRECHECK_CUT.set(cut.map(|c| second_try::PrecheckCut { verified, ..c }));
 }
 
 /// #730: whether this thread's classify has marked its consistency as resting on a
@@ -4879,6 +4932,7 @@ pub(crate) fn take_consistency_trusted_gaps() -> (usize, usize) {
 /// A main-tableau model verified consistency: nothing rests on the wedge (#429).
 pub(crate) fn clear_consistency_trusted_wedge() {
     CONSISTENCY_TRUSTED_WEDGE.with(|f| f.set(false));
+    set_consistency_verified(true);
 }
 
 /// Read and clear the flag (see [`mark_consistency_trusted_wedge`]).
@@ -5079,6 +5133,23 @@ pub(crate) fn fast_path_data_count_verify(
     {
         return FastPathDataVerify::NotRun;
     }
+    let outcome = data_verify(internal, closure, global_deadline, report);
+    // #918: with no skipped count, the wedge's `Sat` stays trusted as without the check.
+    if report
+        || (outcome == FastPathDataVerify::GaveUp && !wedge_model_skips_data_counting(internal))
+    {
+        return FastPathDataVerify::NotRun;
+    }
+    outcome
+}
+
+/// The check of [`fast_path_data_count_verify`] itself.
+fn data_verify(
+    internal: &InternalOntology,
+    closure: &owl_dl_saturation::Subsumers,
+    global_deadline: Option<std::time::Instant>,
+    report: bool,
+) -> FastPathDataVerify {
     let counts = wedge_model_skips_data_counting(internal);
     // `bounded_prep` reuses `closure`: both fast paths reach here only with a complete
     // closure of this `internal` (see the #571 arm of the pre-check).
@@ -5118,11 +5189,34 @@ pub(crate) fn fast_path_data_count_verify(
             outcome == FastPathDataVerify::GaveUp
         );
     }
-    // #918: with no skipped count, the wedge's `Sat` stays trusted as without the check.
-    if report || (outcome == FastPathDataVerify::GaveUp && !counts) {
-        return FastPathDataVerify::NotRun;
-    }
     outcome
+}
+
+/// What follows a wedge `Sat` in a classification of `internal`, for a second try of the
+/// pre-check; also whether it was the consistency probe's part. The saturation fast path, and one
+/// beside rules, run [`fast_path_data_count_verify`]. The full path's probe has counted data
+/// values whatever the pre-check said, so there only reasoning by cases is left (#918), which the
+/// probe asks for after a trusted `Sat`.
+pub(crate) fn data_check_after_sat(
+    internal: &InternalOntology,
+    closure: &owl_dl_saturation::Subsumers,
+    global_deadline: Option<std::time::Instant>,
+) -> (FastPathDataVerify, bool) {
+    if classify::saturation_fast_path_admits(internal) || internal.beside.is_some() {
+        let verdict = fast_path_data_count_verify(internal, closure, global_deadline);
+        return (verdict, false);
+    }
+    if !classify_consistency_probe_enabled()
+        || !consistency_trusted_wedge_marked()
+        || !wedge_sat_only_case_split(internal)
+        || wedge_model_skips_data_counting(internal)
+    {
+        return (FastPathDataVerify::NotRun, false);
+    }
+    match data_verify(internal, closure, global_deadline, false) {
+        FastPathDataVerify::GaveUp => (FastPathDataVerify::NotRun, true),
+        verdict => (verdict, true),
+    }
 }
 
 /// Whether classify derives individual equalities for the classify wedge (#354,
@@ -9919,6 +10013,9 @@ pub(crate) struct ConsistencyCache {
     /// clausified so complex / nominal-bearing `C` are handled). Carries
     /// **no** raw `ABox` — all `ABox` graph state comes from `seed`.
     clauses: Vec<owl_dl_core::clause::DlClause>,
+    /// The indexes of `clauses`, which every engine of this cache reads. On
+    /// `ore_ont_8445` (546,000 clauses) an engine spent 0.45 s on building them, twice.
+    indexes: std::sync::OnceLock<owl_dl_tableau::hyper::SeededIndexes>,
     /// Pre-resolved `ABox` graph seed (nominal nodes, asserted edges,
     /// asserted `SameIndividual` merges). Distinctness + class
     /// assertions live in `clauses`, not here.
@@ -10071,6 +10168,7 @@ impl ConsistencyCache {
 
         Self {
             clauses,
+            indexes: std::sync::OnceLock::new(),
             seed,
             value_sort: std::sync::Arc::clone(&internal.values),
             sub_roles,
@@ -10135,19 +10233,28 @@ impl ConsistencyCache {
     /// silently produce a different completion (or a non-model), which would be
     /// unsound for `base_model_types`'s witness-model contract.
     fn build_seeded_engine(&self) -> owl_dl_tableau::hyper::HyperEngine<'_> {
-        self.build_seeded_engine_over(&self.clauses)
+        let indexes = self.indexes.get_or_init(|| self.index(&self.clauses));
+        self.build_seeded_engine_over(&self.clauses, indexes)
     }
 
-    /// [`Self::build_seeded_engine`] over `clauses` instead of `self.clauses` (a
-    /// superset of them: [`Self::distinct_clashes`] adds one clause).
+    fn index(
+        &self,
+        clauses: &[owl_dl_core::clause::DlClause],
+    ) -> owl_dl_tableau::hyper::SeededIndexes {
+        owl_dl_tableau::hyper::SeededIndexes::build(clauses, Some(&self.sub_roles))
+    }
+
+    /// [`Self::build_seeded_engine`] over `clauses` and their [`Self::index`] instead of
+    /// `self.clauses` (a superset of them: [`Self::distinct_clashes`] adds one clause).
     fn build_seeded_engine_over<'a>(
         &'a self,
         clauses: &'a [owl_dl_core::clause::DlClause],
+        indexes: &owl_dl_tableau::hyper::SeededIndexes,
     ) -> owl_dl_tableau::hyper::HyperEngine<'a> {
         use owl_dl_tableau::hyper::HyperEngine;
-        let mut engine = HyperEngine::new_seeded(clauses, &self.seed)
+        let hierarchy = self.sub_roles.clone();
+        let mut engine = HyperEngine::new_seeded_shared(clauses, &self.seed, indexes, hierarchy)
             .with_value_sort(std::sync::Arc::clone(&self.value_sort))
-            .with_sub_roles(self.sub_roles.clone())
             .with_nominals(self.num_classes, self.num_individuals);
         if crate::incremental_fixpoint_enabled() {
             engine = engine.with_incremental_fixpoint();
@@ -10509,8 +10616,9 @@ impl ConsistencyCache {
             ],
             head: vec![],
         });
+        let indexes = self.index(&clauses);
         let build = || {
-            let mut engine = self.build_seeded_engine_over(&clauses);
+            let mut engine = self.build_seeded_engine_over(&clauses, &indexes);
             self.check_model(&mut engine);
             if owl_dl_tableau::seeded_fixpoint_uncapped_enabled() {
                 engine = engine.with_deadline_bounded_fixpoint();

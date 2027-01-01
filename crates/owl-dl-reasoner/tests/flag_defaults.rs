@@ -1372,6 +1372,12 @@ fn lazy_consistency_budgets_are_pinned() {
             2_000,
             owl_dl_reasoner::lazy_query_consistency_ms,
         ),
+        // The second try of classify's pre-check, in percent of the time taken.
+        (
+            "RUSTDL_CLASSIFY_INCONSISTENCY_RETRY",
+            50,
+            owl_dl_reasoner::classify_inconsistency_retry_percent,
+        ),
         // #457: the named subsumption query's H4 wedge; `0` = unbounded.
         (
             "RUSTDL_QUERY_WEDGE_MS",

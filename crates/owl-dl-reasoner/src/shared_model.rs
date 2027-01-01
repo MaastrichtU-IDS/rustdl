@@ -334,13 +334,17 @@ impl<'a> Source<'a> {
     /// `None` with the flag off.
     pub(crate) fn stats(&self) -> Option<SharedModelStats> {
         let stats = || {
-            self.made.get().map_or_else(
-                || SharedModel::unused("no class needed a search").stats,
-                |made| made.stats.clone(),
-            )
+            self.made
+                .get()
+                .map_or_else(not_asked, |made| made.stats.clone())
         };
         self.on.then(stats)
     }
+}
+
+/// What to report where `classify` never asks for a model.
+pub(crate) fn not_asked() -> SharedModelStats {
+    SharedModel::unused("no class needed a search").stats
 }
 
 /// Whether more time or memory could have helped.

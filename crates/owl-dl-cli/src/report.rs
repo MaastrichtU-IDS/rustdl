@@ -42,6 +42,9 @@ pub(crate) struct Report {
     pub(crate) ontology_path: String,
     pub(crate) class_count: usize,
     pub(crate) consistent: bool,
+    /// The consistency check had no answer (`ClassificationStats::consistency_undetermined`), so
+    /// `consistent` only says that no contradiction was found. Rendered as a banner.
+    pub(crate) consistency_undetermined: bool,
     pub(crate) fragment: String,
     pub(crate) inconsistency: Option<Section>,
     pub(crate) roots: Vec<RootEntry>,
@@ -272,7 +275,9 @@ pub(crate) fn render_html(
         html_escape(&report.ontology_path)
     ));
 
-    let consistency = if report.consistent {
+    let consistency = if report.consistency_undetermined {
+        "<span class=\"n\">undetermined</span>"
+    } else if report.consistent {
         "<span class=\"n ok\">consistent</span>"
     } else {
         "<span class=\"n bad\">INCONSISTENT</span>"
@@ -298,6 +303,14 @@ pub(crate) fn render_html(
         html_escape(&report.fragment)
     ));
     h.push_str("</div>");
+    if report.consistency_undetermined {
+        h.push_str(
+            "<p style=\"border:1px solid #b45309;padding:.6em\"><strong>Consistency \
+             undetermined:</strong> the check for consistency ended without an answer. No \
+             contradiction was found, but the ontology may still be inconsistent, and then every \
+             class is unsatisfiable. <code>rustdl consistent</code> checks this alone.</p>",
+        );
+    }
     if report.incomplete {
         h.push_str(
             "<p style=\"border:1px solid #b45309;padding:.6em\"><strong>Incomplete:</strong> a \
@@ -378,6 +391,11 @@ pub(crate) fn render_html(
         );
     }
 
+    let found = if report.consistency_undetermined {
+        "no contradiction was found"
+    } else {
+        "the ontology is consistent"
+    };
     if let Some(sec) = &report.inconsistency {
         h.push_str("<h2>Inconsistent ontology — responsible axioms</h2>");
         h.push_str(&format!(
@@ -394,13 +412,13 @@ pub(crate) fn render_html(
         // #752: no "No problems found" over a list that may be missing classes.
         h.push_str(&format!(
             "<h2>No unsatisfiable class found</h2><p>None of the {} classes was found \
-             unsatisfiable and the ontology is consistent, but this is not guaranteed complete \
+             unsatisfiable and {}, but this is not guaranteed complete \
              (see above): a class may still be unsatisfiable.</p>",
-            report.class_count
+            report.class_count, found
         ));
     } else if report.n_unsat == 0 {
         h.push_str(&format!(
-            "<h2>No problems found</h2><p>All {} classes are satisfiable and the ontology is consistent.</p>",
+            "<h2>No problems found</h2><p>All {} classes are satisfiable and {found}.</p>",
             report.class_count
         ));
     } else {
@@ -516,12 +534,18 @@ pub(crate) fn build_report(
     let _limit = owl_dl_reasoner::one_check_limit();
     let (classification, diag) =
         owl_dl_reasoner::classify_and_diagnose(onto).context("diagnose")?;
+    owl_dl_reasoner::take_back_discarded_counts();
     let class_count = classification.classes().len();
     let fragment = format!("{}", classification.stats().fragment);
     // #619: the classification's conversion is the one the justifier and repairs use.
     let dropped = classification.stats().dropped.by_kind().clone();
     let universal_role_ordinary = classification.stats().universal_role_ordinary;
     let data_case_split_risk = classification.stats().data_case_split_risk;
+
+    // If every class is empty, the diagnosis checked consistency itself.
+    let settled =
+        diag.all_unsat.len() == class_count && class_count > 0 && !diag.consistency_gave_up;
+    let consistency_undetermined = classification.stats().consistency_undetermined && !settled;
 
     // Inconsistent: one section (justify + repair the inconsistency).
     if !diag.consistent {
@@ -547,6 +571,7 @@ pub(crate) fn build_report(
             ontology_path,
             class_count,
             consistent: false,
+            consistency_undetermined: false,
             fragment,
             inconsistency: Some(Section {
                 justification,
@@ -622,6 +647,7 @@ pub(crate) fn build_report(
         ontology_path,
         class_count,
         consistent: true,
+        consistency_undetermined,
         fragment,
         inconsistency: None,
         roots,
@@ -681,6 +707,7 @@ mod render_tests {
             ontology_path: "ex.ofn".into(),
             class_count: 12,
             consistent: true,
+            consistency_undetermined: false,
             fragment: "EL".into(),
             inconsistency: None,
             roots: Vec::new(),

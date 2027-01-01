@@ -31,6 +31,7 @@ use crate::classify::{
     classify_saturation_only_internal, classify_top_down_internal_capturing, is_pure_el,
     saturator_complete_fragment, tbox_only_saturator_eligible,
 };
+use crate::second_try::{PrecheckCut, Started, second_try};
 
 /// `(entailed_types, hasse_leaves)` for one individual — returned
 /// by the parallel realisation worker so the outer loop can stitch
@@ -2248,18 +2249,21 @@ pub fn realize_internal(internal: &InternalOntology) -> Result<Realization, Reas
 }
 
 fn realize_internal_tiers(internal: &InternalOntology) -> Result<Realization, ReasonError> {
+    let started = Started::now();
+    let settled = |r, cut, internal: &InternalOntology| settled(r, cut, internal, &started);
     let Some((weak, full)) = crate::complex_disjoint::tiers(internal) else {
-        return realize_internal_one_tier(internal, None);
+        let (r, cut) = realize_internal_one_tier(internal, None)?;
+        return settled(r, cut, internal);
     };
     // #613: the weaker clause set first (main's realization). Its `Inconsistent` is a
     // witnessed clash, so it stands.
-    let w = realize_internal_one_tier(&weak, None)?;
+    let (w, w_cut) = realize_internal_one_tier(&weak, None)?;
     let unverified = Realization {
         complex_disjoint_unverified: 1,
         ..w.clone()
     };
     let Some(deadline) = crate::complex_disjoint::full_run_deadline(None) else {
-        return Ok(unverified);
+        return settled(unverified, w_cut, &weak);
     };
     // Then the full one, under the full tier's budget as a whole-run deadline. Its
     // `Inconsistent` stands too; an uncut realization of it is the answer (its types
@@ -2267,9 +2271,37 @@ fn realize_internal_tiers(internal: &InternalOntology) -> Result<Realization, Re
     // keeps the weaker realization, counted.
     match realize_internal_one_tier(&full, Some(deadline)) {
         Err(ReasonError::Inconsistent) => Err(ReasonError::Inconsistent),
-        Ok(f) if !f.incomplete => Ok(f),
-        Ok(_) | Err(_) => Ok(unverified),
+        Ok((f, cut)) if !f.incomplete => settled(f, cut, &full),
+        // Only for the weaker one's: the full one may have been cut by its own deadline.
+        Ok(_) | Err(_) => settled(unverified, w_cut, &weak),
     }
+}
+
+/// `r`, realized from `internal`, or what a second try of the classification's pre-check
+/// makes of it ([`mod@crate::second_try`]): it runs after the instance probes, so that they
+/// count in the time it may take and a tier's deadline does not.
+fn settled(
+    mut r: Realization,
+    cut: Option<PrecheckCut>,
+    internal: &InternalOntology,
+    started: &Started,
+) -> Result<Realization, ReasonError> {
+    let Some(late) = second_try(internal, cut, started, None) else {
+        return Ok(r);
+    };
+    let late = late.stats();
+    if late.inconsistent {
+        if crate::sat_inconsistency_all_surfaces_enabled() {
+            return Err(ReasonError::Inconsistent);
+        }
+    } else {
+        r.relies_on_trusted_consistency = late.trusted_after(
+            r.relies_on_trusted_consistency,
+            cut.is_some_and(|c| c.verified),
+            internal,
+        );
+    }
+    Ok(r)
 }
 
 /// [`realize_internal`] on one clause set (#613: one tier, or the only run when the
@@ -2278,7 +2310,7 @@ fn realize_internal_tiers(internal: &InternalOntology) -> Result<Realization, Re
 fn realize_internal_one_tier(
     internal: &InternalOntology,
     deadline: Option<std::time::Instant>,
-) -> Result<Realization, ReasonError> {
+) -> Result<(Realization, Option<PrecheckCut>), ReasonError> {
     // Inconsistency short-circuit. On an inconsistent ontology every individual
     // is vacuously an instance of every class, so the per-(individual, class)
     // `{a} ⊓ ¬C` probe loop below is both wrong to report as a meaningful
@@ -2308,7 +2340,7 @@ fn realize_internal_one_tier(
     // whose `{a} ⊓ ¬C` disjunctive search can explode on defined-class +
     // property-domain + property-assertion inputs (issue #35).
     if realize_saturation_eligible(internal) {
-        return realize_via_saturation_internal(internal);
+        return realize_via_saturation_internal(internal).map(|r| (r, None));
     }
     realize_tableau_internal_until(internal, deadline)
 }
@@ -2380,7 +2412,7 @@ fn choose_witness(
 pub(crate) fn realize_tableau_internal(
     internal: &InternalOntology,
 ) -> Result<Realization, ReasonError> {
-    realize_tableau_internal_until(internal, None)
+    realize_tableau_internal_until(internal, None).map(|(r, _)| r)
 }
 
 /// #613: a realization the whole-run `deadline` cut: `incomplete`, and discarded by
@@ -2398,7 +2430,7 @@ fn realize_cut() -> Realization {
 fn realize_tableau_internal_until(
     internal: &InternalOntology,
     deadline: Option<std::time::Instant>,
-) -> Result<Realization, ReasonError> {
+) -> Result<(Realization, Option<PrecheckCut>), ReasonError> {
     let _inverse = owl_dl_saturation::InverseDeadline::enter(deadline);
     let expired = || deadline.is_some_and(|d| std::time::Instant::now() >= d);
     let pair_deadline_ms: Option<u64> = realize_pair_timeout_ms_from_env();
@@ -2420,7 +2452,7 @@ fn realize_tableau_internal_until(
     // #430: classify's inconsistency pre-check hands back its wedge model, when it
     // has one, as the pseudo-model witness below.
     let mut precheck_witness = None;
-    let hierarchy = classify_top_down_internal_capturing(
+    let (hierarchy, cut) = classify_top_down_internal_capturing(
         internal,
         None,
         pair_deadline_ms.map(std::time::Duration::from_millis),
@@ -2429,7 +2461,7 @@ fn realize_tableau_internal_until(
             .then_some(&mut precheck_witness),
     )?;
     if expired() {
-        return Ok(realize_cut());
+        return Ok((realize_cut(), cut));
     }
     // #310: classify's inconsistency pre-check (saturator signal, `ABox` saturation,
     // the `ABox`-seeded wedge) proved the KB inconsistent; it then marks every class
@@ -2582,7 +2614,7 @@ fn realize_tableau_internal_until(
         });
     let per_individual = per_individual?;
     if expired() {
-        return Ok(realize_cut());
+        return Ok((realize_cut(), cut));
     }
     // #388: the hierarchy can cut a pair or trust a wedge `Sat`, so a most-specific
     // set can list a superclass of another listed type. Check those pairs.
@@ -2627,7 +2659,7 @@ fn realize_tableau_internal_until(
         most_specific_types.insert(iri.clone(), leaves);
     }
 
-    Ok(Realization {
+    let r = Realization {
         individuals: named_individual_iris,
         entailed_types,
         most_specific_types,
@@ -2648,7 +2680,8 @@ fn realize_tableau_internal_until(
         no_verdict: cuts.no_verdict || no_verdict,
         depth_capped: cuts.depth_capped,
         complex_disjoint_unverified: 0,
-    })
+    };
+    Ok((r, cut))
 }
 
 #[cfg(test)]

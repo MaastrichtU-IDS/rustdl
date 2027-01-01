@@ -18,17 +18,30 @@ fn write(name: &str, body: &str) -> PathBuf {
     path
 }
 
+/// The limits that are short by default, so that an answer does not depend on the load of the
+/// machine. What a test sets itself comes after these.
+const AMPLE: [(&str, &str); 7] = [
+    ("RUSTDL_CLASSIFY_INCONSISTENCY_MS", "600000"),
+    ("RUSTDL_CLASSIFY_CONSISTENCY_PROBE_MS", "600000"),
+    ("RUSTDL_CLASSIFY_DERIVED_SAME_MS", "600000"),
+    ("RUSTDL_CONSISTENCY_DATA_COUNTING_VERIFY_MS", "600000"),
+    ("RUSTDL_LABEL_CACHE_TIMEOUT_MS", "600000"),
+    ("RUSTDL_WEDGE_BLOCK_VERIFY_MS", "600000"),
+    ("RUSTDL_WEDGE_RECHECK_MS", "600000"),
+];
+
 /// As shipped (`on`), but for the minimum, or with `RUSTDL_UNREAD_ROLES=0`.
 fn command(on: bool, env: &[(&str, &str)], args: &[&str]) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_rustdl"));
     cmd.args(args);
     if args[0] == "classify" {
-        // The default of 5 ms makes the answer depend on the load of the machine.
+        // The default of 5 ms is short too.
         cmd.args(["--pair-timeout-ms", "0"]);
     }
     cmd.env_remove("RUSTDL_SHARED_MODEL")
         .env_remove("RUSTDL_UNREAD_ROLES")
         .env("RUSTDL_UNREAD_ROLES_MIN", "1")
+        .envs(AMPLE)
         .envs(env.iter().copied());
     if !on {
         cmd.env("RUSTDL_UNREAD_ROLES", "0");

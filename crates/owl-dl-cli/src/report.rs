@@ -516,6 +516,7 @@ pub(crate) fn build_report(
     let _limit = owl_dl_reasoner::one_check_limit();
     let (classification, diag) =
         owl_dl_reasoner::classify_and_diagnose(onto).context("diagnose")?;
+    owl_dl_reasoner::take_back_discarded_counts();
     let class_count = classification.classes().len();
     let fragment = format!("{}", classification.stats().fragment);
     // #619: the classification's conversion is the one the justifier and repairs use.

@@ -78,8 +78,13 @@ impl Drop for Fixture {
 
 /// (exit code, stdout, stderr).
 fn run(args: &[&str]) -> (i32, String, String) {
+    run_with(&[], args)
+}
+
+fn run_with(env: &[(&str, &str)], args: &[&str]) -> (i32, String, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_rustdl"))
         .envs(early::vars().iter().copied())
+        .envs(env.iter().copied())
         .args(args)
         .output()
         .unwrap();
@@ -195,7 +200,9 @@ fn a_saturator_complete_input_that_is_not_pure_el_stays_undetermined() {
 #[test]
 fn plain_realize_reports_saturation_only_false() {
     let f = Fixture::new("plain", FORALL_MISS);
-    let (code, out, err) = run(&["realize", "--json", f.path()]);
+    // The default limit of a probe can cut one on a busy machine.
+    let ample = [("RUSTDL_REALIZE_PAIR_TIMEOUT_MS", "600000")];
+    let (code, out, err) = run_with(&ample, &["realize", "--json", f.path()]);
     assert_eq!(code, 0, "{err}");
     let v = json(&out);
     assert_eq!(v["saturation_only"], false);

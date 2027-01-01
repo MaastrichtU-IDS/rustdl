@@ -10,7 +10,7 @@ diff --git a/crates/owl-dl-reasoner/src/lib.rs b/crates/owl-dl-reasoner/src/lib.
 index a54711c9..0bd4c597 100644
 --- a/crates/owl-dl-reasoner/src/lib.rs
 +++ b/crates/owl-dl-reasoner/src/lib.rs
-@@ -4373,6 +4373,21 @@ fn consistency_routes(
+@@ -4375,6 +4375,21 @@ fn consistency_routes(
      if closure.globally_inconsistent() || closure.top_is_unsat() {
          return true;
      }
@@ -30,5 +30,5 @@ index a54711c9..0bd4c597 100644
 +        }
 +    }
      #[cfg(test)]
-     if second_try_tests::cut_by_force(global_deadline) {
+     if second_try::tests::cut_by_force() {
          return false;

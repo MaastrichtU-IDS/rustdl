@@ -123,6 +123,22 @@ pub struct ProcessCounts {
 }
 
 impl ProcessCounts {
+    pub(crate) const ZERO: Self = Self {
+        saturation: [0; 6],
+        chain_block_sats: 0,
+        wedge_blocks: [0; 10],
+        reverified: 0,
+    };
+
+    pub(crate) fn plus(&self, more: &Self) -> Self {
+        Self {
+            saturation: std::array::from_fn(|i| self.saturation[i] + more.saturation[i]),
+            chain_block_sats: self.chain_block_sats + more.chain_block_sats,
+            wedge_blocks: std::array::from_fn(|i| self.wedge_blocks[i] + more.wedge_blocks[i]),
+            reverified: self.reverified + more.reverified,
+        }
+    }
+
     pub(crate) fn now() -> Self {
         Self {
             saturation: owl_dl_saturation::cut_counts(),

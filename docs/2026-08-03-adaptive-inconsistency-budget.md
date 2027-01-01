@@ -414,3 +414,19 @@ Of 72 undetermined ORE files whose wedge stalled, a fixed budget per route decid
 budget is unchanged, and a wedge that it cut runs once more after the classification, for half of the
 time taken until then and at most 12 s (`RUSTDL_CLASSIFY_INCONSISTENCY_RETRY`). Not where the `ABox`
 saturation was cut too: a second try decided none of those 13 files.
+
+After "consistent" the second try checks data values as an uncut pre-check is followed by: those
+checks start only from a trusted `Sat`, which the cut wedge did not give. A command has one second
+try, after the last of its classifications: the tiers of a complex `DisjointClasses`, or a reduced
+and a full run of `RUSTDL_UNREAD_ROLES`, share it, and it does not use up a tier's own 30 s.
+
+Every command that classifies has it:
+
+- `realize` runs it after the instance probes, whose time counts for its share. An inconsistency is
+  then the error it is elsewhere. `realize` has no signal for an undetermined consistency.
+- `disjoint`, `diagnose`, `report` and the incremental session run it with their classification. What
+  they do next is wrong, or explains the wrong thing, if the ontology is inconsistent.
+
+The limit is soft. Building the clauses and the indexes, and the first step of the saturation, do not
+look at the clock: on a core shared with others a second try took 4.0 of its 2.8 s, and 3.8 of 1.3 s.
+A deadline there would have to go through the clausifier, for a part that is a small share of the run.

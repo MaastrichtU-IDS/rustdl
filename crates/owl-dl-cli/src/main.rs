@@ -935,6 +935,7 @@ fn run_classify(args: &ClassifyArgs, after_parse: impl FnOnce() -> bool) -> Resu
     if let Some(unread) = &h.stats().unread {
         unread.discarded.take_back();
     }
+    owl_dl_reasoner::take_back_discarded_counts();
     if timing {
         eprintln!("TIMING parse_ms={parse_ms:.1} classify_ms={classify_ms:.1}");
     }
@@ -2999,6 +3000,7 @@ fn run() -> Result<()> {
                 (pair_timeout_ms > 0).then(|| std::time::Duration::from_millis(pair_timeout_ms));
             let classes =
                 owl_dl_reasoner::disjoint_classes(&onto, deadline).context("disjoint_classes")?;
+            owl_dl_reasoner::take_back_discarded_counts();
             // #739: both kinds on one consistency decision.
             let (obj, data, signals) = owl_dl_reasoner::disjoint_properties_reporting(&onto)
                 .context("disjoint_properties")?;
@@ -3629,6 +3631,7 @@ fn run() -> Result<()> {
             } else {
                 realize(&onto).context("realize")?
             };
+            owl_dl_reasoner::take_back_discarded_counts();
             // NOTE: one extra conversion per invocation, negligible vs. reasoning;
             // accepted trade-off. #619: it gives the role-level flag for
             // `--properties` too.
@@ -4404,6 +4407,7 @@ fn run() -> Result<()> {
 
             let _limit = owl_dl_reasoner::one_check_limit();
             let d = owl_dl_reasoner::diagnose(&onto).context("diagnose")?;
+            owl_dl_reasoner::take_back_discarded_counts();
             // #462: exit 3 if any deadline-free probe ended in `NoVerdict`; #449's note
             // once (a justification search already printed its own).
             let exit_if_diagnose_no_verdict = || {

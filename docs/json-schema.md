@@ -279,7 +279,9 @@ EL (#539): only the saturation closure looked for a clash. A consistency wedge t
 the pre-check's time limit cut, after an `ABox` saturation that was not cut, runs again
 after the classification, for up to half of the time taken until then and at most 12 s
 (`RUSTDL_CLASSIFY_INCONSISTENCY_RETRY`, in percent), if that is longer than the first
-time; the field is set if that gave no verdict either. `consistent: true`
+time; the field is set if that gave no verdict either. That limit is soft: preparing the
+second time does not look at the clock, and the check of data values that follows a model
+has its own limit. `consistent: true`
 then means "no clash found", not "proven consistent". A separate field; it does
 not set `incomplete`.
 

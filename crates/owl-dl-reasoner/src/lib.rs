@@ -65,6 +65,7 @@ mod realize;
 pub mod repair;
 mod rss_probe;
 mod rules_last;
+mod second_try;
 mod shared_model;
 mod union_find;
 mod unlowered_guard;
@@ -126,6 +127,7 @@ pub use realize::{
     realize_internal, realize_saturation_only, realize_saturation_only_internal,
 };
 pub use repair::{Repair, Repairs, find_repairs, find_repairs_prepared};
+pub use second_try::{classify_inconsistency_retry_percent, take_back_discarded_counts};
 pub use shared_model::{
     SharedModelStats, clashes, proofs_until, shared_model_enabled, unsatisfiable_by,
 };
@@ -4374,7 +4376,7 @@ fn consistency_routes(
         return true;
     }
     #[cfg(test)]
-    if second_try_tests::cut_by_force(global_deadline) {
+    if second_try::tests::cut_by_force() {
         return false;
     }
     // A route's deadline, computed when the route starts.
@@ -4396,7 +4398,7 @@ fn consistency_routes(
     if !abox_done && abox_saturation_enabled() && classify::has_abox_axioms(internal) {
         let d = route_deadline();
         #[cfg(test)]
-        second_try_tests::ABOX_RUNS.set(second_try_tests::ABOX_RUNS.get() + 1);
+        second_try::tests::ABOX_RUNS.set(second_try::tests::ABOX_RUNS.get() + 1);
         if expired(d) {
             cut = true;
             route1_done = false;
@@ -4596,353 +4598,13 @@ fn consistency_routes(
         // `ABox` saturation was cut as well, the check is far from its end: of 13 such ORE
         // files a second try decided none, and it cost them up to 14 s.
         if route1_done && expired(wedge_deadline) {
-            PRECHECK_CUT.set(Some(PrecheckCut {
+            second_try::PRECHECK_CUT.set(Some(second_try::PrecheckCut {
                 own_ms,
-                global_deadline,
+                verified: false,
             }));
         }
     }
     reflexive_empty_clause_inconsistent(internal)
-}
-
-/// What a second try ([`classify_inconsistency_second_try`]) has to know of a pre-check
-/// whose wedge its own budget cut.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct PrecheckCut {
-    own_ms: u64,
-    global_deadline: Option<std::time::Instant>,
-}
-
-thread_local! {
-    /// Set by [`consistency_routes`]. Same discipline as [`CONSISTENCY_UNDETERMINED`].
-    pub(crate) static PRECHECK_CUT: std::cell::Cell<Option<PrecheckCut>> =
-        const { std::cell::Cell::new(None) };
-}
-
-/// `RUSTDL_CLASSIFY_INCONSISTENCY_RETRY` — how long the second try of classify's
-/// inconsistency pre-check may take, in percent of what the classification has taken until
-/// then. **Default 50**, and then at most [`INCONSISTENCY_GENEROUS_MS`], so that a file the
-/// first try gave that much gets no second one; a set percentage has no such limit. `0` turns
-/// it off. With an explicit
-/// `RUSTDL_CLASSIFY_INCONSISTENCY_MS`, which fixes the budget outright, there is no second
-/// try unless this is set too.
-#[must_use]
-pub fn classify_inconsistency_retry_percent() -> u64 {
-    #[cfg(test)]
-    if let Some(percent) = second_try_tests::PERCENT.get() {
-        return percent;
-    }
-    let set = std::env::var("RUSTDL_CLASSIFY_INCONSISTENCY_RETRY").ok();
-    match set.and_then(|s| s.parse().ok()) {
-        Some(percent) => percent,
-        None if classify_inconsistency_budget_override_ms().is_some() => 0,
-        None => 50,
-    }
-}
-
-/// The most a second try may take ([`classify_inconsistency_retry_percent`]). Measured on the
-/// ORE files that end undetermined: more time than this decides more of them, all consistent,
-/// and would push files that take nearly a minute over it.
-fn second_try_limit() -> std::time::Duration {
-    #[cfg(test)]
-    if second_try_tests::PERCENT.get().is_some() {
-        return std::time::Duration::from_secs(24 * 60 * 60);
-    }
-    if std::env::var_os("RUSTDL_CLASSIFY_INCONSISTENCY_RETRY").is_some() {
-        std::time::Duration::from_secs(24 * 60 * 60)
-    } else {
-        std::time::Duration::from_millis(INCONSISTENCY_GENEROUS_MS)
-    }
-}
-
-/// The time for a second try after `taken`, `None` if it would be no more than the
-/// `own_ms` that were not enough.
-fn second_try_budget(
-    own_ms: u64,
-    taken: std::time::Duration,
-    percent: u64,
-    limit: std::time::Duration,
-) -> Option<std::time::Duration> {
-    let taken = u64::try_from(taken.as_micros()).unwrap_or(u64::MAX);
-    let share = std::time::Duration::from_micros(taken.saturating_mul(percent) / 100);
-    let budget = share.min(limit);
-    (budget > std::time::Duration::from_millis(own_ms)).then_some(budget)
-}
-
-/// Run classify's inconsistency pre-check again, at the end of a classification that
-/// started at `started` and whose pre-check its own budget cut (`cut`). Whether the ontology
-/// is inconsistent, which is a proof as from the first try.
-///
-/// The budget of the first try is a guess at what the check may cost. Now that it is known
-/// what the rest cost, the check gets a share of that ([`classify_inconsistency_retry_percent`]),
-/// over all its routes together. So the total stays in proportion, and on a slow or busy
-/// machine, where the first try is cut although it would do elsewhere, the share is larger:
-/// `ore_ont_8445` needs 2 of its 3 s on a free core, and was reported consistent beside busy
-/// neighbours.
-///
-/// The signals are those of the try that counts: of this one if it decides, else of the
-/// first.
-pub(crate) fn classify_inconsistency_second_try(
-    internal: &InternalOntology,
-    cut: PrecheckCut,
-    started: std::time::Instant,
-) -> bool {
-    let percent = classify_inconsistency_retry_percent();
-    let taken = started.elapsed();
-    let Some(budget) = second_try_budget(cut.own_ms, taken, percent, second_try_limit()) else {
-        return false;
-    };
-    let now = std::time::Instant::now();
-    let until = cut
-        .global_deadline
-        .map_or(now + budget, |d| d.min(now + budget));
-    let first_report = take_consistency_wedge_report();
-    let first_undetermined = take_consistency_undetermined();
-    let first_trusted = take_consistency_trusted_wedge();
-    let first_gaps = take_consistency_trusted_gaps();
-    let (closure, aborted) = owl_dl_saturation::saturate_with_deadline(internal, Some(until));
-    let inconsistent =
-        !aborted && consistency_routes(internal, &closure, 0, Some(until), true, &mut None, None);
-    let decided = !aborted && !CONSISTENCY_UNDETERMINED.get();
-    if std::env::var_os("RUSTDL_TRACE").is_some() {
-        eprintln!(
-            "classify: second try of the pre-check, {} of {} ms: inconsistent={inconsistent} \
-             decided={}",
-            now.elapsed().as_millis(),
-            budget.as_millis(),
-            inconsistent || decided
-        );
-    }
-    if !inconsistent && !decided {
-        CONSISTENCY_WEDGE_REPORT.set(first_report);
-        CONSISTENCY_UNDETERMINED.set(first_undetermined);
-        CONSISTENCY_TRUSTED_WEDGE.set(first_trusted);
-        CONSISTENCY_TRUSTED_GAPS.set(first_gaps);
-    }
-    inconsistent
-}
-
-#[cfg(test)]
-mod second_try_tests {
-    use super::{PRECHECK_CUT, PrecheckCut, classify, second_try_budget};
-    use owl_dl_core::ontology::InternalOntology;
-    use std::cell::Cell;
-    use std::time::{Duration, Instant};
-
-    thread_local! {
-        /// How many of the next runs of the routes are cut as if their time were up.
-        static CUTS: Cell<u32> = const { Cell::new(0) };
-        /// The first try's budget, as a cut run reports it.
-        static OWN_MS: Cell<u64> = const { Cell::new(1) };
-        pub(super) static PERCENT: Cell<Option<u64>> = const { Cell::new(None) };
-        /// How often the `ABox` saturation started.
-        pub(super) static ABOX_RUNS: Cell<u32> = const { Cell::new(0) };
-    }
-    /// So much that the second try has all the time it needs on any machine.
-    const PLENTY: u64 = 1_000_000_000_000;
-
-    pub(super) fn cut_by_force(global_deadline: Option<Instant>) -> bool {
-        let Some(left) = CUTS.get().checked_sub(1) else {
-            return false;
-        };
-        CUTS.set(left);
-        super::mark_consistency_undetermined();
-        super::update_consistency_wedge_report(|r| {
-            r.stalled = true;
-            r.merge_churn_stops += 7;
-        });
-        PRECHECK_CUT.set(Some(PrecheckCut {
-            own_ms: OWN_MS.get(),
-            global_deadline,
-        }));
-        true
-    }
-
-    fn read(src: &str) -> InternalOntology {
-        use horned_owl::io::ofn::reader::read;
-        use horned_owl::ontology::set::SetOntology;
-        let (o, _): (SetOntology<horned_owl::model::RcStr>, _) = read(
-            &mut src.as_bytes(),
-            horned_owl::io::ParserConfiguration::default(),
-        )
-        .expect("parse");
-        owl_dl_core::convert::convert_ontology(&o).expect("convert")
-    }
-
-    /// Inconsistent, and only the consistency wedge of the pre-check finds it.
-    fn clash() -> InternalOntology {
-        read(include_str!("../../../docs/family-mech4-ddmin-core.ofn"))
-    }
-
-    fn model() -> InternalOntology {
-        read(
-            "Prefix(:=<http://e/>) Ontology(
-             SubClassOf(:A ObjectUnionOf(:B :C)) SubClassOf(:B :D) SubClassOf(:C :D)
-             SubClassOf(:E ObjectIntersectionOf(:B ObjectComplementOf(:B)))
-             ClassAssertion(:A :a) ObjectPropertyAssertion(:r :a :b))",
-        )
-    }
-
-    fn a_second_ago() -> Instant {
-        let second = Duration::from_secs(1);
-        Instant::now()
-            .checked_sub(second)
-            .expect("the clock is older")
-    }
-
-    struct Given {
-        cuts: u32,
-        own_ms: u64,
-        percent: u64,
-    }
-
-    const GIVEN: Given = Given {
-        cuts: 1,
-        own_ms: 1,
-        percent: PLENTY,
-    };
-
-    /// Both classify drivers.
-    fn run(o: &InternalOntology, naive: bool, given: &Given) -> classify::Classification {
-        CUTS.set(given.cuts);
-        OWN_MS.set(given.own_ms);
-        PERCENT.set(Some(given.percent));
-        let c = if naive {
-            classify::classify_internal_with_timeout(o, None)
-        } else {
-            classify::classify_top_down_internal(o, None, None)
-        };
-        CUTS.set(0);
-        PERCENT.set(None);
-        assert!(PRECHECK_CUT.get().is_none(), "left for the next run");
-        c.expect("classifies")
-    }
-
-    /// What a caller reads, without the clocks: the classes, the unsatisfiable ones, the
-    /// rows, and every signal.
-    fn answer(c: &classify::Classification) -> String {
-        let below = |a: &String| c.classes().iter().filter(|b| c.is_subclass(a, b)).count();
-        let rows: Vec<usize> = c.classes().iter().map(below).collect();
-        let stats = classify::ClassificationStats {
-            wedge_cost_histogram_ms: Default::default(),
-            ..c.stats()
-        };
-        let stats = format!("{stats:#?}");
-        let clock = |l: &&str| l.contains("wall_ms") || l.contains("_us: ");
-        let stats: Vec<&str> = stats.lines().filter(|l| !clock(l)).collect();
-        let empty = c.unsatisfiable_classes();
-        format!("{:?} {rows:?} {empty:?} {}", c.classes(), stats.join("\n"))
-    }
-
-    const UNCUT: Given = Given { cuts: 0, ..GIVEN };
-
-    #[test]
-    fn a_second_try_invents_no_inconsistency() {
-        let o = model();
-        for naive in [false, true] {
-            let uncut = run(&o, naive, &UNCUT);
-            assert!(!uncut.stats().inconsistent && !uncut.stats().consistency_undetermined);
-            let cut = run(&o, naive, &GIVEN);
-            assert!(answer(&cut) == answer(&uncut), "naive: {naive}");
-        }
-    }
-
-    /// Without the second try the clash stays unseen: the cases below rely on it.
-    #[test]
-    fn there_is_no_second_try_where_it_is_off_or_would_be_no_longer() {
-        let o = clash();
-        let off = Given {
-            percent: 0,
-            ..GIVEN
-        };
-        let no_longer = Given {
-            own_ms: u64::MAX,
-            ..GIVEN
-        };
-        for (why, given) in [("off", &off), ("no longer", &no_longer)] {
-            let c = run(&o, false, given);
-            assert!(!c.stats().inconsistent, "{why}");
-            assert!(c.stats().consistency_undetermined, "{why}");
-            assert!(c.stats().consistency_wedge_stalled, "{why}");
-        }
-        // The other driver finds the clash by itself, so here a consistent ontology.
-        for given in [&off, &no_longer] {
-            let c = run(&model(), true, given);
-            assert!(c.stats().consistency_undetermined);
-        }
-    }
-
-    /// The deadline of the whole run holds for the second try as well.
-    #[test]
-    fn a_second_try_ends_at_the_global_deadline() {
-        let o = clash();
-        let started = a_second_ago();
-        PERCENT.set(Some(PLENTY));
-        let found = |global_deadline| {
-            let cut = PrecheckCut {
-                own_ms: 0,
-                global_deadline,
-            };
-            super::classify_inconsistency_second_try(&o, cut, started)
-        };
-        assert!(!found(Some(started)));
-        assert!(found(None));
-        PERCENT.set(None);
-    }
-
-    #[test]
-    fn an_inconsistency_found_late_is_reported_as_one_found_early() {
-        let o = clash();
-        for naive in [false, true] {
-            let early = run(&o, naive, &UNCUT);
-            assert!(early.stats().inconsistent);
-            let late = run(&o, naive, &GIVEN);
-            assert!(late.stats().inconsistent, "naive: {naive}");
-            assert!(answer(&late) == answer(&early), "naive: {naive}");
-        }
-    }
-
-    /// A second try that is cut too changes nothing: the signals are the first one's.
-    #[test]
-    fn a_second_try_without_an_answer_leaves_the_first_ones_signals() {
-        let twice = Given { cuts: 2, ..GIVEN };
-        let off = Given {
-            percent: 0,
-            ..GIVEN
-        };
-        for o in [clash(), model()] {
-            for naive in [false, true] {
-                let c = run(&o, naive, &twice);
-                let once = run(&o, naive, &off);
-                assert!(answer(&c) == answer(&once), "naive: {naive}");
-                assert!(c.stats().inconsistent || c.stats().consistency_undetermined);
-            }
-        }
-    }
-
-    #[test]
-    fn a_second_try_does_not_repeat_the_abox_saturation() {
-        let o = model();
-        ABOX_RUNS.set(0);
-        run(&o, false, &UNCUT);
-        assert_eq!(ABOX_RUNS.get(), 1);
-        ABOX_RUNS.set(0);
-        run(&o, false, &GIVEN);
-        assert_eq!(ABOX_RUNS.get(), 0, "the forced cut comes before it");
-    }
-
-    #[test]
-    fn the_second_budget_is_a_share_of_the_time_taken() {
-        let ms = Duration::from_millis;
-        let budget = |own, taken, percent| second_try_budget(own, taken, percent, ms(12_000));
-        assert_eq!(budget(3_000, ms(6_000), 50), None, "no more");
-        assert_eq!(budget(3_000, ms(6_002), 50), Some(ms(3_001)));
-        assert_eq!(budget(3_000, ms(20_000), 50), Some(ms(10_000)));
-        assert_eq!(budget(3_000, ms(40_000), 50), Some(ms(12_000)), "the limit");
-        assert_eq!(budget(12_000, ms(40_000), 50), None, "the limit, no more");
-        assert_eq!(budget(3_000, ms(20_000), 0), None);
-        assert_eq!(super::second_try_limit(), ms(12_000), "by default");
-    }
 }
 
 /// `RUSTDL_CLASSIFY_STALLED_WEDGE_FALLBACK` — **default ON**, `=0` reverts (#571).
@@ -5224,6 +4886,13 @@ pub(crate) fn take_consistency_wedge_report() -> ConsistencyWedgeReport {
 /// Record that classify's consistency rests on a trusted wedge `Sat` (#429).
 pub(crate) fn mark_consistency_trusted_wedge() {
     CONSISTENCY_TRUSTED_WEDGE.with(|f| f.set(true));
+    set_consistency_verified(false);
+}
+
+/// Keep for a second try of the pre-check whether a later check verified consistency.
+pub(crate) fn set_consistency_verified(verified: bool) {
+    let cut = second_try::PRECHECK_CUT.get();
+    second_try::PRECHECK_CUT.set(cut.map(|c| second_try::PrecheckCut { verified, ..c }));
 }
 
 /// #730: whether this thread's classify has marked its consistency as resting on a
@@ -5256,6 +4925,7 @@ pub(crate) fn take_consistency_trusted_gaps() -> (usize, usize) {
 /// A main-tableau model verified consistency: nothing rests on the wedge (#429).
 pub(crate) fn clear_consistency_trusted_wedge() {
     CONSISTENCY_TRUSTED_WEDGE.with(|f| f.set(false));
+    set_consistency_verified(true);
 }
 
 /// Read and clear the flag (see [`mark_consistency_trusted_wedge`]).
@@ -5456,6 +5126,23 @@ pub(crate) fn fast_path_data_count_verify(
     {
         return FastPathDataVerify::NotRun;
     }
+    let outcome = data_verify(internal, closure, global_deadline, report);
+    // #918: with no skipped count, the wedge's `Sat` stays trusted as without the check.
+    if report
+        || (outcome == FastPathDataVerify::GaveUp && !wedge_model_skips_data_counting(internal))
+    {
+        return FastPathDataVerify::NotRun;
+    }
+    outcome
+}
+
+/// The check of [`fast_path_data_count_verify`] itself.
+fn data_verify(
+    internal: &InternalOntology,
+    closure: &owl_dl_saturation::Subsumers,
+    global_deadline: Option<std::time::Instant>,
+    report: bool,
+) -> FastPathDataVerify {
     let counts = wedge_model_skips_data_counting(internal);
     // `bounded_prep` reuses `closure`: both fast paths reach here only with a complete
     // closure of this `internal` (see the #571 arm of the pre-check).
@@ -5495,11 +5182,34 @@ pub(crate) fn fast_path_data_count_verify(
             outcome == FastPathDataVerify::GaveUp
         );
     }
-    // #918: with no skipped count, the wedge's `Sat` stays trusted as without the check.
-    if report || (outcome == FastPathDataVerify::GaveUp && !counts) {
-        return FastPathDataVerify::NotRun;
-    }
     outcome
+}
+
+/// What follows a wedge `Sat` in a classification of `internal`, for a second try of the
+/// pre-check; also whether it was the consistency probe's part. The saturation fast path, and one
+/// beside rules, run [`fast_path_data_count_verify`]. The full path's probe has counted data
+/// values whatever the pre-check said, so there only reasoning by cases is left (#918), which the
+/// probe asks for after a trusted `Sat`.
+pub(crate) fn data_check_after_sat(
+    internal: &InternalOntology,
+    closure: &owl_dl_saturation::Subsumers,
+    global_deadline: Option<std::time::Instant>,
+) -> (FastPathDataVerify, bool) {
+    if classify::saturation_fast_path_admits(internal) || internal.beside.is_some() {
+        let verdict = fast_path_data_count_verify(internal, closure, global_deadline);
+        return (verdict, false);
+    }
+    if !classify_consistency_probe_enabled()
+        || !consistency_trusted_wedge_marked()
+        || !wedge_sat_only_case_split(internal)
+        || wedge_model_skips_data_counting(internal)
+    {
+        return (FastPathDataVerify::NotRun, false);
+    }
+    match data_verify(internal, closure, global_deadline, false) {
+        FastPathDataVerify::GaveUp => (FastPathDataVerify::NotRun, true),
+        verdict => (verdict, true),
+    }
 }
 
 /// Whether classify derives individual equalities for the classify wedge (#354,

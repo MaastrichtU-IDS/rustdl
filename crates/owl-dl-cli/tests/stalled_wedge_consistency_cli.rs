@@ -199,6 +199,13 @@ fn with_no_route_budget_the_fallback_is_capped() {
 
 /// Whether `classify` ran the pre-check a second time, by its trace.
 fn second_try(path: &str, env: &[(&str, &str)]) -> (serde_json::Value, bool) {
+    let (json, tries) = second_tries(path, env);
+    assert!(tries <= 1);
+    (json, tries == 1)
+}
+
+/// How many second tries `classify` ran.
+fn second_tries(path: &str, env: &[(&str, &str)]) -> (serde_json::Value, usize) {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_rustdl"));
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("RUSTDL_") {
@@ -213,8 +220,7 @@ fn second_try(path: &str, env: &[(&str, &str)]) -> (serde_json::Value, bool) {
         .unwrap();
     let trace = String::from_utf8_lossy(&out.stderr);
     let json = serde_json::from_slice(&out.stdout).unwrap();
-    let again = trace.contains("second try of the pre-check");
-    (json, again)
+    (json, trace.matches("second try of the pre-check").count())
 }
 
 /// As much time as the second try can use, on any machine.
@@ -241,8 +247,13 @@ fn no_second_try_after_a_give_up_that_was_not_the_clocks() {
 
 /// A chain of `n` edges of a transitive role.
 fn chain(tag: &str, n: usize) -> Fixture {
+    chain_and(tag, n, "")
+}
+
+/// The same with more axioms.
+fn chain_and(tag: &str, n: usize, more: &str) -> Fixture {
     use std::fmt::Write as _;
-    let mut text = String::from("Ontology(TransitiveObjectProperty(<urn:r>)\n");
+    let mut text = format!("Ontology(TransitiveObjectProperty(<urn:r>) {more}\n");
     for i in 0..n {
         let next = i + 1;
         let _ = writeln!(
@@ -289,4 +300,113 @@ fn no_second_try_after_a_cut_abox_saturation() {
     let (v, again) = second_try(f.path(), &[ONE_MS, PLENTY]);
     assert_eq!(v["consistency_undetermined"], true);
     assert!(!again);
+}
+
+const ONLY_WEDGE: (&str, &str) = ("RUSTDL_ABOX_SATURATION", "0");
+const AMPLE: (&str, &str) = ("RUSTDL_CLASSIFY_INCONSISTENCY_MS", "600000");
+
+/// What the process counts is what the result rests on: a second try without an answer adds
+/// nothing, one with an answer does not count its saturation again.
+#[test]
+fn a_second_try_does_not_add_to_the_counts() {
+    // `RUSTDL_SAT_INVERSE_MAX=1` stops each saturation of this, and each is counted.
+    let inverse = "SubClassOf(<urn:A> ObjectSomeValuesFrom(<urn:s> <urn:T>))
+         SubClassOf(ObjectSomeValuesFrom(ObjectInverseOf(<urn:s>) <urn:A>) <urn:D>)
+         SubClassOf(ObjectIntersectionOf(<urn:T> <urn:D>) <urn:H>)
+         SubClassOf(ObjectSomeValuesFrom(<urn:s> <urn:H>) <urn:I>)
+         SubClassOf(<urn:E> ObjectUnionOf(<urn:F> <urn:G>))";
+    let f = chain_and("second-counts", 5_000, inverse);
+    let bound = ("RUSTDL_SAT_INVERSE_MAX", "1");
+    let cuts = |v: &serde_json::Value| v["saturation_inverse_cuts"]["bound"].as_u64().unwrap();
+
+    let (v, again) = second_try(f.path(), &[bound, ONLY_WEDGE, ONE_MS]);
+    assert!(!again && cuts(&v) > 0, "{v}");
+    let once = cuts(&v);
+
+    let (v, again) = second_try(f.path(), &[bound, ONLY_WEDGE, ONE_MS, PLENTY]);
+    assert!(again && v["consistency_undetermined"] == false, "{v}");
+    assert_eq!(cuts(&v), once);
+
+    // Here the second try ends at the node cap, as in
+    // `no_second_try_after_a_give_up_that_was_not_the_clocks`.
+    let more = chain_and("second-counts-more", 150, inverse);
+    let more = std::fs::read_to_string(more.path()).unwrap();
+    let more = more.strip_prefix("Ontology(").unwrap();
+    let stalls = Fixture::new("second-counts-stall");
+    let text = R_CYCLE_A.trim_end().strip_suffix(')').unwrap();
+    std::fs::write(stalls.path(), format!("{text}\n{more}")).unwrap();
+    let env = [
+        bound,
+        ONLY_WEDGE,
+        ONE_MS,
+        ("RUSTDL_WEDGE_NOMINAL_GEN_FIRST", "0"),
+        ("RUSTDL_WEDGE_NOMINAL_PARENT_GUARD", "0"),
+        ("RUSTDL_MAX_NODES", "1"),
+    ];
+    let (v, again) = second_try(stalls.path(), &env);
+    assert!(!again && cuts(&v) > 0, "{v}");
+    let once = cuts(&v);
+    let (v, again) = second_try(stalls.path(), &[&env[..], &[PLENTY]].concat());
+    assert!(again && v["consistency_undetermined"] == true, "{v}");
+    assert_eq!(cuts(&v), once);
+}
+
+/// Nothing in the report describes the classification that a late inconsistency discards.
+#[test]
+fn a_late_inconsistency_is_reported_as_an_early_one() {
+    let core = include_str!("../../../docs/family-mech4-ddmin-core.ofn");
+    let f = chain("late", 5_000);
+    let chain = std::fs::read_to_string(f.path()).unwrap();
+    let axioms = chain.strip_prefix("Ontology(").unwrap();
+    let core = core.trim_end().strip_suffix(')').unwrap();
+    std::fs::write(f.path(), format!("{core}\n{axioms}")).unwrap();
+    let model = ("RUSTDL_SHARED_MODEL", "1");
+    let report = ("RUSTDL_WEDGE_BLOCK_VALIDATE", "1");
+
+    let (v, again) = second_try(f.path(), &[model, report, ONLY_WEDGE, ONE_MS]);
+    assert!(!again && v["consistent"] == true, "{v}");
+    let early = second_try(f.path(), &[model, report, ONLY_WEDGE, AMPLE]);
+    assert!(!early.1 && early.0["consistent"] == false, "{}", early.0);
+    let late = second_try(f.path(), &[model, report, ONLY_WEDGE, ONE_MS, PLENTY]);
+    assert!(late.1);
+    for field in [
+        "consistent",
+        "unsatisfiable",
+        "incomplete",
+        "completeness_guaranteed",
+        "consistency_undetermined",
+        "relies_on_trusted_consistency",
+        "shared_model",
+        "wedge_block_validation",
+        "consistency_wedge_blocks_reverified",
+        "saturation_inverse_cuts",
+    ] {
+        assert!(!early.0[field].is_null(), "{field}");
+        assert_eq!(late.0[field], early.0[field], "{field}");
+        // They would differ if they were those of the classification.
+        if ["shared_model", "wedge_block_validation"].contains(&field) {
+            assert_ne!(v[field], early.0[field], "{field}");
+        }
+    }
+}
+
+/// Classified without the axioms that nothing reads and then, as consistency is open, with them:
+/// the second try comes after the last run.
+#[test]
+fn a_reduced_run_has_no_second_try() {
+    // Fewer would be too small a part of the ontology.
+    let unread = |i| format!("SubClassOf(<urn:A{i}> ObjectSomeValuesFrom(<urn:s> <urn:B>))");
+    let unread: Vec<String> = (0..300).map(unread).collect();
+    let f = chain_and("second-unread", 5_000, &unread.join("\n"));
+    let unread = [
+        ("RUSTDL_UNREAD_ROLES", "1"),
+        ("RUSTDL_UNREAD_ROLES_MIN", "1"),
+    ];
+    let (v, tries) = second_tries(
+        f.path(),
+        &[unread[0], unread[1], ONLY_WEDGE, ONE_MS, PLENTY],
+    );
+    assert_eq!(v["unread_existentials"]["full_run"], true, "{v}");
+    assert_eq!(v["consistency_undetermined"], false, "{v}");
+    assert_eq!(tries, 1);
 }

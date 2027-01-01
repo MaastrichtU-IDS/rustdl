@@ -54,6 +54,8 @@ use horned_owl::model::{
     ForIRI, Individual, Literal,
 };
 use horned_owl::ontology::set::SetOntology;
+
+use crate::set_operands::Components;
 use horned_owl::vocab::Facet;
 
 use crate::Vocabulary;
@@ -69,8 +71,8 @@ use crate::ontology::Axiom;
 /// derived axioms must already be interned (the caller runs this AFTER
 /// the main `convert_ontology` pass has populated the vocabulary).
 /// `bot_id` is the pool's interned `Bot` (used in derived unsat axioms).
-pub fn derive_data_axioms<A: ForIRI>(
-    src: &SetOntology<A>,
+pub fn derive_data_axioms<'a, A: ForIRI + 'a>(
+    src: impl Components<'a, A>,
     vocab: &Vocabulary,
     top_id: ConceptId,
     bot_id: ConceptId,
@@ -108,7 +110,7 @@ struct DataPremises {
 impl DataPremises {
     /// Reads the components as written: removing repeated operands (`set_operands`) leaves
     /// one of each.
-    fn of<A: ForIRI>(src: &SetOntology<A>) -> Self {
+    fn of<'a, A: ForIRI + 'a>(src: impl Components<'a, A>) -> Self {
         let mut found = Self {
             on_class: false,
             assertion: false,
@@ -146,9 +148,9 @@ fn has_data_conjunct<A: ForIRI>(ce: &ClassExpression<A>) -> bool {
     }
 }
 
-fn derive_from_premises<A: ForIRI>(
+fn derive_from_premises<'a, A: ForIRI + 'a>(
     premises: DataPremises,
-    src: &SetOntology<A>,
+    src: impl Components<'a, A>,
     vocab: &Vocabulary,
     top_id: ConceptId,
     bot_id: ConceptId,
@@ -487,16 +489,16 @@ fn emit_data_range_violations(
 /// unions), so the told tables see all of them; `Dᵢ ⊑ E ∀i ⟹
 /// (⊔Dᵢ) ⊑ E ⟹ C ⊑ E`. Emits nothing when a referenced IRI is not
 /// interned or when `C` is itself a disjunct (trivial).
-pub fn derive_data_domain_unions<A: ForIRI>(
-    src: &SetOntology<A>,
+pub fn derive_data_domain_unions<'a, A: ForIRI + 'a>(
+    src: impl Components<'a, A>,
     vocab: &Vocabulary,
 ) -> Vec<(ClassId, Vec<ClassId>)> {
     domain_unions_from_premises(DataPremises::of(src), src, vocab)
 }
 
-fn domain_unions_from_premises<A: ForIRI>(
+fn domain_unions_from_premises<'a, A: ForIRI + 'a>(
     premises: DataPremises,
-    src: &SetOntology<A>,
+    src: impl Components<'a, A>,
     vocab: &Vocabulary,
 ) -> Vec<(ClassId, Vec<ClassId>)> {
     if !premises.on_class {
@@ -534,7 +536,10 @@ fn domain_unions_from_premises<A: ForIRI>(
     clippy::too_many_lines,
     reason = "single fixpoint with 4 facts to propagate; splitting hurts readability"
 )]
-fn propagate_intersection_bounds<A: ForIRI>(src: &SetOntology<A>, facts: &mut Facts) {
+fn propagate_intersection_bounds<'a, A: ForIRI + 'a>(
+    src: impl Components<'a, A>,
+    facts: &mut Facts,
+) {
     // Collect: class_iri → vec of atomic-member iris from Intersection
     // equivalences. Includes EquivalentClasses(C, Intersection(...)) and
     // SubClassOf(C, Intersection(...)) (the SubClass-only direction also
@@ -2572,7 +2577,7 @@ struct Facts {
     ind_dj_values: BTreeMap<(String, String), BTreeSet<DjLiteralKey>>,
 }
 
-fn extract_facts<A: ForIRI>(src: &SetOntology<A>) -> Facts {
+fn extract_facts<'a, A: ForIRI + 'a>(src: impl Components<'a, A>) -> Facts {
     let mut f = Facts::default();
     for ac in crate::set_operands::components(src) {
         scan_component(&ac.component, &mut f);
@@ -4027,8 +4032,8 @@ fn datetime_literal_value_pub<A: ForIRI>(l: &Literal<A>) -> Option<DateTimeKey> 
 /// `literal_provably_outside_range`). Cross-type violations are already caught by
 /// the family-level `emit_data_range_violations`; this function closes the
 /// same-bucket value-level gap (e.g. `-5` against `xsd:integer[>=0]`).
-fn emit_data_range_value_violations<A: ForIRI>(
-    src: &SetOntology<A>,
+fn emit_data_range_value_violations<'a, A: ForIRI + 'a>(
+    src: impl Components<'a, A>,
     top_id: ConceptId,
     bot_id: ConceptId,
     out: &mut Vec<Axiom>,
@@ -4360,8 +4365,8 @@ fn value_in_range<A: ForIRI>(v: &DistinctVal, dr: &DataRange<A>) -> bool {
 ///    membership and is deferred to DP-2b.
 ///
 /// 5. *Anonymous individuals are ignored* (no stable IRI to key on).
-fn emit_functional_dp_cardinality_violations<A: ForIRI>(
-    src: &SetOntology<A>,
+fn emit_functional_dp_cardinality_violations<'a, A: ForIRI + 'a>(
+    src: impl Components<'a, A>,
     top_id: ConceptId,
     bot_id: ConceptId,
     out: &mut Vec<Axiom>,
@@ -4491,8 +4496,8 @@ fn group_by_individual(
 /// Leaves the functional-≤1 and bare-string-≤n checks untouched; overlap is a
 /// harmless idempotent `Top ⊑ Bot`.
 #[allow(clippy::too_many_lines)]
-fn emit_data_cardinality_violations_typed<A: ForIRI>(
-    src: &SetOntology<A>,
+fn emit_data_cardinality_violations_typed<'a, A: ForIRI + 'a>(
+    src: impl Components<'a, A>,
     top_id: ConceptId,
     bot_id: ConceptId,
     out: &mut Vec<Axiom>,

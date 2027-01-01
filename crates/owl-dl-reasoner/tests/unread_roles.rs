@@ -455,11 +455,12 @@ fn an_empty_filler_that_needs_a_search_keeps_all_axioms() {
 fn an_undetermined_consistency_takes_the_full_run() {
     let hard = pigeons(7, |places| format!("ClassAssertion({places} :a)"));
     let body = format!("{RB} ClassAssertion(:A :b) {hard}");
-    // No time for the check.
+    // No time for the check, and no later probe: a fast machine ends that in its 200 ms.
     let short = ("RUSTDL_CLASSIFY_INCONSISTENCY_MS", "1");
-    let off = classify(&body, &[OFF, NO_MODEL, short]).stats();
+    let no_probe = ("RUSTDL_CLASSIFY_CONSISTENCY_PROBE", "0");
+    let off = classify(&body, &[OFF, NO_MODEL, short, no_probe]).stats();
     assert!(off.consistency_undetermined);
-    let c = classify(&body, &[ON, ANY, NO_MODEL, short]);
+    let c = classify(&body, &[ON, ANY, NO_MODEL, short, no_probe]);
     let u = unread(&c);
     assert_eq!((u.left_out, u.full_run), (1, true));
     let why = u.full_run_reason.as_deref();
@@ -467,9 +468,9 @@ fn an_undetermined_consistency_takes_the_full_run() {
     assert!(c.stats().consistency_undetermined);
 
     let union = format!("{body} SubClassOf(:Y ObjectUnionOf(:A :Z))");
-    let off = classify(&union, &[OFF, MODEL, short]).stats();
+    let off = classify(&union, &[OFF, MODEL, short, no_probe]).stats();
     assert!(off.consistency_undetermined);
-    let c = classify(&union, &[ON, ANY, MODEL, short]);
+    let c = classify(&union, &[ON, ANY, MODEL, short, no_probe]);
     let u = unread(&c);
     assert_eq!((u.left_out, u.full_run), (1, false));
     let on = c.stats();
@@ -633,6 +634,75 @@ fn the_consistency_is_proved_where_the_whole_one_proves_it() {
     for vars in [&[OFF, unchecked][..], &[ON, ANY, unchecked]] {
         assert!(classify(body, vars).stats().relies_on_trusted_consistency);
     }
+}
+
+/// The only inverse is in a left-out axiom. With it the main tableau blocks anywhere, also under a
+/// deadline (#664), and the rest is checked in the same way. Else its chains grow until the time is up.
+#[test]
+fn a_left_out_inverse_does_not_change_how_the_rest_is_blocked() {
+    let body = "SubClassOf(:C8 ObjectSomeValuesFrom(ObjectInverseOf(:v) :C8))
+        SubClassOf(:C2 ObjectSomeValuesFrom(:t ObjectSomeValuesFrom(:t :C6)))
+        SubClassOf(ObjectSomeValuesFrom(:t :C6) ObjectSomeValuesFrom(:t ObjectSomeValuesFrom(:t :C7)))
+        EquivalentClasses(:C6 ObjectIntersectionOf(:C8 ObjectSomeValuesFrom(:t :C5)))
+        SubClassOf(owl:Thing :C2) ClassAssertion(:C5 :c)";
+    for vars in [&[OFF, NO_MODEL][..], &[ON, ANY, NO_MODEL]] {
+        let c = classify(body, vars);
+        assert!(!c.stats().relies_on_trusted_consistency, "{vars:?}");
+        assert!(!c.stats().consistency_undetermined);
+    }
+}
+
+/// What the wedge decides once for the whole ontology, and an axiom with an unread role could change:
+/// with an inverse role that a `≤` counts backwards, no individual may block; and a name that is a data
+/// and an object property leads to values only by its range. Both make the role a read one.
+#[test]
+fn what_changes_the_wedge_as_a_whole_is_read() {
+    let inverse =
+        "SubClassOf(:A ObjectSomeValuesFrom(ObjectInverseOf(:r) :B)) ClassAssertion(:E :a)";
+    for (reader, left) in [
+        ("", 1),
+        ("ClassAssertion(ObjectMaxCardinality(1 :s) :a)", 1),
+        ("ClassAssertion(ObjectMaxCardinality(1 :r) :a)", 0),
+        (
+            "SubObjectPropertyOf(:r :s) ClassAssertion(ObjectMaxCardinality(1 :s) :a)",
+            0,
+        ),
+        ("DataPropertyAssertion(:r :a \"1\")", 0),
+    ] {
+        let u = unread(&classify(&format!("{inverse} {reader}"), &[ON, ANY]));
+        assert_eq!(u.left_out, left, "{reader}");
+    }
+}
+
+/// A left-out axiom that no element of the wedge's model needs changes nothing there, so the
+/// consistency is trusted as in the whole ontology and the main tableau is not asked.
+#[test]
+fn the_consistency_is_checked_only_where_a_left_out_axiom_applies() {
+    for (fact, trusted) in [
+        ("ClassAssertion(:E :a)", true),
+        ("ClassAssertion(:A :a)", false),
+    ] {
+        for (other, trusted) in [
+            ("", trusted),
+            // `A` holds only of a successor, or by way of another class.
+            (
+                "SubClassOf(:E ObjectSomeValuesFrom(:s :A)) \
+                 SubClassOf(ObjectSomeValuesFrom(:s :A) :D)",
+                false,
+            ),
+            ("ClassAssertion(:E :b) ClassAssertion(:A :z)", false),
+            ("SubClassOf(:E :F) SubClassOf(:F :A)", false),
+            // Individuals in what was left out: always checked.
+            ("SubClassOf(:G ObjectHasValue(:r :b))", false),
+        ] {
+            let c = classify(&format!("{RB} {fact} {other}"), &[ON, ANY, NO_MODEL]);
+            assert!(!unread(&c).full_run);
+            let found = c.stats().relies_on_trusted_consistency;
+            assert_eq!(found, trusted, "{fact} {other}");
+        }
+    }
+    let off = classify(&format!("{RB} ClassAssertion(:E :a)"), &[OFF, NO_MODEL]);
+    assert!(off.stats().relies_on_trusted_consistency);
 }
 
 /// With a model of every axiom nothing rests on the wedge, so its gaps are not reported.

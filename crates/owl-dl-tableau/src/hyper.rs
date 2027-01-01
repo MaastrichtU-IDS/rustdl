@@ -7634,6 +7634,19 @@ impl<'c> HyperEngine<'c> {
         Some(self.nodes[rep.index()].labels.clone())
     }
 
+    /// Whether some node is in one of `classes`. Merged and pruned nodes count too, so the answer can
+    /// be `true` for a graph that has no such node any more.
+    #[must_use]
+    pub fn has_member_of(&self, classes: &[ClassId]) -> bool {
+        let last = classes.iter().map(|c| c.index() as usize).max();
+        let mut wanted = vec![false; last.map_or(0, |last| last + 1)];
+        for c in classes {
+            wanted[c.index() as usize] = true;
+        }
+        let is = |c: &ClassId| wanted.get(c.index() as usize).is_some_and(|&w| w);
+        (0..self.nodes.len()).any(|i| self.nodes[i].labels.iter().any(is))
+    }
+
     /// Capture a [`crate::snapshot::GraphSnapshot`] of the current
     /// completion graph. Soundly callable only after [`Self::decide`]
     /// (or [`Self::decide_with_deadline`]) has returned

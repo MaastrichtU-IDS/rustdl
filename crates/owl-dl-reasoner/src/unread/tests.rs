@@ -34,7 +34,7 @@ fn pool() {
             Err(why) => println!("{path}\t{axioms}\t0\t{why}\t{ms}"),
             Ok(r) => {
                 let same = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    super::assert_same_diagnostics(&onto, &r.ontology);
+                    super::assert_same_diagnostics(&onto, &r.ontology());
                 }))
                 .is_ok();
                 differ += usize::from(!same);

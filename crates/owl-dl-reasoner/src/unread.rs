@@ -35,11 +35,11 @@ use std::time::Instant;
 
 use horned_owl::model::{
     AnnotatedComponent, Class, ClassExpression as CE, Component as C, DataProperty, DataRange,
-    DeclareClass, ForIRI, Individual, MutableOntology, ObjectPropertyExpression as Ope,
+    DeclareClass, ForIRI, Individual, ObjectPropertyExpression as Ope,
     SubObjectPropertyExpression as SubOpe,
 };
 use horned_owl::ontology::set::SetOntology;
-use owl_dl_core::ontology::LeftOut;
+use owl_dl_core::ontology::{CheckConsistency, LeftOut};
 use owl_dl_core::rules::is_hidden_class_iri;
 use owl_dl_core::top_bottom_roles::{OWL_TOP_DATA_PROPERTY, OWL_TOP_OBJECT_PROPERTY};
 use owl_dl_core::{InternalOntology, OWL_NOTHING_IRI, OWL_THING_IRI};
@@ -54,7 +54,7 @@ use crate::shared_model::{Need, Source, shared_model_enabled};
 const OWL_BOTTOM_OBJECT_PROPERTY: &str = "http://www.w3.org/2002/07/owl#bottomObjectProperty";
 const RDFS_LITERAL: &str = "http://www.w3.org/2000/01/rdf-schema#Literal";
 
-/// Deeper class expressions than this refuse the reduction: the copy of the ontology is made by
+/// Deeper class expressions than this refuse the reduction: the copy for the checker of models is made by
 /// recursive code of `horned-owl` on the caller's stack.
 const MAX_DEPTH: usize = 100;
 
@@ -96,7 +96,7 @@ pub struct UnreadStats {
     pub put_back: usize,
     /// Why nothing was left out.
     pub not_used: Option<String>,
-    /// Time of the search for such axioms, and of the copy without them and its conversion.
+    /// Time of the search for such axioms, and of the conversion of the others.
     pub scan_ms: u64,
     /// What the runs before the last one added to the counts that this process keeps.
     #[doc(hidden)]
@@ -186,7 +186,9 @@ struct LeftAxiom<'a, A: ForIRI> {
 
 /// `O` without the axioms that nothing reads.
 pub(crate) struct Reduced<'a, A: ForIRI> {
-    pub(crate) ontology: SetOntology<A>,
+    kept: Vec<&'a AnnotatedComponent<A>>,
+    /// The classes of left-out axioms. One that occurs nowhere else still belongs in the taxonomy.
+    declared: Vec<AnnotatedComponent<A>>,
     left: Vec<LeftAxiom<'a, A>>,
     /// How many axioms are in `left`, annotations ignored.
     pub(crate) left_out: usize,
@@ -232,7 +234,12 @@ pub(crate) fn classify<A: ForIRI>(
     let before = ProcessCounts::now();
     for round in 0.. {
         #[cfg(debug_assertions)]
-        assert_same_diagnostics(ontology, &converted.reduced.ontology);
+        {
+            let copy = converted.reduced.ontology();
+            assert_same_diagnostics(ontology, &copy);
+            let copy = owl_dl_core::convert::convert_ontology(&copy).expect("converted before");
+            assert_eq!(copy.axioms, converted.internal.axioms);
+        }
         stats.left_out = converted.reduced.left_out;
         stats.discarded = ProcessCounts::now().since(&before);
         let (again, why) = {
@@ -286,7 +293,8 @@ pub(crate) fn classify<A: ForIRI>(
 impl<'a, A: ForIRI> Reduced<'a, A> {
     /// Refused if so few are left out that it does not pay.
     fn new(
-        ontology: SetOntology<A>,
+        kept: Vec<&'a AnnotatedComponent<A>>,
+        declared: Vec<AnnotatedComponent<A>>,
         left: Vec<LeftAxiom<'a, A>>,
         whole: usize,
     ) -> Result<Self, Refusal> {
@@ -308,16 +316,26 @@ impl<'a, A: ForIRI> Reduced<'a, A> {
             return Err("the unread existentials are too small a part");
         }
         Ok(Self {
-            ontology,
+            kept,
+            declared,
             left,
             left_out: distinct,
             whole,
         })
     }
 
+    fn axioms(&self) -> impl Iterator<Item = &AnnotatedComponent<A>> {
+        self.kept.iter().copied().chain(&self.declared)
+    }
+
+    /// A copy, for the checker of models.
+    pub(crate) fn ontology(&self) -> SetOntology<A> {
+        self.axioms().cloned().collect()
+    }
+
     /// Refused if no run could show which fillers have members.
     pub(crate) fn convert(self) -> Result<Converted<'a, A>, Refusal> {
-        let mut internal = owl_dl_core::convert::convert_ontology(&self.ontology)
+        let mut internal = owl_dl_core::convert::convert_axioms(&self.axioms().collect::<Vec<_>>())
             .map_err(|_| "the rest could not be converted")?;
         let saturation_decides = saturation_decides_classes(&internal);
         // The fast path asks for no model.
@@ -331,11 +349,20 @@ impl<'a, A: ForIRI> Reduced<'a, A> {
             .copied()
             .collect();
         let gone = |a: &&&str| internal.vocabulary.individual_id(a).is_none();
+        // Else a checked model shows it.
+        let check_consistency = if !saturation_decides {
+            CheckConsistency::No
+        } else if individuals.is_empty() {
+            let id = |l: &LeftAxiom<'_, A>| internal.vocabulary.class_id(l.a);
+            CheckConsistency::IfPresent(self.left.iter().filter_map(id).collect())
+        } else {
+            // Individuals in class axioms change how the wedge blocks.
+            CheckConsistency::Yes
+        };
         internal.left_out = LeftOut {
             existentials: self.left.iter().map(|l| l.existentials).sum(),
             individuals: individuals.iter().filter(gone).count(),
-            // Else a checked model shows it.
-            check_consistency: saturation_decides,
+            check_consistency,
         };
         Ok(Converted {
             reduced: self,
@@ -360,7 +387,7 @@ impl<'a, A: ForIRI> Converted<'a, A> {
                 .expect("a class of a left-out axiom is declared")
         };
         Source::needing(
-            &self.reduced.ontology,
+            || Checker::new(&self.reduced.ontology()),
             Need::new(
                 self.need().map(|(_, a, b)| (id(a), id(b))).collect(),
                 !self.saturation_decides,
@@ -375,7 +402,7 @@ impl<'a, A: ForIRI> Converted<'a, A> {
         if self.saturation_decides {
             return None;
         }
-        match Checker::new(&self.reduced.ontology) {
+        match Checker::new(&self.reduced.ontology()) {
             Ok(checker) => {
                 self.checker = Some(checker);
                 None
@@ -427,7 +454,8 @@ impl<'a, A: ForIRI> Converted<'a, A> {
         let need: Vec<usize> = self.need().map(|(i, ..)| i).collect();
         let back: HashSet<usize> = empty.iter().map(|&i| need[i]).collect();
         let Reduced {
-            mut ontology,
+            mut kept,
+            declared,
             left,
             whole,
             ..
@@ -437,12 +465,12 @@ impl<'a, A: ForIRI> Converted<'a, A> {
             if !back.contains(&i) {
                 rest.push(l);
             } else if l.individuals.is_empty() {
-                ontology.insert(l.axiom.clone());
+                kept.push(l.axiom);
             } else {
                 return Err("its axiom names an individual");
             }
         }
-        Reduced::new(ontology, rest, whole)?.convert()
+        Reduced::new(kept, declared, rest, whole)?.convert()
     }
 }
 
@@ -958,24 +986,19 @@ pub(crate) fn reduce<A: ForIRI>(ontology: &SetOntology<A>) -> Result<Reduced<'_,
             return Err("a class axiom names an individual");
         }
     }
-    // Before the copy, which takes longer.
-    let mut reduced = Reduced::new(SetOntology::new(), left, ontology.iter().len())?;
+    let mut reduced = Reduced::new(Vec::new(), Vec::new(), left, ontology.iter().len())?;
     if owl_dl_core::nesting::nesting_depth(ontology) > MAX_DEPTH {
         return Err("a class expression is nested too deeply");
     }
 
-    let mut kept = SetOntology::new();
     let mut skip = left_out.iter().copied().peekable();
-    for (at, ac) in ontology.iter().enumerate() {
-        if skip.next_if_eq(&at).is_none() {
-            kept.insert(ac.clone());
-        }
-    }
-    // A class that occurs nowhere else still belongs in the taxonomy.
-    for c in classes {
-        kept.insert(DeclareClass(c.clone()));
-    }
-    reduced.ontology = kept;
+    reduced.kept = (ontology.iter().enumerate())
+        .filter(|(at, _)| skip.next_if_eq(at).is_none())
+        .map(|(_, ac)| ac)
+        .collect();
+    reduced.declared = (classes.into_iter())
+        .map(|c| DeclareClass(c.clone()).into())
+        .collect();
     Ok(reduced)
 }
 

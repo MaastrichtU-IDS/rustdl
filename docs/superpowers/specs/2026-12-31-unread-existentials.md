@@ -92,7 +92,28 @@ in full, and the result and all its signals are those of that run. There are two
 2. **A checked model** (`RUSTDL_SHARED_MODEL`, on by default) **has a member of `B`**. The checker reads the axioms
    of `K`, assertions included, so this needs no other condition.
 
-If neither can hold (`K` is not EL and the shared model is off), `O` is classified without a run on `K`.
+If neither can hold (`K` is not EL, and the shared model is off or its checker does not know a kind of
+axiom in `K`, such as a data domain), `O` is classified without a run on `K`.
+
+**Putting axioms back.** The saturation of `K`, and the models, can prove that a filler `B` is empty although
+`A` is not known to be. Then only the axioms with such a pair are put back: `K' = K ∪ D'` with `D' ⊆ D`, and
+`classify` starts again with `K'`. Nothing in the proof changes, since it is about any set of axioms to leave out
+that C1 to C3 admit:
+
+- *C1.* The axioms of `D` are never readers. An axiom put back has `∃` and `HasValue` at `+` only, nested
+  ones in fillers included, and there neither reads its role (table C1). So `K'` reads the roles that `K`
+  reads, and `D \ D'` still has only unread roles.
+- *C2* is about each left-out axiom by itself.
+- *C3.* All of it is asked of `O`, except that a left-out axiom may name an individual. Back in `K'` it would
+  be a class axiom that does, and step 1 of the proof would fail. So such an axiom is not put back: `O` is
+  classified.
+- *C4* is asked again, of `K'`. Also whether `K'` is EL: an axiom that is back can make a symmetric or inverse
+  role used, and the gate of the saturation then no longer admits it.
+
+With `A ⊑ ∃r.B` back, `A` is empty, and so is what lies below `A`, which may be the filler of another axiom
+of `D`. These go back in the same step. What follows through axioms of `K` is only seen in the next one. After
+three such rounds `O` is classified at once, as it is when too few axioms are left for the two thresholds: what was
+spent is spent, and from there on the same argument holds as at the start.
 
 *Why 1 is enough, although consistency is often trusted.* With individuals, `classify` mostly trusts a
 `Sat` of the wedge for the consistency (`relies_on_trusted_consistency`). If `K` is consistent, its
@@ -161,8 +182,14 @@ trusted consistency is right, see C4), so each signal of the run on `K` is true 
   (`trusted_sat_refutations`, `incomplete`). Two runs of an incomplete engine with other search orders
   and time limits can still find different parts of the same consequences.
 - **`consistent`.** In case 2 a model proves it, and `relies_on_trusted_consistency` is set to false
-  (without the flag the shared model does not change that field). In case 1 see C4. An undetermined consistency of `K`
+  (without the flag the shared model does not change that field), and with it the two counts of clauses that the
+  trusted wedge refused or deferred. In case 1 see C4, and the next paragraph. An undetermined consistency of `K`
   leads to the run on `O`.
+- **The check of a wedge model (#661).** The wedge's `Sat` for the consistency is trusted, unless its graph has a
+  node that is blocked by one with more labels; then the main tableau decides within 2 s. An axiom that is left
+  out can be what makes that node (`B ⊑ ∃r.B` is the simplest). So the run on `O` could prove what the run on `K` only trusts.
+  Therefore in case 1 the main tableau is always asked about `K`, by the same code and with the same limit.
+  What it proves of `K` holds for `O`; it can also find that `K` is inconsistent, and then `O` is.
 - **`completeness_guaranteed`** is asked of the run on `K`. It may be true where the run on `O` says
   false, because what is left out was outside pure EL: correct, by the theorem.
 - **Shared model:** "does not follow" means from `K`, which is the same.

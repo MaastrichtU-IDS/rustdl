@@ -51,7 +51,7 @@
 //! A certified fact that contradicts the saturation closure refuses the whole certificate
 //! ([`SharedModel::read`]), and so does a reported class that the checker does not know.
 
-use std::cell::{Cell, OnceCell};
+use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -107,6 +107,16 @@ pub(crate) fn size(internal: &InternalOntology) -> usize {
         + internal.left_out.individuals
 }
 
+impl Need {
+    pub(crate) fn new(pairs: Vec<(ClassId, ClassId)>, by_model: bool) -> Self {
+        Self {
+            pairs,
+            by_model,
+            ..Self::default()
+        }
+    }
+}
+
 /// Largest construction for an ontology with this many classes and individuals.
 ///
 /// An ontology of 30 classes can have millions of contexts, and took a minute and 1.5 GB to reach
@@ -156,39 +166,70 @@ pub struct SharedModelStats {
 /// source (`complex_disjoint`); the certificate serves both.
 pub(crate) struct Source<'a> {
     read: Box<dyn Fn() -> Result<Checker, Refusal> + 'a>,
+    checker: RefCell<Option<Checker>>,
     made: OnceCell<SharedModel>,
-    need: Vec<(ClassId, ClassId)>,
-    filled: Cell<bool>,
+    /// Whether to make a model (`RUSTDL_SHARED_MODEL`).
+    on: bool,
+    need: Need,
+}
+
+/// `RUSTDL_UNREAD_ROLES`: for each pair the second class must have a member, or the first be
+/// empty. Empty without that flag.
+#[derive(Default)]
+pub(crate) struct Need {
+    pairs: Vec<(ClassId, ClassId)>,
+    /// A checked model has to show it, since the saturation cannot.
+    by_model: bool,
+    /// The positions of the pairs that are known to fail.
+    empty: RefCell<Vec<usize>>,
+    /// Why the models do not show it, from the last time they were asked.
+    open: RefCell<Option<String>>,
 }
 
 impl<'a> Source<'a> {
     /// `None` with the flag off.
     pub(crate) fn new<A: ForIRI>(source: &'a SetOntology<A>) -> Option<Self> {
-        shared_model_enabled().then(|| Self {
+        shared_model_enabled().then(|| Self::needing(source, Need::default(), None))
+    }
+
+    /// Also with the flag off. `checker` is one of `source`, if it is made already.
+    pub(crate) fn needing<A: ForIRI>(
+        source: &'a SetOntology<A>,
+        need: Need,
+        checker: Option<Checker>,
+    ) -> Self {
+        Self {
             read: Box::new(|| Checker::new(source)),
+            checker: RefCell::new(checker),
             made: OnceCell::new(),
-            need: Vec::new(),
-            filled: Cell::new(false),
-        })
+            on: shared_model_enabled(),
+            need,
+        }
     }
 
-    /// `RUSTDL_UNREAD_ROLES`: the run is of use only if for each of these pairs the second class
-    /// has a member in a checked model, or the first is empty.
-    pub(crate) fn needing(self, need: Vec<(ClassId, ClassId)>) -> Self {
-        Self { need, ..self }
+    /// Whether to ask for a [`Self::model`].
+    pub(crate) fn on(&self) -> bool {
+        self.on
     }
 
-    /// Whether that holds, as far as the models and the closure tell. True without such pairs.
+    /// Whether the run is still of use after this model ([`Need`]).
     pub(crate) fn fill(&self, model: &SharedModel, closure: &Subsumers) -> bool {
-        let filled = (self.need.iter())
+        if !self.need.by_model {
+            return true;
+        }
+        if self.note_empty(closure, |c| {
+            closure.is_unsatisfiable(c) || model.empty.contains(&c)
+        }) {
+            return false;
+        }
+        let filled = (self.need.pairs.iter())
             .all(|(a, b)| model.labels.contains_key(b) || closure.is_unsatisfiable(*a));
-        self.filled.set(filled);
+        let why = (!filled).then(|| match &model.stats.not_used {
+            Some(why) => format!("no checked model was made: {why}"),
+            None => "a class that is referred to was not shown to have a member".to_owned(),
+        });
+        self.need.open.replace(why);
         filled
-    }
-
-    /// The last answer of [`Self::fill`]; false if the run never came to it.
-    pub(crate) fn filled(&self) -> bool {
-        self.filled.get()
     }
 
     /// The certificate for a run in which `searches` classes would need a search of their
@@ -215,7 +256,8 @@ impl<'a> Source<'a> {
                     .map(|t| started + t),
                 ..largest(size(internal))
             };
-            let made = (self.read)()
+            let checker = self.checker.take().map_or_else(|| (self.read)(), Ok);
+            let made = checker
                 .map_err(|refusal| format!("refused: {refusal}"))
                 .and_then(|checker| {
                     run_on(checker, internal, closure, &limits).map_err(|e| e.to_string())
@@ -232,17 +274,77 @@ impl<'a> Source<'a> {
         })
     }
 
+    /// Whether the saturation shows that the run is of no use: a class that is needed is empty
+    /// and the one that needs it is not. Then [`Self::empty`] has all that follow from it.
+    pub(crate) fn finds_empty(&self, closure: &Subsumers) -> bool {
+        if closure.globally_inconsistent() || closure.top_is_unsat() {
+            return false;
+        }
+        self.note_empty(closure, |c| closure.is_unsatisfiable(c))
+    }
+
+    fn note_empty(&self, closure: &Subsumers, empty: impl Fn(ClassId) -> bool) -> bool {
+        let pairs = &self.need.pairs;
+        let mut found: Vec<usize> = (0..pairs.len())
+            .filter(|&i| empty(pairs[i].1) && !empty(pairs[i].0))
+            .collect();
+        if !found.is_empty() {
+            // `A ⊑ ∃r.B` makes `A` empty once it is put back, and so all below `A`.
+            let mut below: HashMap<ClassId, Vec<ClassId>> = HashMap::new();
+            let mut users: HashMap<ClassId, Vec<usize>> = HashMap::new();
+            for (i, &(_, b)) in pairs.iter().enumerate() {
+                users.entry(b).or_default().push(i);
+            }
+            for &b in users.keys() {
+                below.entry(b).or_default().push(b);
+                for sup in closure.subsumers_of(b) {
+                    below.entry(sup).or_default().push(b);
+                }
+            }
+            let mut seen: HashSet<usize> = found.iter().copied().collect();
+            let mut at = 0;
+            while let Some(&i) = found.get(at) {
+                at += 1;
+                // Once per class.
+                for b in below.remove(&pairs[i].0).unwrap_or_default() {
+                    let new = users[&b].iter().copied();
+                    found.extend(new.filter(|&j| !empty(pairs[j].0) && seen.insert(j)));
+                }
+            }
+        }
+        let any = !found.is_empty();
+        self.need.empty.replace(found);
+        any
+    }
+
+    /// The positions of the pairs of [`Need`] whose second class is empty.
+    pub(crate) fn empty(&self) -> Vec<usize> {
+        self.need.empty.take()
+    }
+
+    /// Why the pairs of [`Need`] are not all settled by a model, if they have to be.
+    pub(crate) fn open(&self) -> Option<String> {
+        let not_asked = || "no checked model was asked for".to_owned();
+        (self.need.by_model && self.made.get().is_none())
+            .then(not_asked)
+            .or_else(|| self.need.open.take())
+    }
+
     /// Whether a checked model was made: then the source is consistent.
     pub(crate) fn has_model(&self) -> bool {
         (self.made.get()).is_some_and(|model| !model.labels.is_empty())
     }
 
     /// What to report: the certificate's numbers, or that `classify` never asked for one.
-    pub(crate) fn stats(&self) -> SharedModelStats {
-        self.made.get().map_or_else(
-            || SharedModel::unused("no class needed a search").stats,
-            |made| made.stats.clone(),
-        )
+    /// `None` with the flag off.
+    pub(crate) fn stats(&self) -> Option<SharedModelStats> {
+        let stats = || {
+            self.made.get().map_or_else(
+                || SharedModel::unused("no class needed a search").stats,
+                |made| made.stats.clone(),
+            )
+        };
+        self.on.then(stats)
     }
 }
 

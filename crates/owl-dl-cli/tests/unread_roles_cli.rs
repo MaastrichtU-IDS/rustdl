@@ -66,46 +66,63 @@ fn classify_reports_what_was_left_out() {
     let text = run(true, &[], &["classify", file]);
     let out = String::from_utf8(text.stdout).unwrap();
     assert!(
-        out.contains("# unread existentials: left_out=1 full_run=false"),
+        out.contains("# unread existentials: left_out=1 put_back=0 full_run=false"),
         "{out}"
     );
     let _ = std::fs::remove_file(path);
 }
 
-/// The counts that the process keeps are those of the second run alone.
+/// The counts that the process keeps are those of the last run alone: on the whole ontology, or with
+/// one of two axioms put back.
 #[test]
-fn a_full_run_reports_its_own_counts() {
-    let path = write(
-        "full",
-        // What goes has an inverse, so the whole ontology needs the wedge.
-        "SubClassOf(:A ObjectSomeValuesFrom(ObjectInverseOf(:r) :B)) SubClassOf(:B owl:Nothing) \
-         SubClassOf(:Y :A) SubClassOf(:N ObjectSomeValuesFrom(ObjectInverseOf(:q) :C))",
-    );
+fn a_second_run_reports_its_own_counts() {
+    // What goes has an inverse, so the whole ontology needs the wedge.
+    let empty = "SubClassOf(:A ObjectSomeValuesFrom(ObjectInverseOf(:r) :B)) \
+         SubClassOf(:B owl:Nothing) SubClassOf(:Y :A) \
+         SubClassOf(:P ObjectSomeValuesFrom(:s :P)) \
+         SubClassOf(:P ObjectAllValuesFrom(ObjectInverseOf(:s) :T))";
+    let other = "SubClassOf(:N ObjectSomeValuesFrom(ObjectInverseOf(:q) :C))";
+    let path = write("full", &format!("{empty} {other}"));
     let file = path.to_str().unwrap();
+    let rest = write(
+        "rest-of-two",
+        &format!("{empty} Declaration(Class(:N)) Declaration(Class(:C))"),
+    );
+    let rest_file = rest.to_str().unwrap();
     // One context is not enough for the inverse role, so every saturation is cut.
     for env in [
         vec![("RUSTDL_SAT_INVERSE", "0")],
         vec![("RUSTDL_SAT_INVERSE", "1"), ("RUSTDL_SAT_INVERSE_MAX", "1")],
     ] {
-        // The model replaces the searches whose counts are compared.
-        let env = [env, vec![("RUSTDL_SHARED_MODEL", "0")]].concat();
-        let off = json(false, &env, &["classify", "--json", file]);
-        let mut on = json(true, &env, &["classify", "--json", file]);
-        let what = on
-            .as_object_mut()
-            .unwrap()
-            .remove("unread_existentials")
-            .unwrap();
+        let compare = |least: &str, same_as: &str, left_out: u64, put_back: u64, full_run: bool| {
+            let off = json(false, &env, &["classify", "--json", same_as]);
+            let on_env = [&env[..], &[("RUSTDL_UNREAD_ROLES_MIN", least)]].concat();
+            let mut on = json(true, &on_env, &["classify", "--json", file]);
+            let what = on
+                .as_object_mut()
+                .unwrap()
+                .remove("unread_existentials")
+                .unwrap();
+            assert_eq!(what["left_out"], left_out);
+            assert_eq!(what["put_back"], put_back);
+            assert_eq!(what["full_run"], full_run);
+            assert_eq!(what["full_run_reason"].is_string(), full_run);
+            let wall = |v: &mut serde_json::Value| v["shared_model"]["wall_ms"] = 0.into();
+            let mut off = off;
+            wall(&mut on);
+            wall(&mut off);
+            assert_eq!(on, off);
+            off
+        };
+        let off = compare("1", rest_file, 1, 1, false);
         assert_eq!(
-            (&what["left_out"], &what["full_run"]),
-            (&2.into(), &true.into())
-        );
-        assert_eq!(on, off);
-        assert!(
-            off["wedge_block_validation"]["sat_exits"].as_u64().unwrap() > 0,
+            off.get("saturation_inverse_cuts").is_some(),
+            env.len() == 2,
             "{off}"
         );
+        compare("2", file, 2, 0, true);
     }
+    let _ = std::fs::remove_file(rest);
     let _ = std::fs::remove_file(path);
 }
 

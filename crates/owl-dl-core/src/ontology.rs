@@ -197,6 +197,9 @@ pub struct LeftOut {
     pub existentials: usize,
     /// Individuals that occur nowhere else.
     pub individuals: usize,
+    /// Whether a trusted model of the consistency wedge is checked on the main tableau. The whole
+    /// ontology may have got that check because of an axiom that was left out (#661).
+    pub check_consistency: bool,
 }
 
 /// #645: one axiom the data-capacity fold rewrote.

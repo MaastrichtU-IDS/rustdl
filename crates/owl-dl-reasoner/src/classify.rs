@@ -1868,6 +1868,12 @@ impl Classification {
         }
     }
 
+    /// A model of every axiom was checked: nothing rests on the consistency wedge.
+    pub(crate) fn consistency_is_proved(&mut self) {
+        self.stats.relies_on_trusted_consistency = false;
+        self.stats.set_consistency_wedge_gaps((0, 0));
+    }
+
     /// Per-call instrumentation for this classification: how many
     /// subsumption queries each engine handled, and how many
     /// unsatisfiable classes each engine flagged.
@@ -2185,49 +2191,22 @@ pub fn classify_with_budget<A: ForIRI>(
     if !crate::unread::unread_roles_enabled() {
         return classify_source(ontology, per_pair_timeout, global_budget);
     }
-    let mut unread = crate::unread::UnreadStats::default();
-    let started = Instant::now();
-    // A run on the whole ontology after one on the reduced one has less of a global budget left
-    // than today's only run, so it could lose answers.
-    let reduced = if global_budget.is_some() {
-        Err("a global time limit is set")
+    let (c, unread) = if global_budget.is_some() {
+        // A run on the whole ontology after one on the reduced one has less of a global budget left
+        // than today's only run, so it could lose answers.
+        (
+            None,
+            crate::unread::UnreadStats::not_used("a global time limit is set"),
+        )
     } else {
-        crate::unread::reduce(ontology).and_then(|reduced| {
-            #[cfg(debug_assertions)]
-            crate::unread::assert_same_diagnostics(ontology, &reduced.ontology);
-            reduced.convert()
+        crate::unread::classify(ontology, |internal, source| {
+            classify_top_down_source(internal, Some(source), per_pair_timeout, None)
         })
     };
-    unread.scan_ms = crate::unread::elapsed_ms(started);
-    match reduced {
-        Err(why) => unread.not_used = Some(why.to_owned()),
-        Ok(reduced) => {
-            unread.left_out = reduced.left_out;
-            let before = crate::unread::ProcessCounts::now();
-            let source = reduced.source();
-            let c = classify_top_down_source(
-                &reduced.internal,
-                source.as_ref(),
-                per_pair_timeout,
-                None,
-            );
-            // An error is left to the run on the whole ontology.
-            if let Ok(mut c) = c
-                && reduced.stands(&c, source.as_ref())
-            {
-                if source.is_some_and(|source| source.has_model()) {
-                    // That model is one of every axiom, the assertions included. The run on the
-                    // whole ontology can prove its consistency by a search, so say it here too.
-                    c.stats.relies_on_trusted_consistency = false;
-                }
-                c.stats.unread = Some(unread);
-                return Ok(c);
-            }
-            unread.full_run = true;
-            unread.discarded = crate::unread::ProcessCounts::now().since(&before);
-        }
-    }
-    let mut c = classify_source(ontology, per_pair_timeout, global_budget)?;
+    let mut c = match c {
+        Some(c) => c,
+        None => classify_source(ontology, per_pair_timeout, global_budget)?,
+    };
     c.stats.unread = Some(unread);
     Ok(c)
 }
@@ -5246,7 +5225,7 @@ fn classify_top_down_source(
     global_deadline: Option<Instant>,
 ) -> Result<Classification, ReasonError> {
     let mut c = classify_top_down_tiers(internal, source, per_pair_timeout, global_deadline)?;
-    c.stats.shared_model = source.map(crate::shared_model::Source::stats);
+    c.stats.shared_model = source.and_then(crate::shared_model::Source::stats);
     Ok(c)
 }
 
@@ -5709,6 +5688,11 @@ fn classify_top_down_internal_impl(
         ));
     }
 
+    // `RUSTDL_UNREAD_ROLES`: the caller would not use the result, so it need not wait for it.
+    if source.is_some_and(|source| source.finds_empty(&closure)) {
+        return Err(ReasonError::NoVerdict);
+    }
+
     let t_precheck = Instant::now();
     // Sound KB-level inconsistency pre-check (`RUSTDL_CLASSIFY_INCONSISTENCY`,
     // default OFF). Placed BEFORE the fast-path branch so both dispatch arms —
@@ -5996,7 +5980,7 @@ fn classify_top_down_internal_impl(
     // classes that have an element in it. See `shared_model`.
     let certified_row = |i: usize| proven.oracle(reported.class_id(i));
     let shared = source
-        .filter(|_| crate::label_heuristic_enabled())
+        .filter(|source| source.on() && crate::label_heuristic_enabled())
         .map(|source| {
             let undecided = |i: &usize| {
                 !closure.is_unsatisfiable(reported.class_id(*i)) && certified_row(*i).is_none()
@@ -6004,7 +5988,7 @@ fn classify_top_down_internal_impl(
             let searches = (0..n).filter(undecided).count();
             source.model(internal, &closure, searches, global_deadline)
         });
-    // `RUSTDL_UNREAD_ROLES`: the caller would not use the result, so it need not wait for it.
+    // `RUSTDL_UNREAD_ROLES`: as above, now that there is a model.
     if let (Some(source), Some(shared)) = (source, shared)
         && !source.fill(shared, &closure)
     {

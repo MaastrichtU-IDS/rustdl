@@ -474,9 +474,13 @@ pub(crate) struct ClassifyJson {
 pub(crate) struct UnreadExistentialsJson {
     /// How many axioms were left out, annotations ignored.
     pub(crate) left_out: usize,
-    /// A class they refer to is empty, or was not shown to have a member, so the whole ontology
-    /// was classified after all. The result and every other field are those of that run.
+    /// How many others were put back, since a class that they refer to is empty.
+    pub(crate) put_back: usize,
+    /// The result did not stand, so the whole ontology was classified after all. The result and
+    /// every other field are those of that run.
     pub(crate) full_run: bool,
+    /// Why, `null` without a full run.
+    pub(crate) full_run_reason: Option<String>,
     /// Why nothing was left out, `null` if something was.
     pub(crate) not_used: Option<String>,
     /// Time of the search for such axioms, and of the copy without them and its conversion.
@@ -1478,7 +1482,9 @@ pub(crate) fn build_classify_json(
         }),
         unread_existentials: stats.unread.as_ref().map(|u| UnreadExistentialsJson {
             left_out: u.left_out,
+            put_back: u.put_back,
             full_run: u.full_run,
+            full_run_reason: u.full_run_reason.clone(),
             not_used: u.not_used.clone(),
             scan_ms: u.scan_ms,
         }),

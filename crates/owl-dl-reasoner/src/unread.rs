@@ -43,11 +43,13 @@ use owl_dl_core::ontology::LeftOut;
 use owl_dl_core::rules::is_hidden_class_iri;
 use owl_dl_core::top_bottom_roles::{OWL_TOP_DATA_PROPERTY, OWL_TOP_OBJECT_PROPERTY};
 use owl_dl_core::{InternalOntology, OWL_NOTHING_IRI, OWL_THING_IRI};
+use owl_dl_verify::shared_model::checker::Checker;
 
+use crate::ReasonError;
 use crate::classify::{
     Classification, classification_cut, saturation_decides_classes, saturation_fast_path_admits,
 };
-use crate::shared_model::{Source, shared_model_enabled};
+use crate::shared_model::{Need, Source, shared_model_enabled};
 
 const OWL_BOTTOM_OBJECT_PROPERTY: &str = "http://www.w3.org/2002/07/owl#bottomObjectProperty";
 const RDFS_LITERAL: &str = "http://www.w3.org/2000/01/rdf-schema#Literal";
@@ -84,15 +86,30 @@ fn min_axioms() -> usize {
 pub struct UnreadStats {
     /// Axioms left out, annotations ignored. With [`Self::full_run`] they were put back.
     pub left_out: usize,
-    /// The first result did not stand (a filler is empty, or was not shown to have a member), so the whole ontology was classified. The result and all its signals are of that run.
+    /// The result without them did not stand, so the whole ontology was classified. The result and
+    /// all its signals are of that run.
     pub full_run: bool,
+    /// Why, with [`Self::full_run`].
+    pub full_run_reason: Option<String>,
+    /// How many axioms were put back before, since a class that they refer to is empty.
+    /// [`Self::left_out`] is without them.
+    pub put_back: usize,
     /// Why nothing was left out.
     pub not_used: Option<String>,
     /// Time of the search for such axioms, and of the copy without them and its conversion.
     pub scan_ms: u64,
-    /// With [`Self::full_run`]: what the first run added to the counts that this process keeps.
+    /// What the runs before the last one added to the counts that this process keeps.
     #[doc(hidden)]
     pub discarded: ProcessCounts,
+}
+
+impl UnreadStats {
+    pub(crate) fn not_used(why: &str) -> Self {
+        Self {
+            not_used: Some(why.to_owned()),
+            ..Self::default()
+        }
+    }
 }
 
 /// The counts of a process that `classify --json` reports.
@@ -133,37 +150,161 @@ impl ProcessCounts {
     }
 }
 
+fn named<A: ForIRI>(i: &Individual<A>) -> Option<&str> {
+    match i {
+        Individual::Named(i) => Some(i.0.as_ref()),
+        Individual::Anonymous(_) => None,
+    }
+}
+
+/// An axiom that was left out.
+struct LeftAxiom<'a, A: ForIRI> {
+    axiom: &'a AnnotatedComponent<A>,
+    a: &'a str,
+    /// The class names in fillers: an empty one makes `a` empty.
+    names: Vec<&'a str>,
+    individuals: Vec<&'a str>,
+    /// How many `∃` are in it.
+    existentials: usize,
+}
+
 /// `O` without the axioms that nothing reads.
 pub(crate) struct Reduced<'a, A: ForIRI> {
     pub(crate) ontology: SetOntology<A>,
+    left: Vec<LeftAxiom<'a, A>>,
+    /// How many axioms are in `left`, annotations ignored.
     pub(crate) left_out: usize,
-    /// `(A, B)`: a left-out axiom of `A` has the class name `B` in a filler.
-    need: Vec<(&'a str, &'a str)>,
-    /// The `∃` in them, and the individuals.
-    existentials: usize,
-    individuals: HashSet<&'a str>,
+    /// How many axioms `O` has.
+    whole: usize,
 }
 
 /// The same, converted.
 pub(crate) struct Converted<'a, A: ForIRI> {
-    ontology: SetOntology<A>,
+    reduced: Reduced<'a, A>,
     pub(crate) internal: InternalOntology,
-    pub(crate) left_out: usize,
-    need: Vec<(&'a str, &'a str)>,
     /// The saturation finds every empty class.
     saturation_decides: bool,
+    /// Else a model is needed.
+    checker: Option<Checker>,
+}
+
+/// How often axioms are put back before the whole ontology is classified. What follows from the
+/// first ones found is put back with them, so more than one round is rare.
+const ROUNDS: usize = 3;
+
+/// Classify without the axioms that nothing reads, by `run`. `None` if the whole ontology has to
+/// be classified.
+pub(crate) fn classify<A: ForIRI>(
+    ontology: &SetOntology<A>,
+    run: impl Fn(&InternalOntology, &Source<'_>) -> Result<Classification, ReasonError>,
+) -> (Option<Classification>, UnreadStats) {
+    let started = Instant::now();
+    let mut stats = UnreadStats::default();
+    let mut first = reduce(ontology).and_then(Reduced::convert);
+    let refusal = match &mut first {
+        Ok(first) => first.refused(),
+        Err(why) => Some((*why).to_owned()),
+    };
+    stats.scan_ms = elapsed_ms(started);
+    let mut converted = match first {
+        Ok(first) if refusal.is_none() => first,
+        _ => {
+            stats.not_used = refusal;
+            return (None, stats);
+        }
+    };
+    let before = ProcessCounts::now();
+    for round in 0.. {
+        #[cfg(debug_assertions)]
+        assert_same_diagnostics(ontology, &converted.reduced.ontology);
+        stats.left_out = converted.reduced.left_out;
+        stats.discarded = ProcessCounts::now().since(&before);
+        let (again, why) = {
+            let checker = converted.checker.take();
+            let source = converted.source(checker);
+            let c = run(&converted.internal, &source);
+            let inconsistent = c.as_ref().is_ok_and(|c| c.stats().inconsistent);
+            let empty = source.empty();
+            if empty.is_empty() || inconsistent {
+                match converted.stands(c, &source) {
+                    Ok(mut c) => {
+                        if source.has_model() {
+                            // That model is one of every axiom, the assertions included. The run on
+                            // the whole ontology can prove its consistency by a search, so say it
+                            // here too.
+                            c.consistency_is_proved();
+                        }
+                        return (Some(c), stats);
+                    }
+                    Err(why) => (None, why),
+                }
+            } else if round == ROUNDS {
+                (
+                    None,
+                    format!("a class that is referred to is empty, after {ROUNDS} rounds"),
+                )
+            } else {
+                (Some(empty), String::new())
+            }
+        };
+        let why = match again {
+            None => why,
+            Some(empty) => match converted.put_back(&empty) {
+                Ok(mut next) => match next.refused() {
+                    None => {
+                        stats.put_back += stats.left_out - next.reduced.left_out;
+                        converted = next;
+                        continue;
+                    }
+                    Some(why) => why,
+                },
+                Err(why) => format!("a class that is referred to is empty: {why}"),
+            },
+        };
+        stats.full_run = true;
+        stats.full_run_reason = Some(why);
+        break;
+    }
+    stats.discarded = ProcessCounts::now().since(&before);
+    (None, stats)
 }
 
 impl<'a, A: ForIRI> Reduced<'a, A> {
+    /// Refused if so few are left out that it does not pay.
+    fn new(
+        ontology: SetOntology<A>,
+        left: Vec<LeftAxiom<'a, A>>,
+        whole: usize,
+    ) -> Result<Self, Refusal> {
+        // Axioms without annotations are distinct already.
+        let (plain, noted): (Vec<_>, Vec<_>) =
+            (left.iter().map(|l| l.axiom)).partition(|axiom| axiom.ann.is_empty());
+        let mut distinct = plain.len();
+        if !noted.is_empty() {
+            let mut noted: HashSet<&C<A>> = noted.into_iter().map(|ac| &ac.component).collect();
+            for ac in plain {
+                noted.remove(&ac.component);
+            }
+            distinct += noted.len();
+        }
+        if distinct < min_axioms().max(1) {
+            return Err("too few unread existentials");
+        }
+        if distinct < whole / MIN_SHARE {
+            return Err("the unread existentials are too small a part");
+        }
+        Ok(Self {
+            ontology,
+            left,
+            left_out: distinct,
+            whole,
+        })
+    }
+
     /// Refused if no run could show which fillers have members.
     pub(crate) fn convert(self) -> Result<Converted<'a, A>, Refusal> {
         let mut internal = owl_dl_core::convert::convert_ontology(&self.ontology)
             .map_err(|_| "the rest could not be converted")?;
-        let gone = |a: &&&str| internal.vocabulary.individual_id(a).is_none();
-        internal.left_out = LeftOut {
-            existentials: self.existentials,
-            individuals: self.individuals.iter().filter(gone).count(),
-        };
         let saturation_decides = saturation_decides_classes(&internal);
         // The fast path asks for no model.
         if !saturation_decides
@@ -171,42 +312,122 @@ impl<'a, A: ForIRI> Reduced<'a, A> {
         {
             return Err("the rest is not in the EL fragment");
         }
+        let individuals: HashSet<&str> = (self.left.iter())
+            .flat_map(|l| &l.individuals)
+            .copied()
+            .collect();
+        let gone = |a: &&&str| internal.vocabulary.individual_id(a).is_none();
+        internal.left_out = LeftOut {
+            existentials: self.left.iter().map(|l| l.existentials).sum(),
+            individuals: individuals.iter().filter(gone).count(),
+            // Else a checked model shows it.
+            check_consistency: saturation_decides,
+        };
         Ok(Converted {
-            ontology: self.ontology,
+            reduced: self,
             internal,
-            left_out: self.left_out,
-            need: self.need,
             saturation_decides,
+            checker: None,
         })
     }
 }
 
-impl<A: ForIRI> Converted<'_, A> {
-    /// For the checked models of `RUSTDL_SHARED_MODEL`.
-    pub(crate) fn source(&self) -> Option<Source<'_>> {
-        let source = Source::new(&self.ontology)?;
-        if self.saturation_decides {
-            return Some(source);
-        }
-        let id = |iri| self.internal.vocabulary.class_id(iri);
-        // Each name is declared, so none is missing.
-        let need = (self.need.iter()).map(|(a, b)| Some((id(a)?, id(b)?)));
-        Some(source.needing(need.collect::<Option<_>>()?))
+impl<'a, A: ForIRI> Converted<'a, A> {
+    /// Position of the axiom, `A` and `B`, for each class name `B` in a filler of an axiom of `A`.
+    fn need(&self) -> impl Iterator<Item = (usize, &'a str, &'a str)> {
+        (self.reduced.left.iter().enumerate())
+            .flat_map(|(i, l)| l.names.iter().map(move |&b| (i, l.a, b)))
     }
 
-    /// Whether the result for the reduced ontology is one for the whole.
-    pub(crate) fn stands(&self, c: &Classification, source: Option<&Source<'_>>) -> bool {
+    fn source(&self, checker: Option<Checker>) -> Source<'_> {
+        // `reduce` declares each name, so none is missing.
+        let id = |iri| {
+            (self.internal.vocabulary.class_id(iri))
+                .expect("a class of a left-out axiom is declared")
+        };
+        Source::needing(
+            &self.reduced.ontology,
+            Need::new(
+                self.need().map(|(_, a, b)| (id(a), id(b))).collect(),
+                !self.saturation_decides,
+            ),
+            checker,
+        )
+    }
+
+    /// Why no checked model can be made, where one is needed. To know it costs milliseconds, and the
+    /// run would find out only after a saturation.
+    fn refused(&mut self) -> Option<String> {
+        if self.saturation_decides {
+            return None;
+        }
+        match Checker::new(&self.reduced.ontology) {
+            Ok(checker) => {
+                self.checker = Some(checker);
+                None
+            }
+            Err(why) => Some(format!("no checked model can be made of the rest: {why}")),
+        }
+    }
+
+    /// The result if it is one for the whole ontology, or why not. Classes that are found empty are
+    /// dealt with before.
+    fn stands(
+        &self,
+        c: Result<Classification, ReasonError>,
+        source: &Source<'_>,
+    ) -> Result<Classification, String> {
+        let open = source.open();
+        let c = match (c, &open) {
+            (Ok(c), _) => c,
+            // `classify` stops when it sees this.
+            (Err(ReasonError::NoVerdict), Some(why)) => return Err(why.clone()),
+            (Err(e), _) => return Err(format!("the run failed: {e}")),
+        };
         let stats = c.stats();
         if stats.inconsistent {
-            return true;
+            return Ok(c);
         }
-        if !self.saturation_decides {
-            return !stats.consistency_undetermined && source.is_some_and(Source::filled);
+        if stats.consistency_undetermined {
+            return Err("the consistency of the rest is undetermined".to_owned());
         }
-        let empty: HashSet<&str> = c.unsatisfiable_classes().into_iter().collect();
-        stats.pure_el_mode
-            && !classification_cut(&stats)
-            && (self.need.iter()).all(|(a, b)| empty.contains(a) || !empty.contains(b))
+        if let Some(why) = open {
+            return Err(why);
+        }
+        if self.saturation_decides {
+            if !stats.pure_el_mode {
+                return Err("the saturation did not answer alone".to_owned());
+            }
+            if classification_cut(&stats) {
+                return Err("a limit cut the run".to_owned());
+            }
+        }
+        Ok(c)
+    }
+
+    /// Put back the axioms at these positions of [`Self::need`]. They are axioms of `O`, so what is
+    /// left is again `O` without axioms that nothing reads: they have `∃` at the top or in a filler
+    /// of one, which reads no role. But an individual in one would be in a class axiom then.
+    fn put_back(self, empty: &[usize]) -> Result<Self, Refusal> {
+        let need: Vec<usize> = self.need().map(|(i, ..)| i).collect();
+        let back: HashSet<usize> = empty.iter().map(|&i| need[i]).collect();
+        let Reduced {
+            mut ontology,
+            left,
+            whole,
+            ..
+        } = self.reduced;
+        let mut rest = Vec::with_capacity(left.len());
+        for (i, l) in left.into_iter().enumerate() {
+            if !back.contains(&i) {
+                rest.push(l);
+            } else if l.individuals.is_empty() {
+                ontology.insert(l.axiom.clone());
+            } else {
+                return Err("its axiom names an individual");
+            }
+        }
+        Reduced::new(ontology, rest, whole)?.convert()
     }
 }
 
@@ -696,53 +917,34 @@ pub(crate) fn reduce<A: ForIRI>(ontology: &SetOntology<A>) -> Result<Reduced<'_,
     scan.close();
 
     let mut left_out: Vec<usize> = Vec::new();
-    // Axioms without annotations are distinct already.
-    let mut plain = 0;
-    let mut annotated: HashSet<&C<A>> = HashSet::new();
+    let mut left: Vec<LeftAxiom<'_, A>> = Vec::new();
     let mut classes: HashSet<&Class<A>> = HashSet::new();
-    let mut need: Vec<(&str, &str)> = Vec::new();
-    let mut existentials = 0;
-    let mut individuals: HashSet<&str> = HashSet::new();
     for (at, ac) in candidates {
         let Some((a, e)) = existential(&ac.component) else {
             continue;
         };
         if e.roles.iter().all(|r| scan.unread(r)) {
             left_out.push(at);
-            if ac.ann.is_empty() {
-                plain += 1;
-                existentials += e.roles.len();
-            } else if annotated.insert(&ac.component) {
-                existentials += e.roles.len();
-            }
-            individuals.extend(e.individuals.iter().filter_map(|i| match i {
-                Individual::Named(i) => Some(i.0.as_ref()),
-                Individual::Anonymous(_) => None,
-            }));
             classes.insert(a);
             classes.extend(&e.names);
             // Such a name is left out of the list of classes, and of the empty ones.
             if e.names.iter().any(|b| is_hidden_class_iri(iri(b))) {
                 return Err("a name of rustdl's own is used");
             }
-            need.extend(e.names.iter().map(|b| (iri(a), iri(b))));
+            left.push(LeftAxiom {
+                axiom: ac,
+                a: iri(a),
+                names: e.names.iter().map(|b| iri(b)).collect(),
+                individuals: e.individuals.iter().filter_map(|i| named(i)).collect(),
+                existentials: e.roles.len(),
+            });
         } else if !e.individuals.is_empty() {
             // It stays, so it is a class axiom of the reduced ontology.
             return Err("a class axiom names an individual");
         }
     }
-    if !annotated.is_empty() {
-        for ac in ontology.iter().filter(|ac| ac.ann.is_empty()) {
-            annotated.remove(&ac.component);
-        }
-    }
-    let distinct = plain + annotated.len();
-    if distinct < min.max(1) {
-        return Err("too few unread existentials");
-    }
-    if distinct < ontology.iter().len() / MIN_SHARE {
-        return Err("the unread existentials are too small a part");
-    }
+    // Before the copy, which takes longer.
+    let mut reduced = Reduced::new(SetOntology::new(), left, ontology.iter().len())?;
     if owl_dl_core::nesting::nesting_depth(ontology) > MAX_DEPTH {
         return Err("a class expression is nested too deeply");
     }
@@ -758,13 +960,8 @@ pub(crate) fn reduce<A: ForIRI>(ontology: &SetOntology<A>) -> Result<Reduced<'_,
     for c in classes {
         kept.insert(DeclareClass(c.clone()));
     }
-    Ok(Reduced {
-        ontology: kept,
-        left_out: distinct,
-        need,
-        existentials,
-        individuals,
-    })
+    reduced.ontology = kept;
+    Ok(reduced)
 }
 
 /// Panics if conversion reports something else about the two ontologies.

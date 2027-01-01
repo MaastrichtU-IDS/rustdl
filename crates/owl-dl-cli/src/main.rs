@@ -2364,15 +2364,16 @@ fn write_classification<W: Write>(out: &mut W, h: &Classification) -> std::io::R
     if let Some(unread) = &stats.unread {
         writeln!(
             out,
-            "# unread existentials: left_out={} full_run={} scan_ms={}{}",
+            "# unread existentials: left_out={} put_back={} full_run={} scan_ms={}{}",
             unread.left_out,
+            unread.put_back,
             unread.full_run,
             unread.scan_ms,
-            unread
-                .not_used
-                .as_ref()
-                .map(|why| format!(" (not used: {why})"))
-                .unwrap_or_default()
+            match (&unread.not_used, &unread.full_run_reason) {
+                (Some(why), _) => format!(" (not used: {why})"),
+                (_, Some(why)) => format!(" (classified whole: {why})"),
+                (None, None) => String::new(),
+            }
         )?;
     }
     // Phase line items, in execution order, each MEASURED DIRECTLY. These eight

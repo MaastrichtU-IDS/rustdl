@@ -4399,33 +4399,27 @@ pub(crate) fn classify_inconsistency_precheck_capturing(
     // Route 2: the ABox-seeded wedge (#89). Its deadline is kept: a `Stalled` wedge
     // hands what is left of it to the main tableau (#571).
     let wedge_deadline = route_deadline();
-    match classify_wedge_consistency(
+    // `RUSTDL_UNREAD_ROLES`: what was left out could have made the wedge block.
+    let check_sat =
+        internal.left_out.check_consistency && wedge_consistency_verify_blocks_enabled();
+    let wedge = classify_wedge_consistency(
         internal,
         wedge_deadline,
         global_deadline,
         wedge_cache,
         capture,
-    ) {
+    );
+    let blocks = |c: &ConsistencyCache| c.blocks_rejected() > 0;
+    let check =
+        check_sat && wedge == Some(HyperResult::Sat) || wedge_cache.as_ref().is_some_and(blocks);
+    match wedge {
         Some(HyperResult::Unsat) => return true,
-        // A wedge model decides consistency, whatever route 1 did. Nothing verifies
-        // it here, so classify's "consistent" now rests on it (#429).
-        Some(HyperResult::Sat) => {
-            cut = false;
-            mark_consistency_trusted_wedge();
-            if let Some(cache) = wedge_cache.as_ref() {
-                note_consistency_trusted_gaps(cache.weaker_kb_gaps());
-            }
-        }
         // #661: the wedge reached `Sat`, but its graph holds a non-equality block, so
         // it need not be a model. Decide on the main tableau within
         // `wedge_block_verify_ms` (and what is left of the route's deadline), with no
         // `ABox`-components retry. A give-up keeps the wedge's `Sat`, trusted as in the
-        // arm above. `bounded_prep` is sound here for the reason given in the next arm.
-        Some(HyperResult::Stalled)
-            if wedge_cache
-                .as_ref()
-                .is_some_and(|c| c.blocks_rejected() > 0) =>
-        {
+        // next arm. `bounded_prep` is sound here for the reason given in the one after it.
+        Some(HyperResult::Sat | HyperResult::Stalled) if check => {
             let own = std::time::Instant::now()
                 + std::time::Duration::from_millis(wedge_block_verify_ms());
             let deadline = wedge_deadline.map_or(own, |d| d.min(own));
@@ -4475,6 +4469,15 @@ pub(crate) fn classify_inconsistency_precheck_capturing(
                         note_consistency_trusted_gaps(cache.weaker_kb_gaps());
                     }
                 }
+            }
+        }
+        // A wedge model decides consistency, whatever route 1 did. Nothing verifies
+        // it here, so classify's "consistent" now rests on it (#429).
+        Some(HyperResult::Sat) => {
+            cut = false;
+            mark_consistency_trusted_wedge();
+            if let Some(cache) = wedge_cache.as_ref() {
+                note_consistency_trusted_gaps(cache.weaker_kb_gaps());
             }
         }
         // #571: a `Stalled` wedge decides nothing (the merge-churn guard stops it on

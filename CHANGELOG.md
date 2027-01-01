@@ -9,7 +9,7 @@ All notable changes to rustdl are documented here. Format is based on
 ### Added
 - `RUSTDL_UNREAD_ROLES=1` (experimental, off by default): `classify` leaves out axioms
   "every A has an r to an F" when nothing in the ontology can make use of them. If a class in F is
-  empty, or is not shown to have a member, it classifies everything after all. Only for ontologies with
+  empty it puts the axiom back; if it is not shown to have a member, it classifies everything after all. Only for ontologies with
   at least 300 such axioms (and one in 50), no individuals in class axioms, no keys, no rules and no counts over a data range,
   whose other axioms are in the EL fragment or for which the shared model works, and not with
   `--global-timeout-ms` (in Python: only with `global_timeout_ms=0`). `classify --json` has the new

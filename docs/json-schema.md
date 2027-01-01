@@ -99,20 +99,29 @@ With `RUSTDL_UNREAD_ROLES=1`, and only then, `classify --json` has this field (n
 `--n2-classify` or `--saturation-only`, nor when the parse ran out of time):
 
 ```
-"unread_existentials": { "left_out": int, "full_run": bool, "not_used": string|null, "scan_ms": int }
+"unread_existentials": { "left_out": int, "put_back": int, "full_run": bool,
+  "full_run_reason": string|null, "not_used": string|null, "scan_ms": int }
 ```
 
 The flag (experimental, off by default) leaves out the axioms `A ⊑ ∃r.F` whose properties no
 axiom reads: none of them can change the answer unless a class in `F` is empty. `left_out` is
-their number, annotations ignored. If a class in some `F` is empty and its `A` is not, or if it was not
-shown to have a member, the whole ontology is classified after all (`full_run`); the result and
-every other field are then those of that run. `not_used` says why nothing was left out: fewer than 300
+their number, annotations ignored. If a class in some `F` is proved empty and its `A` is not, such axioms
+are put back (`put_back`, not in `left_out`) and the classification starts again, up to three times. If
+that does not help, or if a class was not shown to have a member, the whole ontology is classified
+after all (`full_run`); the result and every other field are then those of that run, and `left_out` and `put_back`
+say what was tried. `full_run_reason` is a text for people: a class is empty (and why no more axioms were put
+back), a class was not shown to have a member, no checked model was made (and why), the consistency of the rest is
+undetermined, a limit cut the run, or an error. `not_used` says why nothing was left out: fewer than 300
 such axioms (`RUSTDL_UNREAD_ROLES_MIN`) or less than one axiom in 50, a `--global-timeout-ms`, something in the ontology for which this is
 not proved to be safe, such as an individual in a class axiom, or a rest outside the EL fragment
-with `RUSTDL_SHARED_MODEL=0`, where the run could not show that the classes have members.
+where the run could not show that the classes have members: with `RUSTDL_SHARED_MODEL=0`, or with an axiom that the
+checker of the models does not support, such as a data property domain.
 
 With a rest outside the EL fragment, a result with axioms left out rests on a
-checked model of the rest, so `relies_on_trusted_consistency` is then `false`.
+checked model of the rest, so `relies_on_trusted_consistency` is then `false` and
+`consistency_wedge_clauses_refused` and `_deferred` are 0. Inside it, the main tableau tries for up to 2 s
+(`RUSTDL_WEDGE_BLOCK_VERIFY_MS`) to prove the consistency, since a left-out axiom can be what makes the run on the whole
+ontology do so.
 
 All other fields are about the ontology that was classified, except those about
 the input (`dropped`, `collapsed_operands`, `universal_role_ordinary`, `data_case_split_risk`,

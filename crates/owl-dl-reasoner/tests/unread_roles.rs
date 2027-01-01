@@ -127,12 +127,15 @@ enum Expect {
     /// This many could go, but what stays is not in the EL fragment. Then it takes a checked model
     /// (`RUSTDL_SHARED_MODEL`).
     NotEl(usize),
-    /// This many are left out, but a filler is empty.
+    /// This many are left out, but a filler is empty, and the axioms to put back are all of them.
     FullRun(usize),
+    /// So many are left out after these others were put back.
+    PutBack(usize, usize),
 }
-use Expect::{FullRun, LeftOut, NotEl, Read, Refused};
+use Expect::{FullRun, LeftOut, NotEl, PutBack, Read, Refused};
 
 const NOT_EL: &str = "the rest is not in the EL fragment";
+const NO_CHECKER: &str = "no checked model can be made of the rest: ";
 const RESERVED: &str = "a name of rustdl's own";
 const INDIVIDUAL: &str = "names an individual";
 
@@ -250,11 +253,20 @@ const CASES: &[Case] = &[
     ("nothing_filler", "SubClassOf(:A ObjectSomeValuesFrom(:r owl:Nothing))", "", Read, Empty("A")),
     // Empty fillers.
     ("empty", RB, "SubClassOf(:B owl:Nothing) SubClassOf(:Y :A)", FullRun(1), Empty("Y")),
-    ("empty_round", "SubClassOf(:A ObjectSomeValuesFrom(:r :B)) SubClassOf(:B ObjectSomeValuesFrom(:s :A)) SubClassOf(:X ObjectSomeValuesFrom(:r :B))", "SubClassOf(:A ObjectIntersectionOf(:E :F)) DisjointClasses(:E :F)", FullRun(3), Empty("X")),
+    ("empty_round", "SubClassOf(:A ObjectSomeValuesFrom(:r :B)) SubClassOf(:B ObjectSomeValuesFrom(:s :A)) SubClassOf(:X ObjectSomeValuesFrom(:r :B))", "SubClassOf(:A ObjectIntersectionOf(:E :F)) DisjointClasses(:E :F)", PutBack(1, 2), Empty("X")),
     ("empty_nested", "SubClassOf(:A ObjectSomeValuesFrom(:r ObjectIntersectionOf(:C ObjectSomeValuesFrom(:s :B))))", "SubClassOf(:B owl:Nothing)", FullRun(1), Empty("A")),
     ("empty_both", RB, "SubClassOf(:A owl:Nothing) SubClassOf(:B owl:Nothing)", LeftOut(1), Empty("A")),
-    ("empty_filler_of_one", "SubClassOf(:A ObjectSomeValuesFrom(:r :B)) SubClassOf(:C ObjectSomeValuesFrom(:r :B))", "SubClassOf(:A owl:Nothing) SubClassOf(:B owl:Nothing)", FullRun(2), Empty("C")),
-    ("inconsistent", RB, "ClassAssertion(:B :a) SubClassOf(:B owl:Nothing)", LeftOut(1), Inconsistent),
+    ("empty_filler_of_one", "SubClassOf(:A ObjectSomeValuesFrom(:r :B)) SubClassOf(:C ObjectSomeValuesFrom(:r :B))", "SubClassOf(:A owl:Nothing) SubClassOf(:B owl:Nothing)", PutBack(1, 1), Empty("C")),
+    // The others can stay out. What follows from the first ones found goes back with them.
+    ("back_one", "SubClassOf(:A ObjectSomeValuesFrom(:r :B)) SubClassOf(:C ObjectSomeValuesFrom(:r :D))", "SubClassOf(:B owl:Nothing) SubClassOf(:Y :A)", PutBack(1, 1), Empty("Y")),
+    ("back_chain", "SubClassOf(:A ObjectSomeValuesFrom(:r :B)) SubClassOf(:E ObjectSomeValuesFrom(:s :F)) SubClassOf(:G ObjectSomeValuesFrom(:t ObjectSomeValuesFrom(:s :E))) SubClassOf(:C ObjectSomeValuesFrom(:r :D))", "SubClassOf(:B owl:Nothing) SubClassOf(:F :A)", PutBack(1, 3), Empty("G")),
+    ("back_annotated", "SubClassOf(:A ObjectSomeValuesFrom(:r :B)) SubClassOf(Annotation(rdfs:comment \"x\") :A ObjectSomeValuesFrom(:r :B)) SubClassOf(:C ObjectSomeValuesFrom(:r :D))", "SubClassOf(:B owl:Nothing)", PutBack(1, 1), Empty("A")),
+    // `H` is empty only by what the saturation makes of the axiom that is back.
+    ("back_twice", "SubClassOf(:A ObjectSomeValuesFrom(:r :B)) SubClassOf(:G ObjectSomeValuesFrom(:s :H)) SubClassOf(:C ObjectSomeValuesFrom(:r :D))", "SubClassOf(:B owl:Nothing) SubClassOf(:H ObjectSomeValuesFrom(:p :A)) SubClassOf(ObjectSomeValuesFrom(:p :P) :Q)", PutBack(1, 2), Empty("G")),
+    // Back, it would be a class axiom that names an individual.
+    ("back_individual", "SubClassOf(:A ObjectSomeValuesFrom(:r ObjectIntersectionOf(:B ObjectHasValue(:r :a)))) SubClassOf(:C ObjectSomeValuesFrom(:r :D))", "SubClassOf(:B owl:Nothing)", FullRun(2), Empty("A")),
+    ("inconsistent", RB, "ClassAssertion(:C :a) SubClassOf(:C owl:Nothing)", LeftOut(1), Inconsistent),
+    ("inconsistent_and_empty", RB, "ClassAssertion(:B :a) SubClassOf(:B owl:Nothing)", FullRun(1), Inconsistent),
     // What stays must be in the EL fragment, assertions aside.
     ("el", RB, "SubClassOf(ObjectSomeValuesFrom(:s ObjectIntersectionOf(:B :E)) :F) TransitiveObjectProperty(:s) ClassAssertion(:A :a)", LeftOut(1), Nothing),
     ("el_with_other_assertions", RB, "ClassAssertion(ObjectUnionOf(:A :B) :a) ClassAssertion(ObjectComplementOf(:E) :a)", LeftOut(1), Nothing),
@@ -282,10 +294,14 @@ fn body_of(&(name, out, rest, ..): &Case) -> String {
 fn as_expected(expect: Expect, u: &UnreadStats, model: bool) -> bool {
     let why = u.not_used.as_deref();
     match expect {
-        LeftOut(n) => u.left_out == n && !u.full_run && why.is_none(),
+        LeftOut(n) => u.left_out == n && u.put_back == 0 && !u.full_run && why.is_none(),
+        PutBack(n, back) => u.left_out == n && u.put_back == back && !u.full_run && why.is_none(),
         FullRun(n) => u.left_out == n && u.full_run && why.is_none(),
         // Whether the model is made and has the members does not depend on the row.
-        NotEl(n) if model => u.left_out == n && why.is_none() || why == Some(NOT_EL),
+        NotEl(n) if model => {
+            u.left_out + u.put_back == n && why.is_none()
+                || why.is_some_and(|w| w == NOT_EL || w.starts_with(NO_CHECKER))
+        }
         NotEl(_) => u.left_out == 0 && why == Some(NOT_EL),
         Read => {
             let few = ["too few existentials", "too few unread existentials"];
@@ -349,11 +365,14 @@ fn a_checked_model_shows_the_members() {
     let two = format!("{RB} SubClassOf(:C ObjectSomeValuesFrom(:r :D)) {union}");
     assert_eq!(run(&two), (2, false));
     assert_eq!(run(&format!("{two} ClassAssertion(:A :a)")), (2, false));
-    // One of the two has no member, which the saturation or a search finds.
-    assert_eq!(run(&format!("{two} SubClassOf(:D owl:Nothing)")), (2, true));
+    // One of the two has no member, which the saturation or a search finds. Its axiom goes back.
+    assert_eq!(
+        run(&format!("{two} SubClassOf(:D owl:Nothing)")),
+        (1, false)
+    );
     let searched =
         "SubClassOf(:D ObjectUnionOf(:E :F)) DisjointClasses(:D :E) DisjointClasses(:D :F)";
-    assert_eq!(run(&format!("{two} {searched}")), (2, true));
+    assert_eq!(run(&format!("{two} {searched}")), (1, false));
     // Nor has the class that needs it.
     let both = "SubClassOf(:C owl:Nothing) SubClassOf(:D owl:Nothing)";
     assert_eq!(run(&format!("{two} {both}")), (2, false));
@@ -433,8 +452,147 @@ fn an_undetermined_consistency_takes_the_full_run() {
         let c = classify(body, &[ON, ANY, model, short]);
         let u = unread(&c);
         assert_eq!((u.left_out, u.full_run), (1, true), "{body}");
+        let why = u.full_run_reason.as_deref();
+        assert_eq!(why, Some("the consistency of the rest is undetermined"));
         assert!(c.stats().consistency_undetermined, "{body}");
     }
+}
+
+/// Why the whole ontology was classified.
+fn reason(body: &str, vars: &[(&str, &str)]) -> String {
+    let u = unread(&classify(body, &[&[ON, ANY], vars].concat()));
+    assert!(u.full_run && u.not_used.is_none(), "{u:?}");
+    u.full_run_reason.expect("a reason")
+}
+
+/// A limit that cuts the saturation leaves a partial closure, which shows no class to have members.
+/// The check of the consistency, which would be undetermined as well, is off.
+#[test]
+fn a_run_that_was_cut_does_not_count() {
+    use std::fmt::Write;
+    let body = (0..2000).fold(String::new(), |mut s, i| {
+        writeln!(
+            s,
+            "SubClassOf(:X{i} :X{}) SubClassOf(:X{i} ObjectSomeValuesFrom(:r :Y))",
+            i + 1
+        )
+        .unwrap();
+        s
+    });
+    let vars = [
+        ("RUSTDL_AGGREGATE_DEADLINE_MS", "1"),
+        ("RUSTDL_HARD_GLOBAL_DEADLINE", "1"),
+        ("RUSTDL_CLASSIFY_INCONSISTENCY", "0"),
+    ];
+    assert_eq!(reason(&body, &vars), "a limit cut the run");
+}
+
+/// Each round finds one class empty that the round before could not know of, since an axiom that
+/// stays leads to it. More than three are not made.
+#[test]
+fn axioms_are_put_back_three_times() {
+    use std::fmt::Write;
+    let levels = |n: usize| {
+        let mut body = "SubClassOf(:X ObjectSomeValuesFrom(:r :Y)) SubClassOf(:B0 owl:Nothing)\n\
+             SubClassOf(ObjectSomeValuesFrom(:p :P) :Q)\n"
+            .to_owned();
+        for i in 0..n {
+            let j = i + 1;
+            writeln!(
+                body,
+                "SubClassOf(:A{i} ObjectSomeValuesFrom(:r :B{i})) SubClassOf(:B{j} ObjectSomeValuesFrom(:p :A{i}))"
+            )
+            .unwrap();
+        }
+        body
+    };
+    let c = classify(&levels(3), &[ON, ANY]);
+    let u = unread(&c);
+    assert_eq!((u.left_out, u.put_back, u.full_run), (1, 3, false));
+    assert!(c.unsatisfiable_classes().contains(&iri("B3").as_str()));
+    assert_eq!(
+        reason(&levels(4), &[]),
+        "a class that is referred to is empty, after 3 rounds"
+    );
+}
+
+/// The thresholds hold for what is left.
+#[test]
+fn too_few_axioms_left_take_the_full_run() {
+    let body =
+        format!("{RB} SubClassOf(:C ObjectSomeValuesFrom(:r :D)) SubClassOf(:B owl:Nothing)");
+    let few = reason(&body, &[("RUSTDL_UNREAD_ROLES_MIN", "2")]);
+    assert_eq!(
+        few,
+        "a class that is referred to is empty: too few unread existentials"
+    );
+}
+
+/// The checker of the models does not know data domains. That is seen before the saturation.
+#[test]
+fn what_the_checker_refuses_is_refused_at_once() {
+    let body = format!("{RB} SubClassOf(:Y ObjectUnionOf(:A :Z)) DataPropertyDomain(:d :E)");
+    let u = unread(&classify(&body, &[ON, ANY, MODEL]));
+    assert_eq!((u.left_out, u.full_run), (0, false));
+    assert_eq!(
+        u.not_used,
+        Some(format!("{NO_CHECKER}unsupported: DataPropertyDomain"))
+    );
+}
+
+/// `B` has no member in the models, and no proof that it is empty: too many cases for both.
+#[test]
+fn a_member_that_is_not_shown_takes_the_full_run() {
+    let hard = pigeons(8, |places| format!("SubClassOf(:B {places})"));
+    let why = reason(
+        &format!("{RB} {hard}"),
+        &[MODEL, ("RUSTDL_SHARED_MODEL_MAX_MS", "1")],
+    );
+    assert!(
+        why.contains("not shown to have a member") || why.contains("no checked model was made"),
+        "{why}"
+    );
+}
+
+/// The left-out axiom lets a consistency wedge block, and then the main tableau is asked. Without it
+/// the same is done, so the consistency is proved as well.
+#[test]
+fn the_consistency_is_proved_where_the_whole_one_proves_it() {
+    let body = "SubClassOf(:C2 ObjectSomeValuesFrom(:u :C0))\n\
+         SubClassOf(:C3 ObjectSomeValuesFrom(:t ObjectIntersectionOf(:C1 ObjectSomeValuesFrom(:t :C0))))\n\
+         SubClassOf(ObjectIntersectionOf(:C0 ObjectSomeValuesFrom(:s owl:Thing)) :C0)\n\
+         ClassAssertion(ObjectSomeValuesFrom(:s :C3) :a) ClassAssertion(ObjectComplementOf(:C4) :b)\n\
+         ClassAssertion(ObjectSomeValuesFrom(:s :C4) :c) ClassAssertion(ObjectAllValuesFrom(:s :C3) :c)\n\
+         ObjectPropertyDomain(:s :C0)";
+    for vars in [&[OFF, NO_MODEL][..], &[ON, ANY, NO_MODEL]] {
+        let stats = classify(body, vars).stats();
+        assert!(!stats.relies_on_trusted_consistency, "{vars:?}");
+        assert!(!stats.consistency_undetermined);
+    }
+    // Not where the flag for that check is off.
+    let unchecked = ("RUSTDL_WEDGE_CONSISTENCY_VERIFY_BLOCKS", "0");
+    for vars in [&[OFF, unchecked][..], &[ON, ANY, unchecked]] {
+        assert!(classify(body, vars).stats().relies_on_trusted_consistency);
+    }
+}
+
+/// With a model of every axiom nothing rests on the wedge, so its gaps are not reported.
+#[test]
+fn a_model_clears_the_gaps_of_the_wedge() {
+    let body = format!(
+        "{RB} DisjointUnion(:E :F ObjectSomeValuesFrom(:s :G)) ClassAssertion(:E :b) \
+         SubClassOf(:Y ObjectUnionOf(:A :Z))"
+    );
+    // The axiom is encoded by default.
+    let defer = ("RUSTDL_CLAUSIFY_COMPLEX_DISJOINT", "0");
+    let off = classify(&body, &[OFF, MODEL, defer]).stats();
+    assert!(off.relies_on_trusted_consistency);
+    assert_eq!(off.consistency_wedge_clauses_deferred, 1);
+    let c = classify(&body, &[ON, ANY, MODEL, defer]);
+    assert!(!unread(&c).full_run && unread(&c).left_out == 1);
+    let on = c.stats();
+    assert!(!on.relies_on_trusted_consistency);
+    assert_eq!(on.consistency_wedge_clauses_deferred, 0);
 }
 
 /// What stays is pure EL, but another flag keeps the saturation from answering alone.
@@ -446,7 +604,8 @@ fn only_an_answer_of_the_saturation_counts() {
             &format!("{RB} ClassAssertion(:A :a)"),
             &[ON, ANY, model, off],
         );
-        assert!(unread(&c).full_run);
+        let why = unread(&c).full_run_reason;
+        assert_eq!(why.as_deref(), Some("the saturation did not answer alone"));
     }
 }
 
@@ -455,7 +614,8 @@ fn only_an_answer_of_the_saturation_counts() {
 fn no_model_no_reduction() {
     let union = format!("{RB} SubClassOf(:Y ObjectUnionOf(:A :Z))");
     let c = classify(&union, &[ON, ANY, MODEL, ("RUSTDL_LABEL_HEURISTIC", "0")]);
-    assert!(unread(&c).full_run);
+    let why = unread(&c).full_run_reason;
+    assert_eq!(why.as_deref(), Some("no checked model was asked for"));
     let functional =
         format!("{RB} SubClassOf(:B ObjectSomeValuesFrom(:s :F)) FunctionalObjectProperty(:s)");
     let c = classify(&functional, &[ON, ANY, MODEL]);

@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-31 · **Status:** the first step is built (`crates/owl-dl-reasoner/src/unread.rs`,
 `RUSTDL_UNREAD_ROLES=1`, default OFF); see "What was built". The proof was corrected after two
-independent reviews. **Evidence:** `~/rustdl/tmp/kmprof/REPORT.md` (proposal 1), scratch in
+independent reviews, and the use of undecided fillers after a third (C4). **Evidence:** `~/rustdl/tmp/kmprof/REPORT.md` (proposal 1), scratch in
 `~/rustdl/tmp/unread`. "Changed after the review" at the end lists what the first version had wrong.
 
 ## Statement
@@ -81,16 +81,34 @@ The code should be a match without a wildcard: anything else stays in `K`.
 
 ### C4. Fillers
 
-`need(D)` is the set of pairs `(A, B)` with `B` a class name (or `owl:Nothing`) in a filler of a dropped
-axiom of `A`. After the run on `K`, when `K` is consistent, look up `B`:
+`need(D)` is the set of pairs `(A, B)` with `B` a class name in a filler of a dropped axiom of `A`.
+The result for `K` is used only if `K` is found inconsistent (then `O` is too), or if for every pair
+it is known that `B` has a member in a model of `K`, or that `A` has none. Otherwise `O` is classified
+in full, and the result and all its signals are those of that run. There are two ways to know:
 
-1. **found empty** (or `B = owl:Nothing`), and `A` not: classify `O` in full, return that result.
-2. **decided to have a member**: nothing to do.
-3. **undecided**: keep the result, count `B` in `unread_fillers_undecided`.
+1. **The EL saturation decides every class of `K`** (`saturation_decides_classes`): without its
+   assertions `K` is in the EL fragment, it has no nominal, no data value needs reasoning by cases
+   (`data_case_split_risk`), and nothing was cut. Then a class that is not reported empty has a member.
+2. **A checked model** (`RUSTDL_SHARED_MODEL=1`) **has a member of `B`**. The checker reads the axioms
+   of `K`, assertions included, so this needs no other condition.
 
-`owl:Thing` as a filler is always decided. `owl:Thing` as `A` is never in the list of empty classes, so
-with an empty filler it always goes to 1 (there `O` is inconsistent). If `K` is inconsistent, so is `O`,
-and the answer stands without looking at fillers. "Signals" says what counts as decided.
+If neither can hold (`K` is not EL and the shared model is off), `O` is classified without a run on `K`.
+
+*Why 1 is enough, although consistency is often trusted.* With individuals, `classify` mostly trusts a
+`Sat` of the wedge for the consistency (`relies_on_trusted_consistency`). If `K` is consistent, its
+assertions decide nothing about classes: put a model of the other axioms beside a model of `K`; without
+nominals no axiom can tell. So the closure, which is complete for the class axioms, is complete for `K`,
+and the theorem below holds. If `K` is inconsistent after all, so is `O`, and the result says that
+its consistency is trusted. This is the gap that the run on `O` has as well.
+
+*Why not keep the result and count the other fillers.* The first version did
+(`unread_fillers_undecided`). A missed empty `B` costs the inconsistency of `O` if an individual is in
+`A`, or everything is. The consistency check of `O` reaches such a `B` and can prove it empty by a
+search in the main tableau, or say that it did not finish; on `K` only a probe for `B` looks at
+it, and trusts the wedge. So the result said `consistent: true` where the run on `O` says `false`
+(`cases_split`, `cases_fun`; `php` with a short pair limit), and both consistency flags were false where
+the run on `O` sets one (`php_top`). By the same route empty classes and subsumptions can be lost. Only
+a run on `O` answers as well as a run on `O`.
 
 ## Theorem
 
@@ -135,41 +153,19 @@ and `O` is consistent.
 
 ## Signals
 
-**Which fillers are decided.** A filler is decided to have a member only by
+If the result for `K` is used, `K` and `O` have the same consequences between class names (if the
+trusted consistency is right, see C4), so each signal of the run on `K` is true of `O`:
 
-- a run on `K` for which today's `completeness_guaranteed()` is true (the saturation decides every class), or
-- a checked model with a member of `B`: `ProbeBy::SharedModel`, `ProbeBy::ProvenRow`, or
-  `ProbeBy::Tableau` with a `Sat` verdict, not cut, where `main_tableau_sat_is_model()` holds,
-  `data_case_split_risk` is false (#918) and `dropped` is empty.
-
-`ProbeBy::WedgeSat`, a cut probe, and a class that is only missing from the list of empty classes are
-**undecided**. The first step needs a set of decided classes out of the probe loop
-(`classify.rs`, `for (i, is_sat, by) in unsat_probe_results`); without it count every filler as undecided
-unless the first item holds.
-
-**What the result may claim**, compared with today's run on `O`:
-
-| fillers | positives | refutations | against today |
-|---|---|---|---|
-| all decided | proven | as good as those of the run on `K` | the same |
-| some undecided | proven | hold for `K`; for `O` only if the undecided `B` have members | see below |
-
-"As good as" and "the same" are about what the two ontologies entail. Two runs of an incomplete engine
-with different gates, search orders and time limits can still find different parts of it.
-
-**If all fillers are decided, `K` and `O` have the same semantic answers. If one is not, and is empty,
-any consequence can be lost.** Today a missed emptiness of `B` costs `B ⊑ ⊥`, and `A ⊑ ⊥` only if the
-search for `A` misses it as well. With the reduction the second follows from the first, and with it
-everything that follows from `A ⊑ ⊥`: `Y ⊑ Z` for classes that are not below `A` or `B` (case 3
-below), or the inconsistency of `O`, if an individual is in `A`. Today a trusted one shows in `trusted_sat_refutations` and a cut one in
-`incomplete`, but a main-tableau `Sat` that is no model shows nowhere on `classify`. What is new is that a refutation *checked* by the shared model on `K` rests on a trusted
-filler. Therefore:
-
-- `incomplete` keeps its meaning, "something was cut". An undecided filler does not set it.
-- `unread_fillers_undecided > 0` is its own field, and a new condition of `completeness_guaranteed()`:
-  it must be 0. The predicate is otherwise asked of the run on `K`. It may then be true where the run
-  on `O` says false (`ore_ont_1172`): correct, by the theorem.
-- The shared model's documentation must say "does not follow from `K`".
+- **No positive is lost to a left-out axiom.** In case 1 the closure has all. In case 2 the engines
+  work on `K`, where they can miss something as they can on `O`, under the same signals
+  (`trusted_sat_refutations`, `incomplete`). Two runs of an incomplete engine with other search orders
+  and time limits can still find different parts of the same consequences.
+- **`consistent`.** In case 2 a model proves it, and `relies_on_trusted_consistency` is set to false
+  (without the flag the shared model does not change that field). In case 1 see C4. An undetermined consistency of `K`
+  leads to the run on `O`.
+- **`completeness_guaranteed`** is asked of the run on `K`. It may be true where the run on `O` says
+  false, because what is left out was outside pure EL: correct, by the theorem.
+- **Shared model:** "does not follow" means from `K`, which is the same.
 
 **Diagnostics describe `O` by construction.** C2 and C3 are chosen so that a dropped axiom can never be
 reported: it has only names, `∃`, `HasValue` and named individuals, all of which conversion takes; no
@@ -280,8 +276,7 @@ refused for a key or a universal property. Leaving out `≥n` costs no file: 13 
   `A = owl:Thing`, an anonymous individual. Annotated axioms with nested annotations.
 - Closure: a reader one step above `r` by super-role, chain (first, middle, last place), declared
   inverse, `r⁻`, equivalent role, `r ⊑ bottom`; `DisjointUnion`.
-- Signals: a filler whose emptiness the wedge misses gives `unread_fillers_undecided ≥ 1` and no
-  guarantee; the five diagnostics are equal with and without the reduction; a file with an assertion-only
+- Signals: a filler whose emptiness only a search finds leads to the run on `O`; the five diagnostics are equal with and without the reduction; a file with an assertion-only
   key and one `A ⊑ ∃r.F` still reports `HasKey`; a cut conversion does not lead to a second run.
 - `realize`, `prove`, `subclass-expr` and the Rust functions listed above: unchanged.
 - Sabotage: remove one row at a time; a named test must fail for each.
@@ -294,10 +289,13 @@ in `classify_with_budget` only, if at least 300 distinct axioms go. Where it dif
 
 - `owl:Nothing` in a filler: the axiom stays. It says by itself that `A` is empty.
 - Class expressions nested more than 100 deep: refused.
-- Fillers: a main-tableau `Sat` counts as undecided, since the record of the probe does not tell a
-  verdict from a give-up. Proven rows count only if consistency is decided and nothing was dropped.
+- A filler with a name that rustdl reserves (`urn:rustdl-dkey:`, `urn:rustdl-rule:`): refused. Such a
+  class is never in the list of empty classes.
+- With the shared model, the run on `K` stops as soon as the models are made and one filler has no
+  member in them. So the run on `O` comes after the saturation and the models, not after all searches.
 - With a global time limit nothing is left out. After a filler is found empty, the full run would have
-  less time than today's only run. So Python needs `global_timeout_ms=0`: its default is 60 s.
+  less time than today's only run. Python's `classify` is therefore unaffected by the flag
+  unless it is called with `global_timeout_ms=0`, because of its default limit of 60 s.
 - An error in the run on `K` leads to the run on `O`.
 - After a full run the counters that the process keeps (`saturation_inverse_cuts`,
   `wedge_block_validation`, ...) are set back in the command line program, so `classify --json` reports

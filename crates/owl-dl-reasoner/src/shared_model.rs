@@ -29,8 +29,8 @@
 //! `classify` drops them, which 2 allows.
 //!
 //! *`RUSTDL_UNREAD_ROLES=1`.* `O` is then the ontology without the axioms that nothing reads
-//! (`src/unread.rs`), and "does not follow" means from that one. That is the same for the whole
-//! ontology if every filler of those axioms is decided; if not, `unread_fillers_undecided` says so.
+//! (`src/unread.rs`). Outside the EL fragment its result is used only if the models have a member
+//! of each class that these axioms ask for, and then it has the consequences of the whole one.
 //!
 //! The converse is not claimed. A pair that is not refuted is *open* and goes to the same
 //! per-pair test as a wedge label; a class that is not certified gets its wedge search. The
@@ -51,7 +51,7 @@
 //! A certified fact that contradicts the saturation closure refuses the whole certificate
 //! ([`SharedModel::read`]), and so does a reported class that the checker does not know.
 
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -106,6 +106,8 @@ pub struct SharedModelStats {
 pub(crate) struct Source<'a> {
     read: Box<dyn Fn() -> Result<Checker, Refusal> + 'a>,
     made: OnceCell<SharedModel>,
+    need: Vec<(ClassId, ClassId)>,
+    filled: Cell<bool>,
 }
 
 impl<'a> Source<'a> {
@@ -114,7 +116,28 @@ impl<'a> Source<'a> {
         shared_model_enabled().then(|| Self {
             read: Box::new(|| Checker::new(source)),
             made: OnceCell::new(),
+            need: Vec::new(),
+            filled: Cell::new(false),
         })
+    }
+
+    /// `RUSTDL_UNREAD_ROLES`: the run is of use only if for each of these pairs the second class
+    /// has a member in a checked model, or the first is empty.
+    pub(crate) fn needing(self, need: Vec<(ClassId, ClassId)>) -> Self {
+        Self { need, ..self }
+    }
+
+    /// Whether that holds, as far as the models and the closure tell. True without such pairs.
+    pub(crate) fn fill(&self, model: &SharedModel, closure: &Subsumers) -> bool {
+        let filled = (self.need.iter())
+            .all(|(a, b)| model.labels.contains_key(b) || closure.is_unsatisfiable(*a));
+        self.filled.set(filled);
+        filled
+    }
+
+    /// The last answer of [`Self::fill`]; false if the run never came to it.
+    pub(crate) fn filled(&self) -> bool {
+        self.filled.get()
     }
 
     /// The certificate for a run in which `searches` classes would need a search of their
@@ -150,6 +173,11 @@ impl<'a> Source<'a> {
             out.stats.wall_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
             out
         })
+    }
+
+    /// Whether a checked model was made: then the source is consistent.
+    pub(crate) fn has_model(&self) -> bool {
+        (self.made.get()).is_some_and(|model| !model.labels.is_empty())
     }
 
     /// What to report: the certificate's numbers, or that `classify` never asked for one.

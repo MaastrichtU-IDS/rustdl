@@ -8,12 +8,12 @@ All notable changes to rustdl are documented here. Format is based on
 
 ### Added
 - `RUSTDL_UNREAD_ROLES=1` (experimental, off by default): `classify` leaves out axioms
-  "every A has an r to an F" when nothing in the ontology can make use of them. If a class in F turns
-  out to be empty, it classifies everything after all. Only for ontologies with at least 300 such axioms,
-  no individuals in class axioms, no keys, no rules and no counts over a data range, and not with
+  "every A has an r to an F" when nothing in the ontology can make use of them. If a class in F is
+  empty, or is not shown to have a member, it classifies everything after all. Only for ontologies with
+  at least 300 such axioms, no individuals in class axioms, no keys, no rules and no counts over a data range,
+  whose other axioms are in the EL fragment or which are run with `RUSTDL_SHARED_MODEL=1`, and not with
   `--global-timeout-ms` (in Python: only with `global_timeout_ms=0`). `classify --json` has the new
-  fields `unread_existentials` and `unread_fillers_undecided`: above zero, the second says that
-  answers may be missing, and `completeness_guaranteed` is then `false`.
+  field `unread_existentials`.
 
 ### Fixed
 - `classify` missed subsumptions and empty classes in ontologies with a nominal, also one that has

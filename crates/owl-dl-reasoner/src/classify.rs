@@ -1218,9 +1218,6 @@ pub struct ClassificationStats {
     /// Classes that the unsat probe took as satisfiable from the shared model. Counted
     /// apart from [`Self::wedge_sat_probe_hits`]: the model was checked, not trusted.
     pub shared_model_sat_hits: usize,
-    /// Those classes, as positions in [`Classification::classes`].
-    #[doc(hidden)]
-    pub shared_model_sat_classes: Vec<usize>,
     /// Pairs refuted by the shared model. Counted apart from [`Self::label_cache_pruned`],
     /// for the same reason.
     pub shared_model_pruned: usize,
@@ -1372,11 +1369,6 @@ pub struct ClassificationStats {
     /// `RUSTDL_UNREAD_ROLES`: what became of the existentials that nothing reads; `None` with
     /// the flag off, and on every entry point but [`classify_with_budget`].
     pub unread: Option<crate::unread::UnreadStats>,
-    /// `RUSTDL_UNREAD_ROLES`: classes in fillers of left-out axioms for which the run did not
-    /// prove a member. If one of them is empty, any entailment may be missing, also one that
-    /// has nothing to do with it. Every reported entailment holds. Not a cut, so not part of
-    /// `incomplete`. Always 0 with the flag off and after a full run.
-    pub unread_fillers_undecided: usize,
 }
 
 impl ClassificationStats {
@@ -1461,9 +1453,8 @@ impl ClassificationStats {
     ///     `collapsed_operands.class_disjointness`). The operands are a set (#538), so
     ///     nothing is missed under rustdl's reading; a list reader finds that class empty.
     ///
-    /// 17. no class in a filler of an axiom that `RUSTDL_UNREAD_ROLES` left out is undecided
-    ///     (`unread_fillers_undecided`). The other conditions are then those of the run on
-    ///     the reduced ontology, which has the same entailments.
+    /// With `RUSTDL_UNREAD_ROLES=1` they may be those of a run on an ontology with fewer axioms and
+    /// the same entailments (`src/unread.rs`).
     ///
     /// `docs/assurance/completeness-guarantee-ledger.md` records each condition
     /// with its source issue, the CLI/Python field that reports it and the test
@@ -1514,7 +1505,6 @@ impl ClassificationStats {
             // constraint. Keep #538 semantics but withhold the certificate.
             && self.collapsed_operands.class_disjointness == 0
             && self.nonsimple_out_of_profile == 0
-            && self.unread_fillers_undecided == 0
             && !self.relies_on_trusted_consistency
             && (!self.universal_role_ordinary || self.inconsistent)
             && (!self.data_case_split_risk || self.inconsistent)
@@ -2191,47 +2181,49 @@ pub fn classify_with_budget<A: ForIRI>(
     if !crate::unread::unread_roles_enabled() {
         return classify_source(ontology, per_pair_timeout, global_budget);
     }
+    let mut unread = crate::unread::UnreadStats::default();
     let started = Instant::now();
     // A run on the whole ontology after one on the reduced one has less of a global budget left
     // than today's only run, so it could lose answers.
     let reduced = if global_budget.is_some() {
         Err("a global time limit is set")
     } else {
-        crate::unread::reduce(ontology)
+        crate::unread::reduce(ontology).and_then(|reduced| {
+            #[cfg(debug_assertions)]
+            crate::unread::assert_same_diagnostics(ontology, &reduced.ontology);
+            reduced.convert()
+        })
     };
-    let scan_ms = crate::unread::elapsed_ms(started);
-    let reduced = match reduced {
-        Ok(reduced) => reduced,
-        Err(why) => {
-            let mut c = classify_source(ontology, per_pair_timeout, global_budget)?;
-            c.stats.unread = Some(crate::unread::UnreadStats {
-                not_used: Some(why.to_owned()),
-                scan_ms,
-                ..Default::default()
-            });
-            return Ok(c);
+    unread.scan_ms = crate::unread::elapsed_ms(started);
+    match reduced {
+        Err(why) => unread.not_used = Some(why.to_owned()),
+        Ok(reduced) => {
+            unread.left_out = reduced.left_out;
+            let before = crate::unread::ProcessCounts::now();
+            let source = reduced.source();
+            let c = classify_top_down_source(
+                &reduced.internal,
+                source.as_ref(),
+                per_pair_timeout,
+                None,
+            );
+            // An error is left to the run on the whole ontology.
+            if let Ok(mut c) = c
+                && reduced.stands(&c, source.as_ref())
+            {
+                if source.is_some_and(|source| source.has_model()) {
+                    // That model is one of every axiom, the assertions included. The run on the
+                    // whole ontology can prove its consistency by a search, so say it here too.
+                    c.stats.relies_on_trusted_consistency = false;
+                }
+                c.stats.unread = Some(unread);
+                return Ok(c);
+            }
+            unread.full_run = true;
+            unread.discarded = crate::unread::ProcessCounts::now().since(&before);
         }
-    };
-    #[cfg(debug_assertions)]
-    crate::unread::assert_same_diagnostics(ontology, &reduced.ontology);
-    let mut unread = crate::unread::UnreadStats {
-        left_out: reduced.left_out,
-        scan_ms,
-        ..Default::default()
-    };
-    let before = crate::unread::ProcessCounts::now();
-    // An error is left to the run on the whole ontology.
-    if let Ok(mut c) = classify_source(&reduced.ontology, per_pair_timeout, None)
-        && let crate::unread::Settled::Stands { undecided } = reduced.settle(&c)
-    {
-        c.stats.unread = Some(unread);
-        c.stats.unread_fillers_undecided = undecided;
-        return Ok(c);
     }
-    drop(reduced);
-    unread.full_run = true;
-    unread.discarded = crate::unread::ProcessCounts::now().since(&before);
-    let mut c = classify_source(ontology, per_pair_timeout, None)?;
+    let mut c = classify_source(ontology, per_pair_timeout, global_budget)?;
     c.stats.unread = Some(unread);
     Ok(c)
 }
@@ -3996,6 +3988,20 @@ pub(crate) fn saturation_fast_path_admits(internal: &InternalOntology) -> bool {
         || (crate::classify_tbox_fragment_enabled() && tbox_only_saturator_eligible(internal))
 }
 
+/// Whether the EL saturation alone answers for this ontology, and finds each empty class and
+/// each subsumption *if the ontology is consistent*. Narrower than the gate above: pure EL
+/// without the assertions, so neither functional roles, for which the guarantee does not hold
+/// either (#124), nor nominals, nor data values that need reasoning by cases.
+///
+/// Without nominals the assertions only matter for consistency: put a model of the class and
+/// property axioms beside one of the whole ontology, and no axiom can tell.
+pub(crate) fn saturation_decides_classes(internal: &InternalOntology) -> bool {
+    is_pure_el_impl(internal, true)
+        && !crate::ontology_uses_nominals(internal)
+        && !owl_dl_core::convert::data_case_split_risk(internal)
+        && saturation_fast_path_admits(internal)
+}
+
 /// An axiom the fast-path gates admit although the EL lowering deliberately makes no
 /// rule of it, so an `unlowered` record on it is no certification gap:
 /// - the conversion-derived `∃R.⊤ ⊑ ≤1 R` (functional) and its inverse-functional twin,
@@ -5291,7 +5297,7 @@ fn classify_top_down_tiers(
 
 /// #613: whether a run left any verdict undecided (a cut pair or probe, a cut
 /// preparation, or an undetermined consistency check).
-fn classification_cut(stats: &ClassificationStats) -> bool {
+pub(crate) fn classification_cut(stats: &ClassificationStats) -> bool {
     stats.wedge_refire_cut
         || stats.saturation_inverse_late
         || stats.timed_out_pairs > 0
@@ -5988,6 +5994,12 @@ fn classify_top_down_internal_impl(
             let searches = (0..n).filter(undecided).count();
             source.model(internal, &closure, searches, global_deadline)
         });
+    // `RUSTDL_UNREAD_ROLES`: the caller would not use the result, so it need not wait for it.
+    if let (Some(source), Some(shared)) = (source, shared)
+        && !source.fill(shared, &closure)
+    {
+        return Err(ReasonError::NoVerdict);
+    }
     // Its clash candidates are searched before the other classes.
     let clashing = shared.map_or(&[][..], |shared| &shared.clashing);
     let search_order = first_then_rest(clashing.iter().filter_map(|&c| reported.report_pos(c)), n);
@@ -6504,10 +6516,7 @@ fn classify_top_down_internal_impl(
                 }
             }
             ProbeBy::ProvenRow => stats.proven_row_sat_hits += 1,
-            ProbeBy::SharedModel => {
-                stats.shared_model_sat_hits += 1;
-                stats.shared_model_sat_classes.push(i);
-            }
+            ProbeBy::SharedModel => stats.shared_model_sat_hits += 1,
             ProbeBy::Tableau => stats.tableau_unsat_calls += 1,
         }
         if !is_sat {

@@ -44,18 +44,14 @@ fn json(on: bool, env: &[(&str, &str)], args: &[&str]) -> serde_json::Value {
     serde_json::from_slice(&out.stdout).unwrap()
 }
 
-/// The union keeps it off the pure-EL path.
-const OPEN: &str =
-    "SubClassOf(:A ObjectSomeValuesFrom(:r :B)) SubClassOf(:N ObjectUnionOf(:N1 :N2))";
+const OPEN: &str = "SubClassOf(:A ObjectSomeValuesFrom(:r :B)) SubClassOf(:B :C)";
 
 #[test]
 fn classify_reports_what_was_left_out() {
     let path = write("open", OPEN);
     let file = path.to_str().unwrap();
     let off = json(false, &[], &["classify", "--json", file]);
-    assert!(
-        off.get("unread_existentials").is_none() && off.get("unread_fillers_undecided").is_none()
-    );
+    assert!(off.get("unread_existentials").is_none());
 
     let on = json(true, &[], &["classify", "--json", file]);
     let what = &on["unread_existentials"];
@@ -64,33 +60,15 @@ fn classify_reports_what_was_left_out() {
         (&1.into(), &false.into())
     );
     assert!(what["not_used"].is_null());
-    assert_eq!(on["unread_fillers_undecided"], 1);
-    assert_eq!(
-        (&on["completeness_guaranteed"], &on["incomplete"]),
-        (&false.into(), &false.into())
-    );
+    assert_eq!(on["completeness_guaranteed"], true);
     assert_eq!(on["direct_subsumptions"], off["direct_subsumptions"]);
 
     let text = run(true, &[], &["classify", file]);
-    let (out, err) = (
-        String::from_utf8(text.stdout).unwrap(),
-        String::from_utf8(text.stderr).unwrap(),
-    );
+    let out = String::from_utf8(text.stdout).unwrap();
     assert!(
-        out.contains("# unread existentials: left_out=1 fillers_undecided=1 full_run=false"),
+        out.contains("# unread existentials: left_out=1 full_run=false"),
         "{out}"
     );
-    assert!(
-        err.contains("NOT GUARANTEED COMPLETE: RUSTDL_UNREAD_ROLES=1 left out 1 axiom(s)"),
-        "{err}"
-    );
-
-    let model = json(
-        true,
-        &[("RUSTDL_SHARED_MODEL", "1")],
-        &["classify", "--json", file],
-    );
-    assert_eq!(model["unread_fillers_undecided"], 0);
     let _ = std::fs::remove_file(path);
 }
 
@@ -99,7 +77,9 @@ fn classify_reports_what_was_left_out() {
 fn a_full_run_reports_its_own_counts() {
     let path = write(
         "full",
-        &format!("{OPEN} SubClassOf(:B owl:Nothing) SubClassOf(:Y ObjectUnionOf(:A :Z))"),
+        // What goes has an inverse, so the whole ontology needs the wedge.
+        "SubClassOf(:A ObjectSomeValuesFrom(ObjectInverseOf(:r) :B)) SubClassOf(:B owl:Nothing) \
+         SubClassOf(:Y :A) SubClassOf(:N ObjectSomeValuesFrom(ObjectInverseOf(:q) :C))",
     );
     let file = path.to_str().unwrap();
     // One context is not enough for the inverse role, so every saturation is cut.
@@ -116,14 +96,7 @@ fn a_full_run_reports_its_own_counts() {
             .unwrap();
         assert_eq!(
             (&what["left_out"], &what["full_run"]),
-            (&1.into(), &true.into())
-        );
-        assert_eq!(
-            on.as_object_mut()
-                .unwrap()
-                .remove("unread_fillers_undecided")
-                .unwrap(),
-            0
+            (&2.into(), &true.into())
         );
         assert_eq!(on, off);
         assert!(

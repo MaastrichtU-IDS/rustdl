@@ -62,8 +62,7 @@ class Classification:
         `wedge_abox_blind`, no `tbox_individuals_unseeded`, no
         `wedge_clauses_refused`, no `derived_same_undecided`, no
         `consistency_undetermined`, no dropped axiom, no
-        `universal_role_ordinary` (#543), no `data_case_split_risk` (#589) and no
-        `unread_fillers_undecided`.
+        `universal_role_ordinary` (#543) and no `data_case_split_risk` (#589).
         Stronger than `complete`, which only says nothing was cut."""
         ...
     @property
@@ -195,14 +194,9 @@ class Classification:
     def unread_existentials(self) -> tuple[int, bool] | None:
         """`RUSTDL_UNREAD_ROLES=1` (experimental) with `global_timeout_ms` 0 or None:
         `(left_out, full_run)`, how many axioms `A ⊑ ∃r.F` were left out because
-        nothing reads them, and whether a class they refer to was empty, so that the whole
-        ontology was classified after all. `None` with the flag off."""
-        ...
-    @property
-    def unread_fillers_undecided(self) -> int:
-        """How many classes those axioms refer to were not proved to have a member. If
-        one is empty all the same, any entailment may be missing; every reported one
-        holds. Above 0 it makes `completeness_guaranteed` false."""
+        nothing reads them, and whether the whole ontology was classified after all,
+        because a class they refer to is empty or was not shown to have a member.
+        `None` with the flag off."""
         ...
     @property
     def matrix_closure_added_pairs(self) -> int:

@@ -257,14 +257,6 @@ pub(crate) struct ClassifyJson {
     /// [`UnreadExistentialsJson`]. Added without a `schema_version` bump.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) unread_existentials: Option<UnreadExistentialsJson>,
-    /// `RUSTDL_UNREAD_ROLES=1` only, present and absent with `unread_existentials`: how many
-    /// classes in fillers of the left-out axioms were not proved to have a member. Not one of them
-    /// was found empty (then everything is classified again and this is 0). If one is
-    /// empty all the same, any entailment may be missing, also one about other classes. Every
-    /// reported one holds. Above 0 it voids `completeness_guaranteed`; it is not a give-up,
-    /// so not part of `incomplete`. Added without a `schema_version` bump.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) unread_fillers_undecided: Option<usize>,
     /// #712: main-tableau `Sat`s in this run that rested on any pair block in a context
     /// whose role chains the #671 encoding does not cover (a fallback such as the state
     /// cap, a late reader, or `RUSTDL_NONSIMPLE_ENCODE=0`). Pair blocking is not proven to
@@ -483,20 +475,16 @@ pub(crate) struct ClassifyJson {
 pub(crate) struct UnreadExistentialsJson {
     /// How many axioms were left out, annotations ignored.
     pub(crate) left_out: usize,
-    /// A class they refer to turned out to be empty, so the whole ontology was classified after
-    /// all. The result and every other field are those of that run.
+    /// A class they refer to is empty, or was not shown to have a member, so the whole ontology
+    /// was classified after all. The result and every other field are those of that run.
     pub(crate) full_run: bool,
     /// Why nothing was left out, `null` if something was.
     pub(crate) not_used: Option<String>,
-    /// Time of the search for such axioms and of the copy without them.
+    /// Time of the search for such axioms, and of the copy without them and its conversion.
     pub(crate) scan_ms: u64,
 }
 
 /// `shared_model` in `classify --json` (`RUSTDL_SHARED_MODEL=1`).
-///
-/// With `RUSTDL_UNREAD_ROLES=1` it is a model of the reduced ontology: a refuted pair does not
-/// follow from that one. It follows from the whole one only if a class counted in
-/// `unread_fillers_undecided` is empty.
 ///
 /// The model is checked against the axioms of the input, so what is decided from it is not
 /// part of `trusted_sat_refutations`. It raises no guarantee either: with every class
@@ -1490,8 +1478,6 @@ pub(crate) fn build_classify_json(
             not_used: u.not_used.clone(),
             scan_ms: u.scan_ms,
         }),
-        unread_fillers_undecided: (stats.unread.is_some())
-            .then_some(stats.unread_fillers_undecided),
         unencoded_chain_block_sats: owl_dl_reasoner::unencoded_chain_block_sats(),
         trusted_sat_refutations: trusted_sat_risk(&stats),
         completeness_guaranteed: h.completeness_guaranteed(),
@@ -1551,7 +1537,6 @@ pub(crate) fn parse_timed_out_classify_json() -> ClassifyJson {
         )),
         shared_model: None,
         unread_existentials: None,
-        unread_fillers_undecided: None,
         unencoded_chain_block_sats: 0,
         trusted_sat_refutations: 0,
         completeness_guaranteed: false,

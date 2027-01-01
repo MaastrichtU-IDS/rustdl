@@ -17,10 +17,14 @@
 //!
 //! - *Individuals and the universal role* in a class axiom could tell the models apart that
 //!   were put side by side. Such an ontology is refused.
-//! - *The members.* If `K` finds a `B` empty and its `A` not, the result is thrown away and `O`
-//!   is classified. If it does not prove that `B` has a member, the result stands and `B` counts in
-//!   [`ClassificationStats::unread_fillers_undecided`], which voids `completeness_guaranteed`.
-//!   A missed empty `B` can cost any consequence, not only those about `A` and `B`.
+//! - *The members.* A missed empty `B` can cost any consequence, also the inconsistency of `O`. So
+//!   the result for `K` stands only if every `B` is known to have a member, or its `A` to be empty.
+//!   Else `O` is classified. There are two ways to know:
+//!   - The EL saturation finds every empty class of `K` ([`saturation_decides_classes`]), and not
+//!     `B`. That rests on `K` being consistent. If it is not, neither is `O`, and the result says
+//!     whether that was proved or trusted.
+//!   - A checked model (`RUSTDL_SHARED_MODEL=1`) has a member of `B`. It is a model of all of `K`,
+//!     so this rests on nothing else. The run stops as soon as one `B` has none.
 //! - *Diagnostics* (`dropped`, `data_case_split_risk` and the like) must describe `O`. A
 //!   left-out axiom has nothing in it that conversion reports, and an ontology where it could
 //!   change what is reported about another axiom is refused. Debug builds convert both and
@@ -35,10 +39,14 @@ use horned_owl::model::{
     SubObjectPropertyExpression as SubOpe,
 };
 use horned_owl::ontology::set::SetOntology;
+use owl_dl_core::rules::is_hidden_class_iri;
 use owl_dl_core::top_bottom_roles::{OWL_TOP_DATA_PROPERTY, OWL_TOP_OBJECT_PROPERTY};
-use owl_dl_core::{OWL_NOTHING_IRI, OWL_THING_IRI};
+use owl_dl_core::{InternalOntology, OWL_NOTHING_IRI, OWL_THING_IRI};
 
-use crate::classify::{Classification, ClassificationStats};
+use crate::classify::{
+    Classification, classification_cut, saturation_decides_classes, saturation_fast_path_admits,
+};
+use crate::shared_model::{Source, shared_model_enabled};
 
 const OWL_BOTTOM_OBJECT_PROPERTY: &str = "http://www.w3.org/2002/07/owl#bottomObjectProperty";
 const RDFS_LITERAL: &str = "http://www.w3.org/2000/01/rdf-schema#Literal";
@@ -70,12 +78,11 @@ fn min_axioms() -> usize {
 pub struct UnreadStats {
     /// Axioms left out, annotations ignored. With [`Self::full_run`] they were put back.
     pub left_out: usize,
-    /// A filler was found empty (or the reduced ontology gave an error), so the whole
-    /// ontology was classified. The result and all its signals are of that run.
+    /// The first result did not stand (a filler is empty, or was not shown to have a member), so the whole ontology was classified. The result and all its signals are of that run.
     pub full_run: bool,
     /// Why nothing was left out.
     pub not_used: Option<String>,
-    /// Time of the search for such axioms, and of the copy without them.
+    /// Time of the search for such axioms, and of the copy without them and its conversion.
     pub scan_ms: u64,
     /// With [`Self::full_run`]: what the first run added to the counts that this process keeps.
     #[doc(hidden)]
@@ -128,62 +135,65 @@ pub(crate) struct Reduced<'a, A: ForIRI> {
     need: Vec<(&'a str, &'a str)>,
 }
 
-/// What the result for the reduced ontology is worth.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Settled {
-    /// A filler is empty: classify the whole ontology.
-    FillerEmpty,
-    /// It stands. So many fillers were not shown to have a member.
-    Stands { undecided: usize },
+/// The same, converted.
+pub(crate) struct Converted<'a, A: ForIRI> {
+    ontology: SetOntology<A>,
+    pub(crate) internal: InternalOntology,
+    pub(crate) left_out: usize,
+    need: Vec<(&'a str, &'a str)>,
+    /// The saturation finds every empty class.
+    saturation_decides: bool,
 }
 
-impl<A: ForIRI> Reduced<'_, A> {
-    pub(crate) fn settle(&self, c: &Classification) -> Settled {
+impl<'a, A: ForIRI> Reduced<'a, A> {
+    /// Refused if no run could show which fillers have members.
+    pub(crate) fn convert(self) -> Result<Converted<'a, A>, Refusal> {
+        let internal = owl_dl_core::convert::convert_ontology(&self.ontology)
+            .map_err(|_| "the rest could not be converted")?;
+        let saturation_decides = saturation_decides_classes(&internal);
+        // The fast path asks for no model.
+        if !saturation_decides
+            && (!shared_model_enabled() || saturation_fast_path_admits(&internal))
+        {
+            return Err("the rest is not in the EL fragment");
+        }
+        Ok(Converted {
+            ontology: self.ontology,
+            internal,
+            left_out: self.left_out,
+            need: self.need,
+            saturation_decides,
+        })
+    }
+}
+
+impl<A: ForIRI> Converted<'_, A> {
+    /// For the checked models of `RUSTDL_SHARED_MODEL`.
+    pub(crate) fn source(&self) -> Option<Source<'_>> {
+        let source = Source::new(&self.ontology)?;
+        if self.saturation_decides {
+            return Some(source);
+        }
+        let id = |iri| self.internal.vocabulary.class_id(iri);
+        // Each name is declared, so none is missing.
+        let need = (self.need.iter()).map(|(a, b)| Some((id(a)?, id(b)?)));
+        Some(source.needing(need.collect::<Option<_>>()?))
+    }
+
+    /// Whether the result for the reduced ontology is one for the whole.
+    pub(crate) fn stands(&self, c: &Classification, source: Option<&Source<'_>>) -> bool {
         let stats = c.stats();
         if stats.inconsistent {
-            return Settled::Stands { undecided: 0 };
+            return true;
+        }
+        if !self.saturation_decides {
+            return !stats.consistency_undetermined && source.is_some_and(Source::filled);
         }
         let empty: HashSet<&str> = c.unsatisfiable_classes().into_iter().collect();
-        let open = || self.need.iter().filter(|(a, _)| !empty.contains(a));
-        if open().any(|(_, b)| empty.contains(b)) {
-            return Settled::FillerEmpty;
-        }
-        if stats.completeness_guaranteed() {
-            return Settled::Stands { undecided: 0 };
-        }
-        let shown = shown_satisfiable(c, &stats);
-        let undecided: HashSet<&str> = open()
-            .map(|&(_, b)| b)
-            .filter(|b| !shown.contains(b))
-            .collect();
-        Settled::Stands {
-            undecided: undecided.len(),
-        }
+        stats.pure_el_mode
+            && !classification_cut(&stats)
+            && (self.need.iter()).all(|(a, b)| empty.contains(a) || !empty.contains(b))
     }
-}
-
-/// The classes with a member in a model of the reduced ontology that rests on no trusted answer.
-/// A `Sat` of the hypertableau is trusted, and one of the main tableau is not carried here with
-/// enough detail to tell a verdict from a give-up, so neither counts.
-fn shown_satisfiable<'c>(
-    c: &'c Classification,
-    stats: &'c ClassificationStats,
-) -> HashSet<&'c str> {
-    // The checker reads the axioms themselves, not their conversion.
-    let mut shown: HashSet<&str> = (stats.shared_model_sat_classes.iter())
-        .map(|&i| c.classes()[i].as_str())
-        .collect();
-    // A proven row speaks for the converted class axioms only.
-    let rows_count = stats.dropped.is_empty()
-        && !stats.data_case_split_risk
-        && !stats.universal_role_ordinary
-        && stats.nonsimple_out_of_profile == 0
-        && !stats.consistency_undetermined
-        && !stats.relies_on_trusted_consistency;
-    if rows_count {
-        shown.extend(stats.proven_rows.iter().map(String::as_str));
-    }
-    shown
 }
 
 /// Why an ontology is not reduced.
@@ -690,6 +700,10 @@ pub(crate) fn reduce<A: ForIRI>(ontology: &SetOntology<A>) -> Result<Reduced<'_,
             }
             classes.insert(a);
             classes.extend(&e.names);
+            // Such a name is left out of the list of classes, and of the empty ones.
+            if e.names.iter().any(|b| is_hidden_class_iri(iri(b))) {
+                return Err("a name of rustdl's own is used");
+            }
             need.extend(e.names.iter().map(|b| (iri(a), iri(b))));
         } else if e.individual {
             // It stays, so it is a class axiom of the reduced ontology.

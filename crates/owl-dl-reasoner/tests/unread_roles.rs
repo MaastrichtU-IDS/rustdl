@@ -58,6 +58,8 @@ fn with_env<R>(vars: &[(&str, &str)], run: impl FnOnce() -> R) -> R {
 const PAIR: Option<Duration> = Some(Duration::from_secs(10));
 const ON: (&str, &str) = ("RUSTDL_UNREAD_ROLES", "1");
 const OFF: (&str, &str) = ("RUSTDL_UNREAD_ROLES", "0");
+const MODEL: (&str, &str) = ("RUSTDL_SHARED_MODEL", "1");
+const NO_MODEL: (&str, &str) = ("RUSTDL_SHARED_MODEL", "0");
 const ANY: (&str, &str) = ("RUSTDL_UNREAD_ROLES_MIN", "1");
 
 fn classify(body: &str, vars: &[(&str, &str)]) -> Classification {
@@ -122,11 +124,16 @@ enum Expect {
     Read,
     /// The ontology is refused, for a reason with these words.
     Refused(&'static str),
+    /// This many could go, but what stays is not in the EL fragment. Then it takes a checked model
+    /// (`RUSTDL_SHARED_MODEL=1`).
+    NotEl(usize),
     /// This many are left out, but a filler is empty.
     FullRun(usize),
 }
-use Expect::{FullRun, LeftOut, Read, Refused};
+use Expect::{FullRun, LeftOut, NotEl, Read, Refused};
 
+const NOT_EL: &str = "the rest is not in the EL fragment";
+const RESERVED: &str = "a name of rustdl's own";
 const INDIVIDUAL: &str = "names an individual";
 
 /// Name, axioms to leave out, the others, what is expected, and an entailment.
@@ -141,14 +148,14 @@ const RA: &str = "SubClassOf(:A ObjectHasValue(:r :a))";
 const CASES: &[Case] = &[
     // Expressions: the role.
     ("some_left", RB, "SubClassOf(ObjectSomeValuesFrom(:r :B) :E)", Read, Sub("A", "E")),
-    ("some_right", RB, "SubClassOf(:E ObjectSomeValuesFrom(:r :F)) SubClassOf(:E ObjectUnionOf(:G ObjectSomeValuesFrom(:r :F)))", LeftOut(2), Nothing),
+    ("some_right", RB, "SubClassOf(:E ObjectSomeValuesFrom(:r :F)) SubClassOf(:E ObjectUnionOf(:G ObjectSomeValuesFrom(:r :F)))", NotEl(2), Nothing),
     ("some_defined", RB, "SubClassOf(:A :G) EquivalentClasses(:E ObjectIntersectionOf(:G ObjectSomeValuesFrom(:r :B)))", Read, Sub("A", "E")),
     ("min_left", RB, "SubClassOf(ObjectMinCardinality(1 :r :B) :E)", Read, Sub("A", "E")),
-    ("min_right", RB, "SubClassOf(:E ObjectMinCardinality(2 :r :F))", LeftOut(1), Nothing),
+    ("min_right", RB, "SubClassOf(:E ObjectMinCardinality(2 :r :F))", NotEl(1), Nothing),
     ("all_right", RB, "SubClassOf(:A ObjectAllValuesFrom(:r :E)) DisjointClasses(:B :E)", Read, Empty("A")),
-    ("all_left", RB, "SubClassOf(ObjectAllValuesFrom(:r :F) :E)", LeftOut(1), Nothing),
+    ("all_left", RB, "SubClassOf(ObjectAllValuesFrom(:r :F) :E)", NotEl(1), Nothing),
     ("max_right", RB, "SubClassOf(:A ObjectMaxCardinality(0 :r :B))", Read, Empty("A")),
-    ("max_left", RB, "SubClassOf(ObjectMaxCardinality(1 :r :F) :E)", LeftOut(1), Nothing),
+    ("max_left", RB, "SubClassOf(ObjectMaxCardinality(1 :r :F) :E)", NotEl(1), Nothing),
     ("exact_right", RB, "SubClassOf(:A ObjectExactCardinality(0 :r :B))", Read, Empty("A")),
     ("exact_left", RB, "SubClassOf(ObjectComplementOf(ObjectExactCardinality(0 :r :B)) :E)", Read, Sub("A", "E")),
     ("not_right", RB, "SubClassOf(:A ObjectComplementOf(ObjectSomeValuesFrom(:r :B)))", Read, Empty("A")),
@@ -156,7 +163,7 @@ const CASES: &[Case] = &[
     ("and_left", RB, "SubClassOf(ObjectIntersectionOf(:A ObjectSomeValuesFrom(:r :B)) :E)", Read, Sub("A", "E")),
     ("self_left", RB, "SubClassOf(ObjectHasSelf(:r) :E)", Read, Nothing),
     ("self_left_value", RA, "ClassAssertion(:A :a) SubClassOf(ObjectHasSelf(:r) owl:Nothing)", Refused(INDIVIDUAL), Inconsistent),
-    ("self_right", RB, "SubClassOf(:E ObjectHasSelf(:r))", LeftOut(1), Nothing),
+    ("self_right", RB, "SubClassOf(:E ObjectHasSelf(:r))", NotEl(1), Nothing),
     ("value_left", RA, "SubClassOf(ObjectHasValue(:r :a) :E)", Refused(INDIVIDUAL), Sub("A", "E")),
     // Expressions: the filler. Everything is in A.
     ("filler_all_left", ALL, "SubClassOf(owl:Thing :A) SubClassOf(ObjectAllValuesFrom(:s ObjectSomeValuesFrom(:r owl:Thing)) :C)", Read, Sub("A", "C")),
@@ -166,8 +173,8 @@ const CASES: &[Case] = &[
     ("filler_some_left", ALL, "SubClassOf(owl:Thing :A) SubClassOf(ObjectSomeValuesFrom(:s ObjectSomeValuesFrom(:r owl:Thing)) :E) SubClassOf(:C ObjectSomeValuesFrom(:s :F))", Read, Sub("C", "E")),
     // Individuals in class axioms.
     ("one_of", RB, "SubClassOf(:B ObjectOneOf(:a)) SubClassOf(:A ObjectOneOf(:a))", Refused(INDIVIDUAL), Sub("A", "B")),
-    ("one_of_asserted", RB, "ClassAssertion(ObjectOneOf(:a :b) :c)", LeftOut(1), Nothing),
-    ("value_asserted", RB, "ClassAssertion(ObjectHasValue(:s :b) :c)", LeftOut(1), Nothing),
+    ("one_of_asserted", RB, "ClassAssertion(ObjectOneOf(:a :b) :c)", NotEl(1), Nothing),
+    ("value_asserted", RB, "ClassAssertion(ObjectHasValue(:s :b) :c)", NotEl(1), Nothing),
     ("value_stays", RB, "SubClassOf(:E ObjectHasValue(:s :a)) FunctionalObjectProperty(:s)", Refused(INDIVIDUAL), Nothing),
     // Class axioms.
     ("disjoint_classes", RB, "DisjointClasses(:A ObjectSomeValuesFrom(:r :B))", Read, Empty("A")),
@@ -194,7 +201,7 @@ const CASES: &[Case] = &[
     ("negative_assertion_value", RA, "ClassAssertion(:A :b) NegativeObjectPropertyAssertion(:r :b :a)", Refused(INDIVIDUAL), Inconsistent),
     ("disjoint_properties", RB, "SubObjectPropertyOf(:r :s) SubObjectPropertyOf(:r :t) DisjointObjectProperties(:s :t)", Read, Empty("A")),
     ("bottom", RB, "SubObjectPropertyOf(:r owl:bottomObjectProperty)", Read, Empty("A")),
-    ("unread_axioms", RB, "TransitiveObjectProperty(:r) SymmetricObjectProperty(:r) ReflexiveObjectProperty(:r) ObjectPropertyAssertion(:r :a :b) SubObjectPropertyOf(:r :s) SubObjectPropertyOf(ObjectPropertyChain(:r :s) :s)", LeftOut(1), Nothing),
+    ("unread_axioms", RB, "TransitiveObjectProperty(:r) SymmetricObjectProperty(:r) ReflexiveObjectProperty(:r) ObjectPropertyAssertion(:r :a :b) SubObjectPropertyOf(:r :s) SubObjectPropertyOf(ObjectPropertyChain(:r :s) :s)", NotEl(1), Nothing),
     ("top_above", RB, "SubObjectPropertyOf(:r owl:topObjectProperty)", LeftOut(1), Nothing),
     // This entails A ⊑ E. rustdl misses it, and says so (`universal_role_ordinary`).
     ("top", RB, "SubClassOf(ObjectSomeValuesFrom(owl:topObjectProperty :B) :E)", Refused("owl:topObjectProperty"), Nothing),
@@ -222,7 +229,7 @@ const CASES: &[Case] = &[
     ("import", RB, "", Refused("import"), Nothing),
     ("data_count", RB, "SubClassOf(:B DataMaxCardinality(2 :d xsd:integer)) SubClassOf(:B DataSomeValuesFrom(:d xsd:integer))", Refused("data cardinality"), Nothing),
     ("data_count_least", RB, "SubClassOf(:B DataMinCardinality(2 :d xsd:integer)) SubClassOf(DataSomeValuesFrom(:d rdfs:Literal) :E)", Refused("data cardinality"), Nothing),
-    ("data_count_plain", RB, "SubClassOf(:B DataMaxCardinality(2 :d)) SubClassOf(:B DataSomeValuesFrom(:d xsd:integer))", LeftOut(1), Nothing),
+    ("data_count_plain", RB, "SubClassOf(:B DataMaxCardinality(2 :d)) SubClassOf(:B DataSomeValuesFrom(:d xsd:integer))", NotEl(1), Nothing),
     // The axioms to leave out.
     ("thing_left", "SubClassOf(owl:Thing ObjectSomeValuesFrom(:r :B))", "SubClassOf(:B owl:Nothing)", Read, Inconsistent),
     ("nothing_left", "SubClassOf(owl:Nothing ObjectSomeValuesFrom(:r :B))", "", Read, Nothing),
@@ -242,58 +249,196 @@ const CASES: &[Case] = &[
     ("union", "SubClassOf(:A ObjectSomeValuesFrom(:r ObjectUnionOf(:B :C)))", "SubClassOf(:B owl:Nothing) SubClassOf(:C owl:Nothing)", Read, Empty("A")),
     ("nothing_filler", "SubClassOf(:A ObjectSomeValuesFrom(:r owl:Nothing))", "", Read, Empty("A")),
     // Empty fillers.
-    ("empty", RB, "SubClassOf(:B owl:Nothing) SubClassOf(:Y ObjectUnionOf(:A :Z))", FullRun(1), Sub("Y", "Z")),
+    ("empty", RB, "SubClassOf(:B owl:Nothing) SubClassOf(:Y :A)", FullRun(1), Empty("Y")),
     ("empty_round", "SubClassOf(:A ObjectSomeValuesFrom(:r :B)) SubClassOf(:B ObjectSomeValuesFrom(:s :A)) SubClassOf(:X ObjectSomeValuesFrom(:r :B))", "SubClassOf(:A ObjectIntersectionOf(:E :F)) DisjointClasses(:E :F)", FullRun(3), Empty("X")),
     ("empty_nested", "SubClassOf(:A ObjectSomeValuesFrom(:r ObjectIntersectionOf(:C ObjectSomeValuesFrom(:s :B))))", "SubClassOf(:B owl:Nothing)", FullRun(1), Empty("A")),
     ("empty_both", RB, "SubClassOf(:A owl:Nothing) SubClassOf(:B owl:Nothing)", LeftOut(1), Empty("A")),
     ("empty_filler_of_one", "SubClassOf(:A ObjectSomeValuesFrom(:r :B)) SubClassOf(:C ObjectSomeValuesFrom(:r :B))", "SubClassOf(:A owl:Nothing) SubClassOf(:B owl:Nothing)", FullRun(2), Empty("C")),
     ("inconsistent", RB, "ClassAssertion(:B :a) SubClassOf(:B owl:Nothing)", LeftOut(1), Inconsistent),
+    // What stays must be in the EL fragment, assertions aside.
+    ("el", RB, "SubClassOf(ObjectSomeValuesFrom(:s ObjectIntersectionOf(:B :E)) :F) TransitiveObjectProperty(:s) ClassAssertion(:A :a)", LeftOut(1), Nothing),
+    ("el_with_other_assertions", RB, "ClassAssertion(ObjectUnionOf(:A :B) :a) ClassAssertion(ObjectComplementOf(:E) :a)", LeftOut(1), Nothing),
+    ("not_el_union", RB, "ClassAssertion(:A :a) SubClassOf(:Y ObjectUnionOf(:A :Z))", NotEl(1), Nothing),
+    ("not_el_functional", RB, "SubClassOf(:B ObjectSomeValuesFrom(:s :F)) SubClassOf(:B ObjectSomeValuesFrom(:s :G)) DisjointClasses(:F :G) FunctionalObjectProperty(:s)", NotEl(1), Empty("A")),
+    ("not_el_inverse", RB, "SubClassOf(:B ObjectSomeValuesFrom(:s :F)) SubClassOf(ObjectSomeValuesFrom(ObjectInverseOf(:s) :B) owl:Nothing)", NotEl(1), Empty("A")),
+    // EL, and `B` is empty, but only by cases that no saturation step makes. Classified whole:
+    // the consistency check of the whole finds it, so the reduced run would lose it.
+    ("case_split", RB, "ClassAssertion(:A :a) SubClassOf(:B DataSomeValuesFrom(:d DataOneOf(\"0\"^^xsd:integer \"1\"^^xsd:integer))) SubClassOf(DataSomeValuesFrom(:d DataOneOf(\"0\"^^xsd:integer)) :X) SubClassOf(DataSomeValuesFrom(:d DataOneOf(\"1\"^^xsd:integer)) :X) DisjointClasses(:B :X)", NotEl(1), Nothing),
+    // Reserved names are not reported as empty.
+    ("reserved_data_key", "SubClassOf(:A ObjectSomeValuesFrom(:r <urn:rustdl-dkey:x>))", "SubClassOf(<urn:rustdl-dkey:x> owl:Nothing)", Refused(RESERVED), Empty("A")),
+    ("reserved_rule", "SubClassOf(:A ObjectSomeValuesFrom(:r ObjectIntersectionOf(<urn:rustdl-rule:x> ObjectSomeValuesFrom(:s :B))))", "SubClassOf(<urn:rustdl-rule:x> owl:Nothing)", Refused(RESERVED), Empty("A")),
 ];
+
+fn body_of(&(name, out, rest, ..): &Case) -> String {
+    let import = if name == "import" {
+        "Import(<urn:x>)\n"
+    } else {
+        ""
+    };
+    format!("{import}{out}\n{rest}")
+}
+
+/// Whether the axioms of a case became what the table says, with or without the shared model.
+fn as_expected(expect: Expect, u: &UnreadStats, model: bool) -> bool {
+    let why = u.not_used.as_deref();
+    match expect {
+        LeftOut(n) => u.left_out == n && !u.full_run && why.is_none(),
+        FullRun(n) => u.left_out == n && u.full_run && why.is_none(),
+        // Whether the model is made and has the members does not depend on the row.
+        NotEl(n) if model => u.left_out == n && why.is_none() || why == Some(NOT_EL),
+        NotEl(_) => u.left_out == 0 && why == Some(NOT_EL),
+        Read => {
+            let few = ["too few existentials", "too few unread existentials"];
+            u.left_out == 0 && few.contains(&why.unwrap_or_default())
+        }
+        Refused(words) => u.left_out == 0 && why.is_some_and(|w| w.contains(words)),
+    }
+}
 
 #[test]
 fn every_row_of_the_tables() {
     let mut wrong = Vec::new();
-    for &(name, out, rest, expect, entails) in CASES {
-        let import = if name == "import" {
-            "Import(<urn:x>)\n"
-        } else {
-            ""
-        };
-        let body = format!("{import}{out}\n{rest}");
+    for case in CASES {
+        let &(name, _, _, expect, entails) = case;
+        let body = body_of(case);
         let full = classify(&body, &[OFF]);
         assert!(full.stats().unread.is_none(), "{name}: the flag is off");
         if !holds(&full, entails) {
             wrong.push(format!("{name}: {entails:?} is missed with the flag off"));
         }
-        let c = classify(&body, &[ON, ANY]);
-        let u = unread(&c);
-        let ok = match expect {
-            LeftOut(n) => u.left_out == n && !u.full_run && u.not_used.is_none(),
-            FullRun(n) => u.left_out == n && u.full_run && u.not_used.is_none(),
-            Read => {
-                let few = ["too few existentials", "too few unread existentials"];
-                u.left_out == 0 && few.contains(&u.not_used.as_deref().unwrap_or_default())
+        for model in [false, true] {
+            if model && matches!(expect, Read | Refused(_)) {
+                continue;
             }
-            Refused(why) => u.left_out == 0 && u.not_used.is_some_and(|w| w.contains(why)),
-        };
-        if !ok {
-            wrong.push(format!("{name}: expected {expect:?}, got {:?}", unread(&c)));
-        }
-        if answers(&c) != answers(&full) {
-            wrong.push(format!(
-                "{name}: other answers\n{:?}\n{:?}",
-                answers(&full),
-                answers(&c)
-            ));
-        }
-        let stats = c.stats();
-        if (u.full_run || u.left_out == 0) && stats.unread_fillers_undecided != 0 {
-            wrong.push(format!(
-                "{name}: undecided fillers, but nothing was left out"
-            ));
+            let c = classify(&body, &[ON, ANY, if model { MODEL } else { NO_MODEL }]);
+            let u = unread(&c);
+            if !as_expected(expect, &u, model) {
+                wrong.push(format!("{name}, {model}: expected {expect:?}, got {u:?}"));
+            }
+            let (off, on) = (answers(&full), answers(&c));
+            if off != on {
+                wrong.push(format!("{name}, {model}: other answers\n{off:?}\n{on:?}"));
+            }
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Outside the EL fragment the result stands if checked models have all members that are needed.
+#[test]
+fn a_checked_model_shows_the_members() {
+    let run = |body: &str| {
+        let c = classify(body, &[ON, ANY, MODEL]);
+        let u = unread(&c);
+        assert_eq!(u.not_used, None, "{body}");
+        assert_eq!(answers(&c), answers(&classify(body, &[OFF])), "{body}");
+        (u.left_out, u.full_run)
+    };
+    let union = "SubClassOf(:Y ObjectUnionOf(:A :Z))";
+    // The run on the whole ontology proves the consistency by a search, the other by the model.
+    let proved = format!(
+        "{RB} ClassAssertion(:A :a) {union} SubClassOf(:B ObjectUnionOf(:G :H)) \
+         SubClassOf(:B ObjectAllValuesFrom(ObjectInverseOf(:s) :G)) \
+         SubClassOf(:B ObjectSomeValuesFrom(:s :B)) SubClassOf(:B ObjectMaxCardinality(2 :s))"
+    );
+    assert_eq!(run(&proved), (1, false));
+    for vars in [&[OFF][..], &[ON, ANY, MODEL]] {
+        let stats = classify(&proved, vars).stats();
+        assert!(!stats.relies_on_trusted_consistency && !stats.consistency_undetermined);
+    }
+    let two = format!("{RB} SubClassOf(:C ObjectSomeValuesFrom(:r :D)) {union}");
+    assert_eq!(run(&two), (2, false));
+    assert_eq!(run(&format!("{two} ClassAssertion(:A :a)")), (2, false));
+    // One of the two has no member, which the saturation or a search finds.
+    assert_eq!(run(&format!("{two} SubClassOf(:D owl:Nothing)")), (2, true));
+    let searched =
+        "SubClassOf(:D ObjectUnionOf(:E :F)) DisjointClasses(:D :E) DisjointClasses(:D :F)";
+    assert_eq!(run(&format!("{two} {searched}")), (2, true));
+    // Nor has the class that needs it.
+    let both = "SubClassOf(:C owl:Nothing) SubClassOf(:D owl:Nothing)";
+    assert_eq!(run(&format!("{two} {both}")), (2, false));
+}
+
+/// Eight pigeons in seven places: `P{i}_{j}` says that pigeon `i` is in place `j`, and `of` makes an
+/// axiom from "pigeon `i` is in some place". Together they cannot hold of one element.
+fn pigeons(of: impl Fn(&str) -> String) -> String {
+    let unions = (0..8).map(|i| {
+        let places: Vec<String> = (0..7).map(|j| format!(":P{i}_{j}")).collect();
+        of(&format!("ObjectUnionOf({})", places.join(" ")))
+    });
+    let apart = (0..7).map(|j| {
+        let same: Vec<String> = (0..8).map(|i| format!(":P{i}_{j}")).collect();
+        format!("DisjointClasses({})", same.join(" "))
+    });
+    unions.chain(apart).collect::<Vec<_>>().join("\n")
+}
+
+const SPLIT: &str = "SubClassOf(:B DataAllValuesFrom(:d DataOneOf(\"0\"^^xsd:integer \"1\"^^xsd:integer))) \
+    SubClassOf(:B DataSomeValuesFrom(:d rdfs:Literal)) \
+    SubClassOf(ObjectIntersectionOf(:B DataSomeValuesFrom(:d DataOneOf(\"0\"^^xsd:integer))) owl:Nothing) \
+    SubClassOf(ObjectIntersectionOf(:B DataSomeValuesFrom(:d DataOneOf(\"1\"^^xsd:integer))) owl:Nothing)";
+
+/// `B` is empty, which only a search finds, or a search that a short limit cuts. The consistency
+/// check of the whole ontology may find it (or say that it did not finish) where a probe of `B` in
+/// the reduced one does not. So nothing may be left out, whatever the limit.
+#[test]
+fn an_empty_filler_that_needs_a_search_keeps_all_axioms() {
+    let asserted = format!("{RB} ClassAssertion(:A :a) SubClassOf(:Y ObjectUnionOf(:A :Z))");
+    let top = format!("{RB} SubClassOf(owl:Thing :A)");
+    let of_b = pigeons(|places| format!("SubClassOf(:B {places})"));
+    let counted = "SubClassOf(:B DataAllValuesFrom(:d DataOneOf(\"0\"^^xsd:integer \"1\"^^xsd:integer))) \
+                   SubClassOf(:B DataMinCardinality(3 :d))";
+    for (name, body) in [
+        ("cases_split", format!("{asserted} {SPLIT}")),
+        ("cases_min", format!("{asserted} {counted}")),
+        ("split_top", format!("{top} {SPLIT}")),
+        ("php", format!("{asserted} {of_b}")),
+        ("php_top", format!("{top} {of_b}")),
+    ] {
+        let onto = parse(&body);
+        for ms in [1, 5] {
+            let c = with_env(&[ON, ANY, NO_MODEL], || {
+                classify_with_budget(&onto, Some(Duration::from_millis(ms)), None).unwrap()
+            });
+            let u = unread(&c);
+            assert_eq!(
+                (u.left_out, u.not_used.as_deref()),
+                (0, Some(NOT_EL)),
+                "{name} {ms}"
+            );
+            let c = with_env(&[ON, ANY, MODEL], || {
+                classify_with_budget(&onto, Some(Duration::from_millis(ms)), None).unwrap()
+            });
+            let u = unread(&c);
+            assert!(u.full_run || u.not_used.is_some(), "{name} {ms} {u:?}");
+        }
+    }
+    let split = format!("{asserted} {SPLIT}");
+    assert!(classify(&split, &[OFF]).stats().inconsistent);
+    assert!(classify(&split, &[ON, ANY, MODEL]).stats().inconsistent);
+}
+
+/// The consistency of what stays is undetermined, so the whole ontology is classified: its
+/// check has other axioms, and may end.
+#[test]
+fn an_undetermined_consistency_takes_the_full_run() {
+    let body = format!(
+        "{RB} ClassAssertion(:A :b) {}",
+        pigeons(|places| format!("ClassAssertion({places} :a)"))
+    );
+    let onto = parse(&body);
+    let run = |vars: &[(&str, &str)]| {
+        with_env(vars, || {
+            classify_with_budget(&onto, Some(Duration::from_millis(1)), None).unwrap()
+        })
+    };
+    let off = run(&[OFF]).stats();
+    assert!(off.consistency_undetermined || off.inconsistent);
+    let c = run(&[ON, ANY]);
+    let u = unread(&c);
+    assert_eq!(u.left_out, 1);
+    assert!(u.full_run || c.stats().inconsistent, "{u:?}");
+    assert!(c.stats().consistency_undetermined || c.stats().inconsistent);
 }
 
 /// The cases as files, for another reasoner: `UNREAD_CASES_DIR` gets `NAME.ofn` and, without the
@@ -320,62 +465,19 @@ fn write_the_cases() {
     }
 }
 
-/// Keeps an ontology off the pure-EL path.
-const UNION: &str = "SubClassOf(:N ObjectUnionOf(:N1 :N2))\n";
-
+/// The guarantee is that of the reduced ontology, and can hold where the whole one has none.
 #[test]
-fn an_undecided_filler_is_counted_and_voids_the_guarantee() {
-    let two = "SubClassOf(:A ObjectSomeValuesFrom(:r :B)) SubClassOf(:C ObjectSomeValuesFrom(:r :B))\n\
-               SubClassOf(:A ObjectSomeValuesFrom(:r :D)) SubClassOf(:A ObjectSomeValuesFrom(:r owl:Thing))\n\
-               SubClassOf(:X owl:Nothing) SubClassOf(:X ObjectSomeValuesFrom(:r :Y))\n";
-    let body = format!("{UNION}{two}");
-    let c = classify(&body, &[ON, ANY, ("RUSTDL_SHARED_MODEL", "0")]);
-    assert_eq!(unread(&c).left_out, 5);
-    // B once, D, and not the filler of the empty X.
-    assert_eq!(c.stats().unread_fillers_undecided, 2);
-    assert!(!c.completeness_guaranteed());
-    assert_eq!(c.stats().timed_out_pairs, 0, "not a cut");
-    // A checked model decides them.
-    let c = classify(&body, &[ON, ANY, ("RUSTDL_SHARED_MODEL", "1")]);
-    assert_eq!(unread(&c).left_out, 5);
-    assert!(
-        c.stats().shared_model_sat_hits > 0,
-        "{:?}",
-        c.stats().shared_model
-    );
-    assert_eq!(c.stats().unread_fillers_undecided, 0);
-    // So does a proven row.
-    let rows = [
-        ON,
-        ANY,
-        ("RUSTDL_SHARED_MODEL", "0"),
-        ("RUSTDL_SKIP_PROVEN_SEARCHES", "1"),
-    ];
-    let c = classify(&body, &rows);
-    assert!(!c.stats().proven_rows.is_empty());
-    assert_eq!(c.stats().unread_fillers_undecided, 0);
-}
-
-/// A complete run decides every filler. The guarantee is that of the reduced ontology, and can
-/// hold where the whole ontology has none.
-#[test]
-fn a_complete_run_decides_the_fillers() {
+fn the_guarantee_covers_the_whole_ontology() {
     let body = "SubClassOf(:A ObjectSomeValuesFrom(:r :B)) SubClassOf(:B :C)\n";
     let c = classify(body, &[ON, ANY]);
-    assert_eq!(
-        (unread(&c).left_out, c.stats().unread_fillers_undecided),
-        (1, 0)
-    );
+    assert_eq!(unread(&c).left_out, 1);
     assert!(c.completeness_guaranteed());
 
     let body = "SubClassOf(:A ObjectSomeValuesFrom(ObjectInverseOf(:r) :B)) SubClassOf(:B :C)\n\
                 SubClassOf(:A ObjectHasValue(:r :a))";
     assert!(!classify(body, &[OFF]).completeness_guaranteed());
     let c = classify(body, &[ON, ANY]);
-    assert_eq!(
-        (unread(&c).left_out, c.stats().unread_fillers_undecided),
-        (2, 0)
-    );
+    assert_eq!(unread(&c).left_out, 2);
     assert!(c.completeness_guaranteed());
 }
 
@@ -424,13 +526,13 @@ fn the_default_threshold_is_300() {
 /// After a full run nothing of the first one is left but the note.
 #[test]
 fn the_signals_after_a_full_run_are_those_of_the_full_run() {
-    let body =
-        format!("{UNION}{RB}\nSubClassOf(:B owl:Nothing) SubClassOf(:Y ObjectUnionOf(:A :Z))");
-    let full = classify(&body, &[OFF]).stats();
-    let c = classify(&body, &[ON, ANY]);
+    // The axiom with the inverse takes the whole ontology out of the EL fragment.
+    let body = "SubClassOf(:A ObjectSomeValuesFrom(ObjectInverseOf(:r) :B)) SubClassOf(:B owl:Nothing)\n\
+                SubClassOf(:Y :A)";
+    let full = classify(body, &[OFF]).stats();
+    let c = classify(body, &[ON, ANY]);
     let on = c.stats();
     assert!(unread(&c).full_run);
-    assert_eq!(on.unread_fillers_undecided, 0);
     assert_eq!(on.fragment, full.fragment);
     assert_eq!(on.trusted_sat_refutations(), full.trusted_sat_refutations());
     assert_eq!(on.tableau_unsat_calls, full.tableau_unsat_calls);

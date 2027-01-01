@@ -214,9 +214,6 @@ impl<'a> Source<'a> {
 
     /// Whether the run is still of use after this model ([`Need`]).
     pub(crate) fn fill(&self, model: &SharedModel, closure: &Subsumers) -> bool {
-        if !self.need.by_model {
-            return true;
-        }
         if self.note_empty(closure, |c| {
             closure.is_unsatisfiable(c) || model.empty.contains(&c)
         }) {

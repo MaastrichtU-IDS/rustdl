@@ -266,6 +266,7 @@ const CASES: &[Case] = &[
     // Back, it would be a class axiom that names an individual.
     ("back_individual", "SubClassOf(:A ObjectSomeValuesFrom(:r ObjectIntersectionOf(:B ObjectHasValue(:r :a)))) SubClassOf(:C ObjectSomeValuesFrom(:r :D))", "SubClassOf(:B owl:Nothing)", FullRun(2), Empty("A")),
     ("inconsistent", RB, "ClassAssertion(:C :a) SubClassOf(:C owl:Nothing)", LeftOut(1), Inconsistent),
+    ("inconsistent_top", RB, "SubClassOf(owl:Thing :B) SubClassOf(:B owl:Nothing)", LeftOut(1), Inconsistent),
     ("inconsistent_and_empty", RB, "ClassAssertion(:B :a) SubClassOf(:B owl:Nothing)", FullRun(1), Inconsistent),
     // What stays must be in the EL fragment, assertions aside.
     ("el", RB, "SubClassOf(ObjectSomeValuesFrom(:s ObjectIntersectionOf(:B :E)) :F) TransitiveObjectProperty(:s) ClassAssertion(:A :a)", LeftOut(1), Nothing),

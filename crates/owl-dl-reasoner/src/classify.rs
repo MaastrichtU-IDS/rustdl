@@ -3997,8 +3997,8 @@ pub(crate) fn saturation_fast_path_admits(internal: &InternalOntology) -> bool {
         || (crate::classify_tbox_fragment_enabled() && tbox_only_saturator_eligible(internal))
 }
 
-/// Whether the EL saturation alone answers for this ontology, and finds each empty class and
-/// each subsumption *if the ontology is consistent*. Narrower than the gate above: pure EL
+/// Whether the EL saturation finds each empty class and each subsumption of this ontology *if it is
+/// consistent*. Narrower than the gate above: pure EL
 /// without the assertions, so neither functional roles, for which the guarantee does not hold
 /// either (#124), nor nominals, nor data values that need reasoning by cases.
 ///
@@ -4008,7 +4008,6 @@ pub(crate) fn saturation_decides_classes(internal: &InternalOntology) -> bool {
     is_pure_el_impl(internal, true)
         && !crate::ontology_uses_nominals(internal)
         && !owl_dl_core::convert::data_case_split_risk(internal)
-        && saturation_fast_path_admits(internal)
 }
 
 /// An axiom the fast-path gates admit although the EL lowering deliberately makes no

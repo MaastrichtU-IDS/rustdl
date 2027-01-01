@@ -59,6 +59,11 @@ const MAX_DEPTH: usize = 100;
 /// Fewer axioms than this are not worth a second look at the ontology.
 const DEFAULT_MIN_AXIOMS: usize = 300;
 
+/// Nor is less than one in this many. Of 441 ORE files with 300 such axioms, 63 have a smaller
+/// part. With the reduction they took 612 instead of 503 CPU-s, two of them twice as long, since
+/// the whole was classified after all; the best gained 7.
+const MIN_SHARE: usize = 50;
+
 /// `RUSTDL_UNREAD_ROLES=1`: leave out existentials that nothing reads. Experimental,
 /// **default OFF**.
 #[must_use]
@@ -734,6 +739,9 @@ pub(crate) fn reduce<A: ForIRI>(ontology: &SetOntology<A>) -> Result<Reduced<'_,
     let distinct = plain + annotated.len();
     if distinct < min.max(1) {
         return Err("too few unread existentials");
+    }
+    if distinct < ontology.iter().len() / MIN_SHARE {
+        return Err("the unread existentials are too small a part");
     }
     if owl_dl_core::nesting::nesting_depth(ontology) > MAX_DEPTH {
         return Err("a class expression is nested too deeply");

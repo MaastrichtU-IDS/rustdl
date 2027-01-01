@@ -107,7 +107,7 @@ axiom reads: none of them can change the answer unless a class in `F` is empty. 
 their number, annotations ignored. If a class in some `F` is empty and its `A` is not, or if it was not
 shown to have a member, the whole ontology is classified after all (`full_run`); the result and
 every other field are then those of that run. `not_used` says why nothing was left out: fewer than 300
-such axioms (`RUSTDL_UNREAD_ROLES_MIN`), a `--global-timeout-ms`, something in the ontology for which this is
+such axioms (`RUSTDL_UNREAD_ROLES_MIN`) or less than one axiom in 50, a `--global-timeout-ms`, something in the ontology for which this is
 not proved to be safe, such as an individual in a class axiom, or a rest outside the EL fragment
 with `RUSTDL_SHARED_MODEL=0`, where the run could not show that the classes have members.
 

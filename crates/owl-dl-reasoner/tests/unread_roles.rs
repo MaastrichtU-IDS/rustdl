@@ -437,6 +437,19 @@ fn an_undetermined_consistency_takes_the_full_run() {
     }
 }
 
+/// What stays is pure EL, but another flag keeps the saturation from answering alone.
+#[test]
+fn only_an_answer_of_the_saturation_counts() {
+    let off = ("RUSTDL_CLASSIFY_TBOX_FRAGMENT", "0");
+    for model in [MODEL, NO_MODEL] {
+        let c = classify(
+            &format!("{RB} ClassAssertion(:A :a)"),
+            &[ON, ANY, model, off],
+        );
+        assert!(unread(&c).full_run);
+    }
+}
+
 /// Without the label heuristic no model is made, and with functional roles nobody asks for one.
 #[test]
 fn no_model_no_reduction() {
@@ -529,6 +542,23 @@ fn the_default_threshold_is_300() {
     };
     assert_eq!(unread(&classify(&many(300), &[ON])).left_out, 300);
     assert_eq!(unread(&classify(&many(299), &[ON])).left_out, 0);
+}
+
+#[test]
+fn less_than_one_axiom_in_50_is_not_worth_it() {
+    let with = |others: usize| {
+        let others = (0..others).map(|i| format!("SubClassOf(:X{i} :Y)"));
+        let all: Vec<String> = others.chain([RB.to_owned()]).collect();
+        unread(&classify(&all.join("\n"), &[ON, ANY]))
+    };
+    // The identifier of the ontology counts too.
+    assert_eq!(with(90).left_out, 1);
+    let u = with(110);
+    assert_eq!(u.left_out, 0);
+    assert!(
+        u.not_used
+            .is_some_and(|why| why.contains("too small a part"))
+    );
 }
 
 /// After a full run nothing of the first one is left but the note.

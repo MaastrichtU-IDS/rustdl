@@ -186,6 +186,8 @@ impl<'a, A: ForIRI + 'a, T> Components<'a, A> for T where
 /// Axioms of an ontology that are not copied out of it.
 pub struct Part<'s, 'a, A: ForIRI>(pub &'s [&'a AnnotatedComponent<A>]);
 
+// A derived `Copy` would ask for `A: Copy`.
+#[allow(clippy::expl_impl_clone_on_copy)]
 impl<A: ForIRI> Clone for Part<'_, '_, A> {
     fn clone(&self) -> Self {
         *self

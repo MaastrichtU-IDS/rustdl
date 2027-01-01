@@ -4407,10 +4407,9 @@ pub(crate) fn classify_inconsistency_precheck_capturing(
         capture,
     );
     let blocks = |c: &ConsistencyCache| c.blocks_rejected() > 0;
-    // `RUSTDL_UNREAD_ROLES`: what was left out could have made the wedge block.
+    // `RUSTDL_UNREAD_ROLES`: what was left out could have made the wedge block. Set for a `Sat` only.
     let left_out = |c: &ConsistencyCache| {
-        wedge == Some(HyperResult::Sat)
-            && wedge_consistency_verify_blocks_enabled()
+        wedge_consistency_verify_blocks_enabled()
             && c.left_out_applies
                 .load(std::sync::atomic::Ordering::Relaxed)
     };

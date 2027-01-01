@@ -3619,6 +3619,7 @@ fn convert_rule_free<A: ForIRI>(
 
 /// [`convert_ontology`] of these axioms, without a copy of them. They must have no SWRL rule, as
 /// those are rewritten first.
+/// No axiom may be listed twice: the counts of what was dropped or collapsed are per entry.
 ///
 /// # Errors
 ///
@@ -9848,6 +9849,52 @@ mod tests {
 
     fn ctx() -> (Vocabulary, ConceptPool) {
         (Vocabulary::new(), ConceptPool::new())
+    }
+
+    /// A list of references converts to the same as the ontology they come from, whatever their
+    /// order, and with the same limit on the depth.
+    #[test]
+    fn a_list_of_axioms_converts_like_their_ontology() {
+        let parse = |body: &str| -> SetOntology<RcStr> {
+            let src = format!("Prefix(:=<urn:t#>) Ontology(<urn:t> {body})");
+            let config = horned_owl::io::ParserConfiguration::default();
+            horned_owl::io::ofn::reader::read(&mut src.as_bytes(), config)
+                .expect("parse")
+                .0
+        };
+        let onto = parse(
+            "SubClassOf(:A ObjectSomeValuesFrom(:r :B)) DisjointClasses(:A :A :B) ClassAssertion(:A :a)
+             SubClassOf(:A DataMinCardinality(2 :d)) DataPropertyDomain(:d ObjectUnionOf(:C :D))
+             DataPropertyRange(:d <http://www.w3.org/2001/XMLSchema#boolean>) Declaration(Class(:E))",
+        );
+        let whole = convert_ontology(&onto).expect("convert");
+        let mut axioms: Vec<_> = onto.iter().collect();
+        for _ in 0..2 {
+            let listed = convert_axioms(&axioms).expect("convert");
+            assert_eq!(listed.axioms, whole.axioms);
+            assert_eq!(listed.collapsed_operands, whole.collapsed_operands);
+            assert!(listed.vocabulary.class_id("urn:t#E").is_some());
+            axioms.reverse();
+        }
+        let deep = crate::nesting::max_nesting() + 1;
+        let onto = parse("SubClassOf(:A :B)");
+        let ax = onto
+            .iter()
+            .find_map(|ac| match &ac.component {
+                Component::SubClassOf(ax) => Some(ax),
+                _ => None,
+            })
+            .expect("one axiom");
+        let mut sup = ax.sup.clone();
+        for _ in 0..deep {
+            sup = ClassExpression::ObjectComplementOf(Box::new(sup));
+        }
+        let ac: AnnotatedComponent<RcStr> =
+            horned_owl::model::SubClassOf::new(sup, ax.sub.clone()).into();
+        let refused = convert_axioms(&[&ac]);
+        assert!(matches!(refused, Err(ConversionError::TooDeep { .. })));
+        // Its derived `Drop` recurses.
+        std::mem::forget(ac);
     }
 
     #[test]

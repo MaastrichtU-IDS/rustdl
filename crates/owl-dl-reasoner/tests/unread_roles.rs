@@ -647,9 +647,11 @@ fn the_consistency_is_checked_only_where_a_left_out_axiom_applies() {
             ("", trusted),
             // `A` holds only of a successor, or by way of another class.
             (
-                "SubClassOf(:E ObjectSomeValuesFrom(:s :A)) ObjectPropertyDomain(:s :D)",
+                "SubClassOf(:E ObjectSomeValuesFrom(:s :A)) \
+                 SubClassOf(ObjectSomeValuesFrom(:s :A) :D)",
                 false,
             ),
+            ("ClassAssertion(:E :b) ClassAssertion(:A :z)", false),
             ("SubClassOf(:E :F) SubClassOf(:F :A)", false),
             // Individuals in what was left out: always checked.
             ("SubClassOf(:G ObjectHasValue(:r :b))", false),

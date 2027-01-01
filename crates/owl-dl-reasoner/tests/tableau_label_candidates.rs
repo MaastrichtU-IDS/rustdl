@@ -26,7 +26,11 @@ fn classify(axioms: &str) -> owl_dl_reasoner::Classification {
 #[allow(unsafe_code)]
 fn tableau_labels_nominate_same_tier_primitive_sups_without_a_wedge() {
     // SAFETY: set_var is unsafe under edition 2024; this binary has one test.
-    unsafe { std::env::set_var("RUSTDL_HYPERTABLEAU", "0") };
+    unsafe {
+        std::env::set_var("RUSTDL_HYPERTABLEAU", "0");
+        // The shared model would refute the candidates before any label is read.
+        std::env::set_var("RUSTDL_SHARED_MODEL", "0");
+    }
 
     // #192's probe (Konclude, HermiT and `rustdl subclass` all derive
     // `A ⊑ B`): the functional reflexive `r` makes `A`'s `r`-successor `A`.

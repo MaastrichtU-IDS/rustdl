@@ -419,7 +419,9 @@ def _unions_ofn(n):
     ).encode()
 
 
-def test_depth_limit_cut_is_warned_as_such():
+def test_depth_limit_cut_is_warned_as_such(monkeypatch):
+    # The shared model (on by default) finds X satisfiable without this search.
+    monkeypatch.setenv("RUSTDL_SHARED_MODEL", "0")
     # #288: X's unsat probe needs 280 decision levels, past the tableau's
     # search-depth limit (256): it is cut whatever the per-pair budget, and the
     # warning must say so rather than call it a timeout.
@@ -486,6 +488,9 @@ def test_complex_disjoint_unverified_is_its_own_signal(tmp_path, monkeypatch):
         )
     )
     monkeypatch.setenv("RUSTDL_COMPLEX_DISJOINT_VERIFY_MS", "0")
+    # Both on by default, and each finds `D` unsatisfiable by itself.
+    monkeypatch.setenv("RUSTDL_SHARED_MODEL", "0")
+    monkeypatch.setenv("RUSTDL_SAT_INVERSE", "0")
     with warnings.catch_warnings(record=True) as rec:
         warnings.simplefilter("always")
         r = rustdl.classify(str(tbox), per_pair_timeout_ms=0, global_timeout_ms=0)
@@ -596,3 +601,36 @@ def test_logical_ontology_annotations(fixtures_dir):
         partial = rustdl.classify(str(base / "unclear.rdf"))
     assert not partial.completeness_guaranteed
     assert dict(partial.dropped)[key] == 1
+
+
+def test_who_reasons_with_inverse_roles_by_default(tmp_path, monkeypatch):
+    # In the saturation. The bound of one context is told by whoever reaches it.
+    src = tmp_path / "inverse.ofn"
+    src.write_text(
+        "Prefix(:=<http://ex/#>)\nOntology(<http://ex/o>\n"
+        "Declaration(ObjectProperty(:r)) Declaration(Class(:A)) Declaration(Class(:B))\n"
+        "Declaration(Class(:D)) Declaration(Class(:F)) Declaration(Class(:T))\n"
+        "SubClassOf(:A ObjectSomeValuesFrom(:r :T)) SubClassOf(:B ObjectSomeValuesFrom(:r :T))\n"
+        "SubClassOf(ObjectSomeValuesFrom(ObjectInverseOf(:r) :A) :D)\n"
+        "SubClassOf(ObjectSomeValuesFrom(:r :D) :F)\n)\n"
+    )
+    onto, a, f = str(src), "http://ex/#A", "http://ex/#F"
+
+    def told(call):
+        before = rustdl.saturation_inverse_cuts()[0]
+        call()
+        return rustdl.saturation_inverse_cuts()[0] > before
+
+    classify = [lambda: rustdl.classify(onto), lambda: rustdl.is_consistent(onto)]
+    queries = [
+        lambda: rustdl.is_subclass_of(onto, a, f),
+        lambda: rustdl.is_class_satisfiable(onto, a),
+        lambda: rustdl.realize(onto),
+    ]
+    monkeypatch.setenv("RUSTDL_SAT_INVERSE_MAX", "1")
+    monkeypatch.delenv("RUSTDL_SAT_INVERSE", raising=False)
+    assert [told(c) for c in classify + queries] == [True, True, False, False, False]
+    monkeypatch.setenv("RUSTDL_SAT_INVERSE", "1")
+    assert all(told(c) for c in classify + queries)
+    monkeypatch.setenv("RUSTDL_SAT_INVERSE", "0")
+    assert not any(told(c) for c in classify + queries)

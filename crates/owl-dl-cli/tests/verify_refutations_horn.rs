@@ -26,6 +26,8 @@
 #![allow(clippy::unwrap_used)]
 #![allow(clippy::doc_markdown)]
 
+mod early;
+
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -93,7 +95,7 @@ fn run(args: &[&str], env: &[(&str, &str)]) -> std::process::Output {
     for (k, v) in env {
         cmd.env(k, v);
     }
-    cmd.output().unwrap()
+    early::output(&mut cmd)
 }
 
 fn classify_any(f: &Fixture, env: &[(&str, &str)]) -> serde_json::Value {
@@ -139,6 +141,7 @@ fn fragment(f: &Fixture) -> String {
 
 #[test]
 fn the_flag_verifies_the_unsat_probe_on_horn() {
+    early::off();
     let f = Fixture::new(UNSAT, "unsat");
     assert!(fragment(&f).contains("Horn"), "{}", fragment(&f));
     assert!(

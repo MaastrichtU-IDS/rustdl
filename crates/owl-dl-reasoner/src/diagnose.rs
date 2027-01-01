@@ -163,7 +163,7 @@ pub fn classify_and_diagnose<A: ForIRI>(
     let classified = match classified {
         Some(c) => c,
         // Found inconsistent before classifying.
-        None => crate::classify(onto)?,
+        None => crate::classify_step(onto)?,
     };
     Ok((classified, diagnosis))
 }
@@ -221,7 +221,7 @@ fn diagnose_with<A: ForIRI>(
         let mut cd_unverified = classification.stats().complex_disjoint_unverified;
         if n_declared > 0 && unsat.len() == n_declared {
             // #462: a `NoVerdict` here is a give-up in the sound direction ("consistent").
-            let (consistent, stats) = match crate::is_consistent_with_stats(onto) {
+            let (consistent, stats) = match crate::consistent_step(onto) {
                 Err(ReasonError::NoVerdict) => {
                     no_verdict = true;
                     (

@@ -683,7 +683,7 @@ mod tests {
     use super::super::tests::{INV, engine_with, ontology};
     use super::super::{Found, rewrite, round};
     use super::*;
-    use crate::WorklistEngine;
+    use crate::{ContextLimits, WorklistEngine};
 
     thread_local! {
         pub(super) static EVERYWHERE: Cell<Option<usize>> = const { Cell::new(None) };
@@ -1178,11 +1178,11 @@ mod tests {
                 e.run();
                 read(&source, &e)
             };
-            let full = round(&e, &inverse, usize::MAX, None);
+            let full = round(&e, &inverse, ContextLimits::of(usize::MAX), None);
             assert!(!full.cut && full.base_done && full.cases > 0 && full.decided > 0);
             let (mut before, mut after) = (0, 0);
             for most in 0..full.contexts {
-                let found = round(&e, &inverse, most, None);
+                let found = round(&e, &inverse, ContextLimits::of(most), None);
                 assert!(found.cut, "{most}");
                 assert!(answer(&found).0.is_subset(&whole.0), "{most}");
                 *(if found.base_done {
@@ -1192,7 +1192,12 @@ mod tests {
                 }) += 1;
             }
             assert!(before > 0 && after > 0);
-            let late = round(&e, &inverse, usize::MAX, Some(Instant::now()));
+            let late = round(
+                &e,
+                &inverse,
+                ContextLimits::of(usize::MAX),
+                Some(Instant::now()),
+            );
             assert!(late.late && late.subsumers.is_empty() && late.empty.is_empty());
         }
         EVERYWHERE.set(None);

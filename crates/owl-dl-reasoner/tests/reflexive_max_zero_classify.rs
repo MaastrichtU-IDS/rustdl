@@ -139,6 +139,9 @@ fn k2_reflexive_super_role_max_zero_unsat() {
 fn flag_off_reverts() {
     let _g = lock();
     let _off = SetEnvGuard::set("RUSTDL_REFLEXIVE_MAX_ZERO_LOOP", "0");
+    // Each of these finds them too.
+    let _model = SetEnvGuard::set("RUSTDL_SHARED_MODEL", "0");
+    let _contexts = SetEnvGuard::set("RUSTDL_SAT_INVERSE", "0");
     let c1 = classify(K1);
     assert!(
         unsat(&c1).is_empty() && !sub(&c1, "E", "Q"),

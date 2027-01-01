@@ -285,7 +285,7 @@ fn are_different<A: ForIRI>(
     let functional =
         Component::FunctionalDataProperty(FunctionalDataProperty(b.data_property(PROBE_PROPERTY)));
     let onto = ontology_from(&[functional], &[has(x), has(y)]);
-    let (consistent, _) = crate::is_consistent_with_stats(&onto)?;
+    let (consistent, _) = crate::consistent_step(&onto)?;
     Ok(!consistent)
 }
 

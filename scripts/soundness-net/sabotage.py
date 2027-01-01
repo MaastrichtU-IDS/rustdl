@@ -49,7 +49,7 @@ SABOTAGES = {
         "        if defaults:\n            return\n        for i in miss:",
         "        for i in miss:"),
     "a timeout is not an error": (
-        '        r.add(surface, "-", "error", f"timeout after {CALL_TIMEOUT}s (hang)")\n'
+        '        r.add(surface, "-", "error", f"timeout after {limit}s (hang)")\n'
         "            return None, None",
         "        return None, None"),
     "realize ignores types": (
@@ -108,6 +108,22 @@ SABOTAGES = {
         "        if unknown:\n            raise SystemExit", "        if False:\n            raise SystemExit"),
     "orphan known rows are ignored": (
         "    if orphans:\n        raise SystemExit", "    if False:\n        raise SystemExit"),
+    "the options do not reach the call": (
+        "        off = {} if early else EARLY_OFF", "        off = {}"),
+    "only one of the options is set": (
+        'EARLY_OFF = {"RUSTDL_SHARED_MODEL": "0", "RUSTDL_SAT_INVERSE": "0"}',
+        'EARLY_OFF = {"RUSTDL_SHARED_MODEL": "0"}'),
+    "the run is not checked for the options": (
+        "            if (key in j) != (key in due):", "            if False:"),
+    "only the run with the options off is checked": (
+        "            if (key in j) != (key in due):", "            if key in j and key not in due:"),
+    "queries are not checked for the options": (
+        "            if (key in j) != (key in due):",
+        "            if args[0] in EARLY_IN and (key in j) != (key in due):"),
+    "own limits are ignored": (
+        'OWN_TIMEOUT.get((case["id"], surface), CALL_TIMEOUT)', "CALL_TIMEOUT"),
+    "known rows written with the early answers off": (
+        'a.mode != "full" or not early):', 'a.mode != "full"):'),
     "an empty fixture set passes": (
         "    if not cases:\n        raise SystemExit", "    if False:\n        raise SystemExit"),
 }

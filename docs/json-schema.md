@@ -41,15 +41,18 @@ A decision-depth cut in that check is plain `consistency_undetermined`.
 
 ## `saturation_inverse_cuts`
 
-With `RUSTDL_SAT_INVERSE=1` or `RUSTDL_SAT_UNION=1`, and only then, the output of every command below except
-`verify-el --json` has this field:
+The outputs of `classify` (also with `--saturation-only`) and `consistent` have this field, because the
+saturation reasons with inverse roles there by default. `RUSTDL_SAT_INVERSE=1` turns that on for every
+command, and then every output below except that of `verify-el --json` has the field; with
+`RUSTDL_SAT_INVERSE=0` none has it (unless `RUSTDL_SAT_UNION=1` is set):
 
 ```
 "saturation_inverse_cuts": { "bound": u64, "deadline": u64 }
 ```
 
 It counts the saturations of the run in which the reasoning with inverse roles stopped early: at
-one of its bounds (`RUSTDL_SAT_INVERSE_MAX` contexts, what they store, the size or nesting of the
+one of its bounds (on contexts, which grows with the ontology unless `RUSTDL_SAT_INVERSE_MAX` sets it,
+what they store, the size or nesting of the
 classes made from role chains) or at a deadline. All that was derived is entailed. An entailment
 that needs an inverse role may be missing, unless another engine found it. `bound` is not part of
 `incomplete`, because more time changes nothing. A deadline cut of the saturation that `classify`
@@ -110,7 +113,10 @@ a `schema_version` bump.
   "universal_role_ordinary": bool, "data_case_split_risk": bool,
   "wedge_block_validation": { "sat_exits": int, "validated": int, "invalid": int,
     "unvalidatable": int, "truncated": int, "not_star_exits": int, "back_readable_exits": int,
-    "distrusted": { "classes": int, "pairs": int, "undecided": int }, "repaired": int } }
+    "distrusted": { "classes": int, "pairs": int, "undecided": int }, "repaired": int },
+  "shared_model": { "certified": int, "open_pairs": int, "refuted_pairs": int,
+    "proved_empty": int, "clash_candidates": int, "not_used": string|null, "cut": string|null,
+    "wall_ms": int } }
 ```
 
 `wedge_block_validation` (#661, #896) = the check of the hypertableau's models, on by default since
@@ -126,6 +132,20 @@ and `undecided` (`RUSTDL_WEDGE_RECHECK_FLAGGED=1`), and `flagged_sat_classes`, t
 satisfiable from a model that was not validated, which can be a long list (either of those,
 `RUSTDL_WEDGE_BLOCK_VALIDATE=1` or `RUSTDL_WEDGE_DISTRUST_INVALID=2`). `consistent --json` has the
 same field without `distrusted`; its counts are those of the consistency check.
+
+`shared_model` = what one finite model, checked against the axioms of the input, contributed. Absent
+with `RUSTDL_SHARED_MODEL=0` and with `--saturation-only`; added without a `schema_version` bump.
+`certified` classes have an element in the model, so they are satisfiable and needed no search of
+their own; `refuted_pairs` counts the decisions "not subsumed" taken from it, which are proved and
+not in `trusted_sat_refutations`; `open_pairs` had to be tested. `proved_empty` classes were
+proved unsatisfiable from few axioms; `clash_candidates` were only searched first. `not_used` says why
+there was no model, for example an axiom that the checker does not support (data axioms,
+`SameIndividual`) or a bound; the usual search then answers, so that alone does not set
+`incomplete`. Building stops after two minutes, or 6 ms for each class that needs a search if that is
+longer; `RUSTDL_SHARED_MODEL_MAX_MS` sets another limit (`0`: none). `cut` names
+the limit (time, contexts, memory…) that stopped it when some classes were certified already; the others
+are searched. Contexts are limited to 100 for each class and individual, at least 20,000 and at most a million. The proofs
+for clash candidates come after it and may take as long again, or 10 s. `wall_ms` is the time of all this. The field never raises `completeness_guaranteed`.
 
 `incomplete` = some class pair or per-class unsat probe was cut without a verdict and took its
 sound default (not subsumed; satisfiable), or a preparation cut left a partial closure; the hierarchy is sound (no false subsumptions) but may miss real ones. A cut is

@@ -89,6 +89,8 @@ fn subsumed(body: &str, sub: &str, sup: &str, extra: &[(&'static str, &str)]) ->
 #[test]
 fn an_inverse_role_forall_over_a_nominal_is_derived() {
     assert!(c_subsumed_by(INVERSE, "D", &[]));
+    // By the rule of this file alone.
+    assert!(c_subsumed_by(INVERSE, "D", &[("RUSTDL_SAT_INVERSE", "0")]));
 }
 
 /// The asserted class may be a conjunction with a nominal: `a : D ⊓ {b}` makes `a`
@@ -158,9 +160,13 @@ fn a_forward_forall_on_the_successor_entails_nothing() {
 
 #[test]
 fn flag_off_loses_the_entailment() {
+    // The saturation derives it too, unless its inverse roles are off.
     assert!(!c_subsumed_by(
         INVERSE,
         "D",
-        &[("RUSTDL_CLASSIFY_NOMINAL_TYPES", "0")]
+        &[
+            ("RUSTDL_CLASSIFY_NOMINAL_TYPES", "0"),
+            ("RUSTDL_SAT_INVERSE", "0"),
+        ]
     ));
 }

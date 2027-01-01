@@ -42,8 +42,18 @@ fn pin_label_cache_path() {
     }
 }
 
+/// The shared model answers these without a probe, so it is off in all tests of this file. Each
+/// calls this first: nothing reads the environment before it is set.
+#[allow(unsafe_code)]
+fn no_shared_model() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    // SAFETY: once, before any other use of the environment in this test binary.
+    ONCE.call_once(|| unsafe { std::env::set_var("RUSTDL_SHARED_MODEL", "0") });
+}
+
 #[test]
 fn label_heuristic_prunes_disjoint_pairs() {
+    no_shared_model();
     pin_label_cache_path();
     // 6 classes in two disjoint A/B chains, plus an inverse-role
     // declaration to push the ontology *out* of pure-EL so the
@@ -122,6 +132,7 @@ Ontology(<http://test/lh>
 /// runs.
 #[test]
 fn label_heuristic_pass_through_on_equivalent_classes() {
+    no_shared_model();
     pin_label_cache_path();
     let src = "\
 Prefix(:=<http://test/lh-pt/>)

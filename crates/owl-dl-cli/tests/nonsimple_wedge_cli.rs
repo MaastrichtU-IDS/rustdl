@@ -14,6 +14,8 @@
 //!   `RUSTDL_WEDGE_DISTRUST_INVALID=0`.
 #![allow(clippy::unwrap_used)]
 
+mod early;
+
 use std::path::PathBuf;
 use std::process::{Command, Output};
 
@@ -61,7 +63,7 @@ fn run(args: &[&str], env: &[(&str, &str)]) -> Output {
     // that sets `=1` overrides this.
     cmd.env("RUSTDL_NONSIMPLE_ENCODE", "0");
     cmd.env("RUSTDL_NONSIMPLE_REGIME", "0");
-    cmd.envs(env.iter().copied()).args(args).output().unwrap()
+    early::output(cmd.envs(env.iter().copied()).args(args))
 }
 
 const ON: (&str, &str) = ("RUSTDL_NONSIMPLE_ENCODE", "1");

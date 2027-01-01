@@ -1,6 +1,6 @@
-//! `RUSTDL_SAT_INVERSE=1`: what a class says about its successors through an inverse role
-//! reaches the saturation closure. Off by default, and it never changes what is claimed
-//! about completeness.
+//! `RUSTDL_SAT_INVERSE`: what a class says about its successors through an inverse role
+//! reaches the saturation closure. On by default in `classify` and `consistent`, `=1` turns it on in
+//! every command and `=0` off, and it never changes what is claimed about completeness.
 #![allow(clippy::unwrap_used)]
 
 use std::fmt::Write as _;
@@ -36,7 +36,7 @@ impl Fixture {
         Self(path)
     }
 
-    /// Exit success, stdout and stderr.
+    /// Stdout and stderr. `classes` are local names, or the words of a `justify` query.
     fn run(&self, env: &[(&str, &str)], command: &[&str], classes: &[&str]) -> (String, String) {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_rustdl"));
         cmd.env_remove("RUSTDL_SAT_INVERSE")
@@ -44,7 +44,10 @@ impl Fixture {
             .envs(env.iter().copied())
             .args(command)
             .arg(&self.0)
-            .args(classes.iter().map(|c| format!("http://ex/#{c}")));
+            .args(classes.iter().map(|&c| match c {
+                "subclass" | "unsat" => c.to_owned(),
+                _ => format!("http://ex/#{c}"),
+            }));
         let out = cmd.output().unwrap();
         let text = |b| String::from_utf8(b).unwrap();
         (text(out.stdout), text(out.stderr))
@@ -58,6 +61,7 @@ impl Drop for Fixture {
 }
 
 const ON: (&str, &str) = ("RUSTDL_SAT_INVERSE", "1");
+const OFF: (&str, &str) = ("RUSTDL_SAT_INVERSE", "0");
 const FAST: &[&str] = &["classify", "--saturation-only", "--json"];
 
 fn holds(json: &str, sub: &str, sup: &str) -> bool {
@@ -71,10 +75,11 @@ fn field(json: &str, name: &str) -> serde_json::Value {
 }
 
 #[test]
-fn the_closure_follows_an_inverse_only_with_the_flag() {
+fn the_closure_follows_an_inverse_unless_the_flag_is_off() {
     let f = Fixture::new("closure");
-    let (off, _) = f.run(&[], FAST, &[]);
+    let (off, _) = f.run(&[OFF], FAST, &[]);
     let (on, note) = f.run(&[ON], FAST, &[]);
+    assert_eq!(on, f.run(&[], FAST, &[]).0, "on by default");
     assert!(!holds(&off, "A", "F") && holds(&on, "A", "F"), "{on}");
     assert!(!holds(&on, "B", "F") && !holds(&on, "T", "D"), "{on}");
     let empty = serde_json::json!(["http://ex/#X"]);
@@ -91,7 +96,7 @@ fn the_closure_follows_an_inverse_only_with_the_flag() {
 fn a_bound_is_told() {
     let f = Fixture::new("bound");
     let (cut, note) = f.run(&[ON, ("RUSTDL_SAT_INVERSE_MAX", "1")], FAST, &[]);
-    assert!(note.contains("RUSTDL_SAT_INVERSE stopped"), "{note}");
+    assert!(note.contains("inverse roles stopped"), "{note}");
     assert!(!holds(&cut, "B", "F") && !holds(&cut, "T", "D"), "{cut}");
     // More time would not help.
     assert_eq!(field(&cut, "incomplete"), false);
@@ -111,11 +116,102 @@ fn a_bound_is_told() {
         let (json, note) = f.run(&env, &[command, "--json"], &[]);
         let cuts = field(&json, "saturation_inverse_cuts");
         assert!(cuts["bound"].as_u64().unwrap() > 0, "{command}: {json}");
-        assert!(
-            note.contains("RUSTDL_SAT_INVERSE stopped"),
-            "{command}: {note}"
-        );
+        assert!(note.contains("inverse roles stopped"), "{command}: {note}");
     }
+}
+
+/// Only `classify` and `consistent` have the contexts by default. The bound of 1 shows who does.
+#[test]
+fn queries_have_no_contexts_by_default() {
+    let f = Fixture::new("scope");
+    let max = ("RUSTDL_SAT_INVERSE_MAX", "1");
+    let told = |env: &[(&str, &str)], command: &[&str], names: &[&str]| {
+        let (out, note) = f.run(env, command, names);
+        // Nobody is in `A`.
+        let empty = command == ["instances"];
+        assert_eq!(out.is_empty(), empty, "{command:?}: {note}");
+        let told = note.contains("inverse roles stopped");
+        if command.contains(&"--json") {
+            let json: serde_json::Value = serde_json::from_str(&out).unwrap();
+            let cuts = &json["saturation_inverse_cuts"];
+            assert_eq!(cuts["bound"].as_u64().is_some_and(|n| n > 0), told);
+            assert_eq!(cuts.is_null(), !told, "{command:?}: {out}");
+        }
+        told
+    };
+    for command in [
+        &["classify", "--json"][..],
+        FAST,
+        &["classify"],
+        &["consistent", "--json"],
+        &["consistent"],
+    ] {
+        assert!(told(&[max], command, &[]), "{command:?}");
+        assert!(!told(&[max, OFF], command, &[]), "{command:?}");
+    }
+    let queries: &[(&[&str], &[&str])] = &[
+        (&["sat"], &["A"]),
+        (&["subclass"], &["A", "F"]),
+        (&["explain"], &["A", "F"]),
+        (&["realize", "--json"], &[]),
+        (&["individuals", "--json"], &[]),
+        (&["property-hierarchy", "--json"], &[]),
+        (&["property-values", "--json"], &[]),
+        (&["disjoint", "--json"], &[]),
+        (&["diagnose"], &[]),
+        (&["justify"], &["unsat", "X"]),
+        (&["repair"], &["subclass", "A", "F"]),
+        (&["prove"], &["A", "F"]),
+        (&["instances"], &["A"]),
+    ];
+    for (command, names) in queries {
+        assert!(!told(&[max], command, names), "{command:?}");
+        assert!(told(&[max, ON], command, names), "{command:?}");
+    }
+}
+
+/// Contexts can double with each axiom. The default stops them early where the ontology is
+/// small, tells it, and loses nothing against the option off.
+#[test]
+fn a_small_ontology_does_not_get_millions_of_contexts() {
+    let mut src = String::from(SRC.trim_end().strip_suffix(')').unwrap());
+    src.push_str("Declaration(ObjectProperty(:s))\n");
+    for r in ["r", "s"] {
+        writeln!(src, "SubClassOf(:T ObjectSomeValuesFrom(:{r} :T))").unwrap();
+        writeln!(src, "SubClassOf(ObjectSomeValuesFrom(:{r} :L17) :W)").unwrap();
+        for i in 0..17 {
+            let (a, b) = (i, i + 1);
+            let some = format!("ObjectSomeValuesFrom(ObjectInverseOf(:{r}) :L{a})");
+            writeln!(src, "SubClassOf({some} :L{b})").unwrap();
+        }
+    }
+    src.push_str("SubClassOf(ObjectSomeValuesFrom(ObjectInverseOf(:r) owl:Thing) :L0)\n");
+    let f = Fixture::of("small", &(src + ")"));
+    let (cut, _) = f.run(&[], FAST, &[]);
+    assert_eq!(field(&cut, "saturation_inverse_cuts")["bound"], 1, "{cut}");
+    let (off, _) = f.run(&[OFF], FAST, &[]);
+    let rows = |json: &str| {
+        let rows = field(json, "direct_subsumptions");
+        let row = |r: &serde_json::Value| r.to_string();
+        rows.as_array().unwrap().iter().map(row).collect::<Vec<_>>()
+    };
+    let now = rows(&cut);
+    assert!(rows(&off).iter().all(|r| now.contains(r)), "{cut}\n{off}");
+    // Nor does the shared model get as many as a large ontology.
+    let full = &["classify", "--json", "--pair-timeout-ms", "5"][..];
+    let (json, _) = f.run(&[OFF], full, &[]);
+    let model = field(&json, "shared_model");
+    let why = model["cut"].as_str().or(model["not_used"].as_str());
+    assert!(
+        why.is_some_and(|w| w.contains("bound on contexts")),
+        "{json}"
+    );
+    // It also finds that `X` is empty, which has no row then.
+    let empty = field(&json, "unsatisfiable");
+    assert_eq!(empty, serde_json::json!(["http://ex/#X"]), "{json}");
+    let found = rows(&json);
+    let kept = |r: &String| found.contains(r) || r.contains("http://ex/#X\"");
+    assert!(rows(&off).iter().all(kept), "{json}\n{off}");
 }
 
 /// A command without a verdict exits early, and still tells of the bound, once.
@@ -132,7 +228,7 @@ SubClassOf(owl:Thing ObjectUnionOf(:A :B)) SubClassOf(:X :A)";
     for (command, classes) in [("consistent", &[][..]), ("sat", &["A"][..])] {
         let (out, note) = f.run(&env, &[command], classes);
         assert_eq!(out.trim(), "unknown", "{command}: {note}");
-        let told = note.matches("RUSTDL_SAT_INVERSE stopped").count();
+        let told = note.matches("inverse roles stopped").count();
         assert_eq!(told, 1, "{command}: {note}");
     }
 }
@@ -152,7 +248,7 @@ fn a_deadline_is_told_and_keeps_the_rest() {
         "--json",
         "--global-timeout-ms",
     ][..];
-    let (off, _) = f.run(&[], &[fast, &["1"]].concat(), &[]);
+    let (off, _) = f.run(&[OFF], &[fast, &["1"]].concat(), &[]);
     let (on, note) = f.run(&[ON], &[fast, &["1"]].concat(), &[]);
     assert_eq!(field(&on, "incomplete"), true, "{note}");
     assert_eq!(field(&off, "incomplete"), false);
@@ -174,7 +270,7 @@ fn the_full_answers_are_the_same() {
     // A pair cut by its budget would depend on the load.
     let classify = &["classify", "--json", "--pair-timeout-ms", "0"][..];
     for command in [classify, &["consistent"]] {
-        let (off, _) = f.run(&[], command, &[]);
+        let (off, _) = f.run(&[OFF], command, &[]);
         let (on, _) = f.run(&[ON], command, &[]);
         if command[0] == "classify" {
             for name in [
@@ -189,7 +285,7 @@ fn the_full_answers_are_the_same() {
         }
     }
     for (sub, sup) in [("A", "F"), ("B", "F"), ("T", "D"), ("X", "T")] {
-        let off = f.run(&[], &["subclass"], &[sub, sup]).0;
+        let off = f.run(&[OFF], &["subclass"], &[sub, sup]).0;
         assert_eq!(off, f.run(&[ON], &["subclass"], &[sub, sup]).0);
     }
 }
@@ -199,7 +295,7 @@ fn the_full_answers_are_the_same() {
 #[test]
 fn prove_is_unchanged() {
     let f = Fixture::new("prove");
-    let off = f.run(&[], &["prove"], &["A", "F"]);
+    let off = f.run(&[OFF], &["prove"], &["A", "F"]);
     assert_eq!(off, f.run(&[ON], &["prove"], &["A", "F"]));
 }
 
@@ -218,7 +314,7 @@ EquivalentClasses(:W ObjectSomeValuesFrom(:R ObjectSomeValuesFrom(ObjectInverseO
 )
 ";
     let f = Fixture::of("nominal", src);
-    for env in [&[][..], &[ON]] {
+    for env in [&[OFF][..], &[ON]] {
         let (json, _) = f.run(env, FAST, &[]);
         assert!(holds(&json, "X", "W") && !holds(&json, "Y", "W"), "{json}");
     }
@@ -248,14 +344,14 @@ fn rules_and_inverse_roles_together() {
         "SubClassOf(ObjectOneOf(:b) :Q) SubClassOf(:L ObjectOneOf(:b))\n",
     );
     for f in [&beside, &listed] {
-        let (off, _) = f.run(&[], full, &[]);
+        let (off, _) = f.run(&[OFF], full, &[]);
         let (on, _) = f.run(&[ON], full, &[]);
         for name in ["consistent", "direct_subsumptions", "unsatisfiable"] {
             assert_eq!(field(&off, name), field(&on, name), "{name}");
         }
         assert_eq!(field(&on, "consistent"), true);
         // The closure alone needs the flag for the same answer.
-        let (fast_off, _) = f.run(&[], FAST, &[]);
+        let (fast_off, _) = f.run(&[OFF], FAST, &[]);
         let (fast, _) = f.run(&[ON], FAST, &[]);
         assert!(!holds(&fast_off, "A", "F") && holds(&fast, "A", "F"));
         assert_eq!(field(&fast, "unsatisfiable"), field(&on, "unsatisfiable"));
@@ -274,7 +370,7 @@ fn rules_and_inverse_roles_together() {
     assert!(plain > 0 && bound(&beside) > plain && bound(&listed) > 0);
     // Only an inverse role shows that nothing is in `X`.
     let clash = with("rule-clash", "P", "X", "");
-    for env in [&[][..], &[ON]] {
+    for env in [&[OFF][..], &[ON]] {
         for command in [full, &["consistent", "--json"]] {
             let (json, _) = clash.run(env, command, &[]);
             assert_eq!(field(&json, "consistent"), false, "{json}");

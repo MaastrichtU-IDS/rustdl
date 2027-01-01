@@ -196,3 +196,97 @@ fn with_no_route_budget_the_fallback_is_capped() {
         "no route budget, zero cap: undetermined"
     );
 }
+
+/// Whether `classify` ran the pre-check a second time, by its trace.
+fn second_try(path: &str, env: &[(&str, &str)]) -> (serde_json::Value, bool) {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_rustdl"));
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("RUSTDL_") {
+            cmd.env_remove(key);
+        }
+    }
+    let out = cmd
+        .args(["classify", "--json", path])
+        .envs(env.iter().copied())
+        .env("RUSTDL_TRACE", "1")
+        .output()
+        .unwrap();
+    let trace = String::from_utf8_lossy(&out.stderr);
+    let json = serde_json::from_slice(&out.stdout).unwrap();
+    let again = trace.contains("second try of the pre-check");
+    (json, again)
+}
+
+/// As much time as the second try can use, on any machine.
+const PLENTY: (&str, &str) = ("RUSTDL_CLASSIFY_INCONSISTENCY_RETRY", "1000000000000");
+
+/// More time would not change a give-up that the clock had no part in: here the main tableau
+/// stops at its node cap, with the pre-check's budget hardly touched.
+#[test]
+fn no_second_try_after_a_give_up_that_was_not_the_clocks() {
+    let f = Fixture::new("no-second-try");
+    let (v, again) = second_try(
+        f.path(),
+        &[
+            ("RUSTDL_WEDGE_NOMINAL_GEN_FIRST", "0"),
+            ("RUSTDL_WEDGE_NOMINAL_PARENT_GUARD", "0"),
+            ("RUSTDL_MAX_NODES", "1"),
+            ("RUSTDL_CLASSIFY_INCONSISTENCY_MS", "600000"),
+            PLENTY,
+        ],
+    );
+    assert_eq!(v["consistency_undetermined"], true);
+    assert!(!again);
+}
+
+/// A chain of `n` edges of a transitive role.
+fn chain(tag: &str, n: usize) -> Fixture {
+    use std::fmt::Write as _;
+    let mut text = String::from("Ontology(TransitiveObjectProperty(<urn:r>)\n");
+    for i in 0..n {
+        let next = i + 1;
+        let _ = writeln!(
+            text,
+            "ObjectPropertyAssertion(<urn:r> <urn:i{i}> <urn:i{next}>)"
+        );
+    }
+    text.push(')');
+    let f = Fixture::new(tag);
+    std::fs::write(f.path(), text).unwrap();
+    f
+}
+
+const ONE_MS: (&str, &str) = ("RUSTDL_CLASSIFY_INCONSISTENCY_MS", "1");
+
+/// A wedge that the pre-check's budget cut runs again after the classification. A budget that
+/// is set outright stays as it is, and so does a check that is not cut.
+#[test]
+fn a_wedge_cut_by_the_clock_runs_again_at_the_end() {
+    // The wedge takes some 13 ms in a release build.
+    let f = chain("second-try", 5_000);
+    let only_wedge = ("RUSTDL_ABOX_SATURATION", "0");
+
+    let (v, again) = second_try(f.path(), &[only_wedge, ONE_MS]);
+    assert_eq!(v["consistency_undetermined"], true);
+    assert!(!again, "an explicit budget is final");
+
+    let (v, again) = second_try(f.path(), &[only_wedge, ONE_MS, PLENTY]);
+    assert_eq!(v["consistent"], true);
+    assert_eq!(v["consistency_undetermined"], false);
+    assert!(again);
+
+    let ample = ("RUSTDL_CLASSIFY_INCONSISTENCY_MS", "600000");
+    let (v, again) = second_try(f.path(), &[only_wedge, ample, PLENTY]);
+    assert_eq!(v["consistency_undetermined"], false);
+    assert!(!again, "nothing was cut");
+}
+
+/// Where the `ABox` saturation was cut too, the check is too far from its end.
+#[test]
+fn no_second_try_after_a_cut_abox_saturation() {
+    // Its closure of 31,375 edges takes more than 1 ms in any build.
+    let f = chain("no-second-try-abox", 250);
+    let (v, again) = second_try(f.path(), &[ONE_MS, PLENTY]);
+    assert_eq!(v["consistency_undetermined"], true);
+    assert!(!again);
+}

@@ -401,3 +401,16 @@ the pre-check on chain-sparse ontologies (`ore_ont_1579`, `5295`, `13647`) and w
 budget levels and the threshold are unchanged. The costs this record's table quotes for other
 ontologies may also be stale for the same reason; re-measure with `examples/abox_precheck_probe.rs`
 before relying on one.
+
+## The wedge under this budget, and a second try (2027-01-01)
+
+The rule predicts the cost of the `ABox` saturation, but its budget also limits the consistency
+wedge. `ore_ont_8445` (inconsistent) gets 3,000 ms and its wedge needs 2.1–2.5 s on a free core;
+beside busy neighbours it was cut, and the ontology reported consistent. Of the other 52 ORE files
+that `classify` reports inconsistent, none needs more than a 24th of its budget.
+
+Of 72 undetermined ORE files whose wedge stalled, a fixed budget per route decides 4 at 3 s, 15 at
+12 s, 30 at 30 s and 36 at 60 s, for 544, 1,201, 2,244 and 3,606 CPU-s. All are consistent. So the
+budget is unchanged, and a wedge that it cut runs once more after the classification, for half of the
+time taken until then and at most 12 s (`RUSTDL_CLASSIFY_INCONSISTENCY_RETRY`). Not where the `ABox`
+saturation was cut too: a second try decided none of those 13 files.

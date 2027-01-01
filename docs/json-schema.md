@@ -275,7 +275,11 @@ verdict: a route gave up, or was skipped because `--global-timeout-ms` had
 already run out (#162), or classify's consistency probe was admitted (an
 unsatisfiable class, an incomplete `ABox` run, or counted data values) and gave
 up (#446). Under `--saturation-only` it is set whenever the input is not pure
-EL (#539): only the saturation closure looked for a clash. `consistent: true`
+EL (#539): only the saturation closure looked for a clash. A consistency wedge that
+the pre-check's time limit cut, after an `ABox` saturation that was not cut, runs again
+after the classification, for up to half of the time taken until then and at most 12 s
+(`RUSTDL_CLASSIFY_INCONSISTENCY_RETRY`, in percent), if that is longer than the first
+time; the field is set if that gave no verdict either. `consistent: true`
 then means "no clash found", not "proven consistent". A separate field; it does
 not set `incomplete`.
 

@@ -46,6 +46,14 @@ All notable changes to rustdl are documented here. Format is based on
   302 instead of 335; one ORE file went from 36 to 21 and needs 23% less memory.
 
 ### Fixed
+- `classify` could report an inconsistent ontology as consistent (with `consistency_undetermined`)
+  when its first check for inconsistency ran out of time, above all on a busy machine: `ore_ont_8445`
+  needs about 2 of the 3 seconds that the check gets. If its last part, the search for a model, was
+  the only one cut, it now runs a second time after the classification, for up to half as long as
+  everything took until then and at most 12 seconds, if that is more than before. What it finds
+  replaces the whole answer. `RUSTDL_CLASSIFY_INCONSISTENCY_RETRY` sets the share in percent (50;
+  `0` turns it off; a set share has no limit of 12 seconds). With
+  `RUSTDL_CLASSIFY_INCONSISTENCY_MS` set there is no second time unless this is set too.
 - `classify` missed subsumptions and empty classes in ontologies with a nominal, also one that has
   nothing to do with them (#896): it kept the check of the hypertableau's models from judging any
   blocked one. Now a model that breaks an axiom is found there too, and not used. One that is wrong

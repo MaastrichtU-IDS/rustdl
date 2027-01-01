@@ -2446,6 +2446,7 @@ fn with_classify_stats(
         trusted: bool,
         report: crate::ConsistencyWedgeReport,
         gaps: (usize, usize),
+        cut: Option<crate::PrecheckCut>,
     }
     impl Drop for Saved {
         fn drop(&mut self) {
@@ -2453,6 +2454,7 @@ fn with_classify_stats(
             crate::CONSISTENCY_TRUSTED_WEDGE.set(self.trusted);
             crate::CONSISTENCY_WEDGE_REPORT.set(self.report);
             crate::CONSISTENCY_TRUSTED_GAPS.set(self.gaps);
+            crate::PRECHECK_CUT.set(self.cut);
         }
     }
     let _saved = Saved {
@@ -2460,10 +2462,29 @@ fn with_classify_stats(
         trusted: crate::take_consistency_trusted_wedge(),
         report: crate::take_consistency_wedge_report(),
         gaps: crate::take_consistency_trusted_gaps(),
+        cut: crate::PRECHECK_CUT.take(),
     };
+    let started = Instant::now();
     let _limit = crate::case_split_limit::run();
-    let (c, sci) = crate::with_string_check_scope(classify);
-    let mut c = c?;
+    let (c, mut sci) = crate::with_string_check_scope(|| -> Result<_, ReasonError> {
+        let c = classify()?;
+        let Some(cut) = crate::PRECHECK_CUT.take().filter(|_| !c.stats.inconsistent) else {
+            return Ok((c, None));
+        };
+        let (inconsistent, sci) = crate::with_string_check_scope(|| {
+            crate::classify_inconsistency_second_try(internal, cut, started)
+        });
+        if !inconsistent {
+            return Ok((c, None));
+        }
+        // As the pre-check's own exit: nothing of the classification stands.
+        let classes = ReportedClasses::collect(internal).iris().to_vec();
+        let index = classes.iter().cloned().zip(0..).collect();
+        let c = classify_inconsistent(classes, index, analyze_fragment(internal));
+        Ok((c, Some(sci)))
+    });
+    let (mut c, late) = c?;
+    sci = late.unwrap_or(sci);
     c.stats.dropped = internal.dropped.clone();
     c.stats.universal_role_ordinary =
         owl_dl_core::top_bottom_roles::universal_role_ordinary(internal);

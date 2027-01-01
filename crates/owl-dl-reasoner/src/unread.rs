@@ -39,7 +39,7 @@ use horned_owl::model::{
     SubObjectPropertyExpression as SubOpe,
 };
 use horned_owl::ontology::set::SetOntology;
-use owl_dl_core::ontology::LeftOut;
+use owl_dl_core::ontology::{CheckConsistency, LeftOut};
 use owl_dl_core::rules::is_hidden_class_iri;
 use owl_dl_core::top_bottom_roles::{OWL_TOP_DATA_PROPERTY, OWL_TOP_OBJECT_PROPERTY};
 use owl_dl_core::{InternalOntology, OWL_NOTHING_IRI, OWL_THING_IRI};
@@ -315,11 +315,20 @@ impl<'a, A: ForIRI> Reduced<'a, A> {
             .copied()
             .collect();
         let gone = |a: &&&str| internal.vocabulary.individual_id(a).is_none();
+        // Else a checked model shows it.
+        let check_consistency = if !saturation_decides {
+            CheckConsistency::No
+        } else if individuals.is_empty() {
+            let id = |l: &LeftAxiom<'_, A>| internal.vocabulary.class_id(l.a);
+            CheckConsistency::IfPresent(self.left.iter().filter_map(id).collect())
+        } else {
+            // Individuals in class axioms change how the wedge blocks.
+            CheckConsistency::Yes
+        };
         internal.left_out = LeftOut {
             existentials: self.left.iter().map(|l| l.existentials).sum(),
             individuals: individuals.iter().filter(gone).count(),
-            // Else a checked model shows it.
-            check_consistency: saturation_decides,
+            check_consistency,
         };
         Ok(Converted {
             reduced: self,

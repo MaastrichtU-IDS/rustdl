@@ -59,9 +59,9 @@ const MAX_DEPTH: usize = 100;
 /// Fewer axioms than this are not worth a second look at the ontology.
 const DEFAULT_MIN_AXIOMS: usize = 300;
 
-/// Nor is less than one in this many. Of 441 ORE files with 300 such axioms, 63 have a smaller
-/// part. With the reduction they took 612 instead of 503 CPU-s, two of them twice as long, since
-/// the whole was classified after all; the best gained 7.
+/// Nor is less than one in this many. Of 441 ORE files with 300 such axioms, 23 have a smaller
+/// part. With the reduction they took over 640 instead of 480 CPU-s, three of them twice as long,
+/// since the whole was classified after all; the best gained 4.
 const MIN_SHARE: usize = 50;
 
 /// `RUSTDL_UNREAD_ROLES=1`: leave out existentials that nothing reads. Experimental,

@@ -305,23 +305,38 @@ in `classify_with_budget` only, if at least 300 distinct axioms go. Where it dif
   `wedge_block_validation`, ...) are set back in the command line program, so `classify --json` reports
   those of the full run. In a library they are cumulative and stay so.
 
-Measured on the pool (`RUSTDL_SHARED_MODEL=1 RUSTDL_SAT_INVERSE=1`, one thread, busy host):
+- Less than one axiom in 50 to leave out: refused (see below).
+
+Measured on the pool (default settings, one thread, busy host, one run each, before the second threshold):
 
 - 755 files have an axiom to leave out, 441 have 300 or more. In all 755 the five diagnostics of the
   conversion are equal with and without them. The two refusals that the first version did not have
   cost 7 files, none with 300.
-- 200 of the 441, limit 120 s: 193 finish with and without, with the same content, in 989 instead of
-  1,211 CPU-s; the other 7 finish in neither. No filler was empty. 66 files have undecided fillers.
-  Where little is gained the scan shows: `ore_ont_10125` 32.7 to 35.5 CPU-s and `ore_ont_16428` 4.7 to
-  5.5 (medians of 3), against 16.0 to 8.5 for `ore_ont_2253` and 79 to 60 for `ore_ont_5162`.
-- Of the ten files named for a gain, four do not finish in 900 s and now do, in CPU seconds:
-  `ore_ont_7246` 10, `7507` 11, `345` 12, `15203` 33 (this one with `completeness_guaranteed`). Five
-  finish both ways with the same content: `14742` 131 to 6, `955` 129 to 5, `16744` 250 to 34, `8737`
-  245 to 32 (these two gain `completeness_guaranteed`), `3733` 72 to 17. One run each. `ore_ont_13690`
-  has an empty filler, and the second run takes it from 1.8 to 2.3.
-- 3,376 random ontologies with something to leave out, under two settings each, with and without, and
-  against HermiT's answers where it gave any: no new miss, no wrong answer, no miss under
-  `completeness_guaranteed`.
+- In 369 of the 441 the rest is in the EL fragment, and the saturation shows which fillers have members. In
+  49 of the other 72 a checked model does, 13 finish neither with nor without in 150 s, and 1 is refused
+  up front. 11 were classified in full after the run on `K` (`ore_ont_5218` was cut before that ended):
+  `13690` has an empty filler, in `13482` the consistency of `K` stays undetermined, and in nine outside
+  the fragment the models lack a member. That costs up to the time of the run on `O` again: `3733` 69 to 80, `13690` 1.7 to 2.1, `11745`
+  80 to 152, `3575` 74 to 143, `5857` 74 to 119.
+- Of those with 300, 23 have less than one axiom in 50 to leave out. They gained nothing and took at least 640
+  instead of 480 CPU-s, three about twice as long. Hence the second threshold.
+  With it they take what they take without the option. `5857` is not among them and stays slower.
+- 419 of the 441 finish with and without (limit 150 s), all with the same content, in 2,223 instead of
+  3,093 CPU-s. Another 5 finish only with the option: `ore_ont_7246` 11, `7507` 14, `345` 20,
+  `15203` 32 and `8737` 34 CPU-s, and not in 245 without it (the first four not in 900). Large gains among the 419: `16744` 239 to 35,
+  `955` 137 to 6, `14742` 132 to 6, `12351` 92 to 32, `12387` 60 to 7. Where little is gained the scan and the
+  copy show: `ore_ont_12898` (3.4 million axioms) 70 to 91, `10125` 30 to 31.
+- `consistent` is the same in all. In 16 files the check of `O` gave up (`consistency_undetermined`) and that of
+  `K` did not, so the result says `relies_on_trusted_consistency` instead. In 20 a checked model proves what the
+  run on `O` trusts.
+- Random ontologies, 2,568 with assertions, `⊤ ⊑ A`, data that needs cases and pigeonholes, with pair limits
+  of 1, 5 and 300 ms, with the default settings and without the two new ones, and 4,800 of the older ones at
+  5 ms: nothing that HermiT does not entail, no miss under `completeness_guaranteed`, no consistency flag
+  lost where HermiT says inconsistent. The differences left are searches that a limit cuts, and repeats show
+  them in both arms. Hard pigeonhole files can take twice as long, for the second run.
+- In 49 of the 2,568 the result trusts the consistency where the run on `O` proves it: there an axiom that was
+  left out (such as `B ⊑ ∃r.B`) makes the wedge block, and then the main tableau decides. It claims less than
+  it could, nothing wrong. It happened in no pool file.
 - The scan of a refused file takes under 1 s, also with 3.3 million axioms.
 
 ## Changed after the review
@@ -334,3 +349,6 @@ shared model certifies the same number of classes, and that `incomplete` covers 
 The second review found that the domain of a data property is a class expression too, that
 `data_case_split_risk` can depend on a dropped axiom, and that the note gave a bound on what a missed
 empty filler costs that does not hold.
+
+The third review, of the code, found that a result with undecided fillers can say less than the run on `O`,
+also about consistency (C4), and that a filler with a reserved name was never seen to be empty.

@@ -111,8 +111,10 @@ SABOTAGES = {
     "the options do not reach the call": (
         "        off = {} if early else EARLY_OFF", "        off = {}"),
     "only one of the options is set": (
-        'EARLY_OFF = {"RUSTDL_SHARED_MODEL": "0", "RUSTDL_SAT_INVERSE": "0"}',
+        'EARLY_OFF = {"RUSTDL_SHARED_MODEL": "0", "RUSTDL_SAT_INVERSE": "0", "RUSTDL_UNREAD_ROLES": "0"}',
         'EARLY_OFF = {"RUSTDL_SHARED_MODEL": "0"}'),
+    "the option for unread existentials is not set": (
+        '"RUSTDL_SAT_INVERSE": "0", "RUSTDL_UNREAD_ROLES": "0"}', '"RUSTDL_SAT_INVERSE": "0"}'),
     "the run is not checked for the options": (
         "            if (key in j) != (key in due):", "            if False:"),
     "only the run with the options off is checked": (

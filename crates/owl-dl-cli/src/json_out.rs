@@ -250,8 +250,8 @@ pub(crate) struct ClassifyJson {
     /// `--saturation-only`. See [`SharedModelJson`]. Added without a `schema_version` bump.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) shared_model: Option<SharedModelJson>,
-    /// `RUSTDL_UNREAD_ROLES=1` (experimental, off by default): the axioms `A ⊑ ∃r.F` left out
-    /// because nothing reads them. Absent with the flag off, and with `--n2-classify`,
+    /// The axioms `A ⊑ ∃r.F` left out because nothing reads them
+    /// (`RUSTDL_UNREAD_ROLES`). Absent with `RUSTDL_UNREAD_ROLES=0`, and with `--n2-classify`,
     /// `--saturation-only` and a parse cut, which leave nothing out. See
     /// [`UnreadExistentialsJson`]. Added without a `schema_version` bump.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -390,7 +390,7 @@ pub(crate) struct ClassifyJson {
     /// #571: what the main-tableau fallback after a `Stalled` consistency wedge
     /// answered: `"consistent"` (a model), `"inconsistent"` (a clash), `"gave_up"`
     /// (no verdict in budget; `consistency_undetermined` stays set, unless a checked
-    /// model settles it under `RUSTDL_UNREAD_ROLES=1`), or `null` when
+    /// model settles it where `unread_existentials` left axioms out), or `null` when
     /// it did not run (`RUSTDL_CLASSIFY_STALLED_WEDGE_FALLBACK=0`, no budget left,
     /// or no `Stalled` wedge).
     pub(crate) stalled_wedge_fallback: Option<&'static str>,
@@ -470,7 +470,7 @@ pub(crate) struct ClassifyJson {
     pub(crate) saturation_count_cuts: Option<u64>,
 }
 
-/// `unread_existentials` in `classify --json` (`RUSTDL_UNREAD_ROLES=1`).
+/// `unread_existentials` in `classify --json` (`RUSTDL_UNREAD_ROLES`).
 #[derive(Serialize, Clone, Default)]
 pub(crate) struct UnreadExistentialsJson {
     /// How many axioms were left out, annotations ignored.

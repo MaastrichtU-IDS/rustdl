@@ -172,10 +172,10 @@ since budget cuts make misses legitimate there. Tier P is checked in that pass t
 
 Both passes run in two CI jobs side by side. `soundness net` tests rustdl as shipped.
 `soundness net (early answers off)` runs `check.py --early-answers off`, which sets
-`RUSTDL_SHARED_MODEL=0` and `RUSTDL_SAT_INVERSE=0`. These two are on by default since the version after
-0.9.0 and answer before the hypertableau and the main tableau are asked, so a fault in those engines
-could stay hidden without it. Each job proves which one it is: in the first, the JSON of `classify` must
-have `saturation_inverse_cuts` and `shared_model`, and that of `consistent` the former. No other command
+`RUSTDL_SHARED_MODEL=0`, `RUSTDL_SAT_INVERSE=0` and `RUSTDL_UNREAD_ROLES=0`. All are on by default since
+the version after 0.9.0. The first two answer before the hypertableau and the main tableau are asked, and
+the third keeps axioms from every engine, so a fault in the engines could stay hidden without this job. Each job proves which one it is: in the first, the JSON of `classify` must
+have `saturation_inverse_cuts`, `shared_model` and `unread_existentials`, and that of `consistent` the first. No other command
 may have them, and none in the second job. Anything else is an error. Both jobs use the same `known.tsv` and
 `certified.txt`. If a `freeze` row stops occurring in only one of them, the files have to be split;
 do not drop the row, because the other job still needs it.

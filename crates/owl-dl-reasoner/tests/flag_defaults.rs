@@ -810,11 +810,11 @@ fn expected() -> Vec<FlagRow> {
             owl_dl_reasoner::shared_model_enabled,
             true,
         ),
-        // Experimental: leave out existentials that nothing reads.
+        // Leave out existentials that nothing reads.
         (
             "RUSTDL_UNREAD_ROLES",
             owl_dl_reasoner::unread_roles_enabled,
-            false,
+            true,
         ),
         (
             "RUSTDL_LABEL_CACHE_PROBE",

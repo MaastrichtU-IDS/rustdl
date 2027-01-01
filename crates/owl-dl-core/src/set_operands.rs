@@ -165,10 +165,42 @@ pub fn canonical_annotated<A: ForIRI>(
 
 /// Every component of `onto`, canonicalised: how a module that reads the raw horned-owl
 /// ontology sees the set reading (#538).
-pub fn components<A: ForIRI>(
-    onto: &SetOntology<A>,
-) -> impl Iterator<Item = Cow<'_, AnnotatedComponent<A>>> {
-    onto.iter().map(canonical_annotated)
+pub fn components<'a, A: ForIRI + 'a>(
+    onto: impl Components<'a, A>,
+) -> impl Iterator<Item = Cow<'a, AnnotatedComponent<A>>> {
+    onto.into_iter().map(canonical_annotated)
+}
+
+/// Something that can be read as an ontology, as often as needed: `&SetOntology`, or a [`Part`] of
+/// one.
+pub trait Components<'a, A: ForIRI + 'a>:
+    IntoIterator<Item = &'a AnnotatedComponent<A>> + Copy
+{
+}
+
+impl<'a, A: ForIRI + 'a, T> Components<'a, A> for T where
+    T: IntoIterator<Item = &'a AnnotatedComponent<A>> + Copy
+{
+}
+
+/// Axioms of an ontology that are not copied out of it.
+pub struct Part<'s, 'a, A: ForIRI>(pub &'s [&'a AnnotatedComponent<A>]);
+
+impl<A: ForIRI> Clone for Part<'_, '_, A> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<A: ForIRI> Copy for Part<'_, '_, A> {}
+
+impl<'s, 'a, A: ForIRI> IntoIterator for Part<'s, 'a, A> {
+    type Item = &'a AnnotatedComponent<A>;
+    type IntoIter = std::iter::Copied<std::slice::Iter<'s, &'a AnnotatedComponent<A>>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter().copied()
+    }
 }
 
 /// The number of distinct elements of a set-valued operand list: `ObjectOneOf(:a :a)`

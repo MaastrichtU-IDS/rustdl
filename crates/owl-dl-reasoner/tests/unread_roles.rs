@@ -635,6 +635,35 @@ fn the_consistency_is_proved_where_the_whole_one_proves_it() {
     }
 }
 
+/// A left-out axiom that no element of the wedge's model needs changes nothing there, so the
+/// consistency is trusted as in the whole ontology and the main tableau is not asked.
+#[test]
+fn the_consistency_is_checked_only_where_a_left_out_axiom_applies() {
+    for (fact, trusted) in [
+        ("ClassAssertion(:E :a)", true),
+        ("ClassAssertion(:A :a)", false),
+    ] {
+        for (other, trusted) in [
+            ("", trusted),
+            // `A` holds only of a successor, or by way of another class.
+            (
+                "SubClassOf(:E ObjectSomeValuesFrom(:s :A)) ObjectPropertyDomain(:s :D)",
+                false,
+            ),
+            ("SubClassOf(:E :F) SubClassOf(:F :A)", false),
+            // Individuals in what was left out: always checked.
+            ("SubClassOf(:G ObjectHasValue(:r :b))", false),
+        ] {
+            let c = classify(&format!("{RB} {fact} {other}"), &[ON, ANY, NO_MODEL]);
+            assert!(!unread(&c).full_run);
+            let found = c.stats().relies_on_trusted_consistency;
+            assert_eq!(found, trusted, "{fact} {other}");
+        }
+    }
+    let off = classify(&format!("{RB} ClassAssertion(:E :a)"), &[OFF, NO_MODEL]);
+    assert!(off.stats().relies_on_trusted_consistency);
+}
+
 /// With a model of every axiom nothing rests on the wedge, so its gaps are not reported.
 #[test]
 fn a_model_clears_the_gaps_of_the_wedge() {

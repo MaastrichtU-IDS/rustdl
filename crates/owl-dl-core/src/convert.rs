@@ -25,6 +25,7 @@ use crate::data_axioms::{
 };
 use crate::ir::{ClassId, ConceptExpr, ConceptId, IndividualId, Role};
 use crate::ontology::{Axiom, InternalOntology, SubRolePath};
+use crate::set_operands::{Components, Part};
 
 mod data_values;
 mod keys;
@@ -3613,6 +3614,39 @@ fn convert_rule_free<A: ForIRI>(
     src: &SetOntology<A>,
     vocabulary: Vocabulary,
 ) -> Result<InternalOntology, ConversionError> {
+    convert_part(Part(&src.iter().collect::<Vec<_>>()), vocabulary)
+}
+
+/// [`convert_ontology`] of these axioms, without a copy of them. They must have no SWRL rule, as
+/// those are rewritten first.
+///
+/// # Errors
+///
+/// As [`convert_ontology`].
+///
+/// # Panics
+///
+/// If there is a rule.
+pub fn convert_axioms<A: ForIRI>(
+    src: &[&AnnotatedComponent<A>],
+) -> Result<InternalOntology, ConversionError> {
+    let rule = |ac: &&AnnotatedComponent<A>| matches!(ac.component, Component::Rule(_));
+    assert!(!src.iter().any(rule), "a rule is not rewritten");
+    let depth = (src
+        .iter()
+        .map(|ac| crate::nesting::component_depth(&ac.component)))
+    .max();
+    let (depth, limit) = (depth.unwrap_or(0), crate::nesting::max_nesting());
+    if depth > limit {
+        return Err(ConversionError::TooDeep { depth, limit });
+    }
+    crate::nesting::with_stack_for_depth(depth, || convert_part(Part(src), Vocabulary::new()))
+}
+
+fn convert_part<A: ForIRI>(
+    src: Part<'_, '_, A>,
+    vocabulary: Vocabulary,
+) -> Result<InternalOntology, ConversionError> {
     // #722 PR2a: relations between string-language keys charge one budget per
     // conversion, on the thread that runs it (conversion is sequential).
     crate::string_lang::begin_conversion();
@@ -3633,8 +3667,8 @@ fn convert_rule_free<A: ForIRI>(
     Ok(out)
 }
 
-fn convert_ontology_body<A: ForIRI>(
-    src: &SetOntology<A>,
+fn convert_ontology_body<'a, A: ForIRI + 'a>(
+    src: impl Components<'a, A>,
     vocabulary: Vocabulary,
 ) -> Result<InternalOntology, ConversionError> {
     // #162: a deadline that has already passed converts nothing. Checked before
@@ -4073,7 +4107,7 @@ fn record_partial_datatype_use<A: ForIRI>(c: &Component<A>, dropped: &mut crate:
 /// One walk over the source for #759/#760. Returns whether it has a qualified data
 /// cardinality (a `DataMinCardinality`, `DataMaxCardinality` or `DataExactCardinality` in
 /// any position), and whether it mentions a [`PARTIAL_NON_MAP_DATATYPES`] member.
-fn datatype_prescan<A: ForIRI>(src: &SetOntology<A>) -> (bool, bool) {
+fn datatype_prescan<'a, A: ForIRI + 'a>(src: impl Components<'a, A>) -> (bool, bool) {
     use horned_owl::model::Datatype;
     use horned_owl::visitor::immutable::{Visit, Walk};
     struct Find(bool, bool);
@@ -4109,7 +4143,7 @@ fn datatype_prescan<A: ForIRI>(src: &SetOntology<A>) -> (bool, bool) {
 /// Review F1: for each datatype whose `DatatypeDefinition` mentions a
 /// [`PARTIAL_NON_MAP_DATATYPES`] member, transitively, the members it stands for (a
 /// fixpoint over the definitions; cycles terminate because the sets only grow).
-fn partial_aliases<A: ForIRI>(src: &SetOntology<A>) -> PartialAliases {
+fn partial_aliases<'a, A: ForIRI + 'a>(src: impl Components<'a, A>) -> PartialAliases {
     use horned_owl::model::Datatype;
     use horned_owl::visitor::immutable::{Visit, Walk};
     struct Mentions(std::collections::HashSet<String>);
@@ -4124,7 +4158,7 @@ fn partial_aliases<A: ForIRI>(src: &SetOntology<A>) -> PartialAliases {
         }
     }
     let defs: Vec<(String, std::collections::HashSet<String>)> = src
-        .iter()
+        .into_iter()
         .filter_map(|ac| match &ac.component {
             Component::DatatypeDefinition(d) => {
                 let mut walk = Walk::new(Mentions(std::collections::HashSet::new()));
@@ -4187,7 +4221,7 @@ impl<A: ForIRI> horned_owl::visitor::immutable::Visit<A> for PropertyIris {
     }
 }
 
-fn property_iris<A: ForIRI>(src: &SetOntology<A>) -> PropertyIris {
+fn property_iris<'a, A: ForIRI + 'a>(src: impl Components<'a, A>) -> PropertyIris {
     let mut walk = horned_owl::visitor::immutable::Walk::new(PropertyIris::default());
     for c in src {
         walk.annotated_component(c);

@@ -189,17 +189,18 @@ pub(crate) struct Need {
 impl<'a> Source<'a> {
     /// `None` with the flag off.
     pub(crate) fn new<A: ForIRI>(source: &'a SetOntology<A>) -> Option<Self> {
-        shared_model_enabled().then(|| Self::needing(source, Need::default(), None))
+        shared_model_enabled()
+            .then(|| Self::needing(|| Checker::new(source), Need::default(), None))
     }
 
-    /// Also with the flag off. `checker` is one of `source`, if it is made already.
-    pub(crate) fn needing<A: ForIRI>(
-        source: &'a SetOntology<A>,
+    /// Also with the flag off. `checker` is what `read` gives, if it is made already.
+    pub(crate) fn needing(
+        read: impl Fn() -> Result<Checker, Refusal> + 'a,
         need: Need,
         checker: Option<Checker>,
     ) -> Self {
         Self {
-            read: Box::new(|| Checker::new(source)),
+            read: Box::new(read),
             checker: RefCell::new(checker),
             made: OnceCell::new(),
             on: shared_model_enabled(),

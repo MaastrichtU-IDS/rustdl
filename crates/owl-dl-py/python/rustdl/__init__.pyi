@@ -196,7 +196,8 @@ class Classification:
         `(left_out, full_run)`, how many axioms `A ⊑ ∃r.F` were left out because
         nothing reads them, and whether the whole ontology was classified after all,
         because a class they refer to is empty or was not shown to have a member.
-        `None` with the flag off."""
+        Axioms that were put back because their class turned out empty do not count
+        as left out. `None` with the flag off."""
         ...
     @property
     def matrix_closure_added_pairs(self) -> int:

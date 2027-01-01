@@ -389,7 +389,8 @@ pub(crate) struct ClassifyJson {
     pub(crate) consistency_wedge_merge_churn_stops: u64,
     /// #571: what the main-tableau fallback after a `Stalled` consistency wedge
     /// answered: `"consistent"` (a model), `"inconsistent"` (a clash), `"gave_up"`
-    /// (no verdict in budget; `consistency_undetermined` stays set), or `null` when
+    /// (no verdict in budget; `consistency_undetermined` stays set, unless a checked
+    /// model settles it under `RUSTDL_UNREAD_ROLES=1`), or `null` when
     /// it did not run (`RUSTDL_CLASSIFY_STALLED_WEDGE_FALLBACK=0`, no budget left,
     /// or no `Stalled` wedge).
     pub(crate) stalled_wedge_fallback: Option<&'static str>,

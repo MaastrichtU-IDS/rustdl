@@ -1367,7 +1367,7 @@ pub struct ClassificationStats {
     /// monotonicity fix — if this is never true, the dead zone is not being hit.
     pub prep_empty_retry: bool,
     /// `RUSTDL_UNREAD_ROLES`: what became of the existentials that nothing reads; `None` with
-    /// the flag off, and on every entry point but [`classify_with_budget`].
+    /// `=0`, and on every entry point but [`classify_with_budget`].
     pub unread: Option<crate::unread::UnreadStats>,
 }
 
@@ -1453,7 +1453,7 @@ impl ClassificationStats {
     ///     `collapsed_operands.class_disjointness`). The operands are a set (#538), so
     ///     nothing is missed under rustdl's reading; a list reader finds that class empty.
     ///
-    /// With `RUSTDL_UNREAD_ROLES=1` they may be those of a run on an ontology with fewer axioms and
+    /// Unless `RUSTDL_UNREAD_ROLES=0` they may be those of a run on an ontology with fewer axioms and
     /// the same entailments (`src/unread.rs`).
     ///
     /// `docs/assurance/completeness-guarantee-ledger.md` records each condition
@@ -2177,8 +2177,8 @@ mod prep_bounding_tests {
 /// (FP=0; the hierarchy may MISS a real subsumption — inspect
 /// [`ClassificationStats`]`::complete` / `timed_out_pairs`).
 ///
-/// With `RUSTDL_UNREAD_ROLES=1` and no `global_budget` it first leaves out the axioms
-/// `A ⊑ ∃r.F` that nothing reads (`src/unread.rs`). This is the only entry point that does.
+/// Without a `global_budget` it first leaves out the axioms `A ⊑ ∃r.F` that nothing reads
+/// (`src/unread.rs`; `RUSTDL_UNREAD_ROLES=0` turns that off). This is the only entry point that does.
 ///
 /// # Errors
 ///

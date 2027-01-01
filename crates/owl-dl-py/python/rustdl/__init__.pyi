@@ -192,12 +192,14 @@ class Classification:
         ...
     @property
     def unread_existentials(self) -> tuple[int, bool] | None:
-        """`RUSTDL_UNREAD_ROLES=1` (experimental) with `global_timeout_ms` 0 or None:
+        """Where `classify` has no global time limit (`global_timeout_ms` 0 or None):
         `(left_out, full_run)`, how many axioms `A ⊑ ∃r.F` were left out because
         nothing reads them, and whether the whole ontology was classified after all,
         because a class they refer to is empty or was not shown to have a member.
         Axioms that were put back because their class turned out empty do not count
-        as left out. `None` with the flag off."""
+        as left out. `(0, False)` if nothing was left out, as always under the
+        default limit of 60 s; `None` with `RUSTDL_UNREAD_ROLES=0` and with
+        `saturation_only`."""
         ...
     @property
     def matrix_closure_added_pairs(self) -> int:

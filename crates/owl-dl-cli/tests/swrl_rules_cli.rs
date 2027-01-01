@@ -516,11 +516,15 @@ fn an_inert_rule_keeps_the_guarantee() {
         "property-values",
         "property-hierarchy",
     ] {
-        assert_eq!(
-            ask(command, &onto(&format!("{plain} {rule}")), &[]),
-            ask(command, &onto(plain), &[]),
-            "{command}"
-        );
+        // `classify` also says why it left no axioms out, and for how long it looked. The reason is
+        // the rule in one and their number in the other.
+        let ask = |body: &str| {
+            let mut v = ask(command, &onto(body), &[]);
+            let unread = v.as_object_mut().unwrap().remove("unread_existentials");
+            assert!(unread.is_none_or(|u| u["left_out"] == 0 && u["full_run"] == false));
+            v
+        };
+        assert_eq!(ask(&format!("{plain} {rule}")), ask(plain), "{command}");
     }
     // No individual at all: guaranteed complete, as without the rule.
     let v = ask(

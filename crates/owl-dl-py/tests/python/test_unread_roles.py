@@ -1,4 +1,4 @@
-"""``RUSTDL_UNREAD_ROLES=1``: what a result says about the axioms that were left out."""
+"""``RUSTDL_UNREAD_ROLES``, on by default: what a result says about the axioms that were left out."""
 
 import pytest
 
@@ -18,6 +18,7 @@ Ontology(<http://t/o>
 @pytest.fixture
 def write(tmp_path, monkeypatch):
     monkeypatch.setenv("RUSTDL_UNREAD_ROLES_MIN", "1")
+    monkeypatch.delenv("RUSTDL_UNREAD_ROLES", raising=False)
 
     def _write(more=""):
         p = tmp_path / "t.ofn"
@@ -28,25 +29,26 @@ def write(tmp_path, monkeypatch):
 
 
 def test_off(write, monkeypatch):
-    monkeypatch.delenv("RUSTDL_UNREAD_ROLES", raising=False)
+    monkeypatch.setenv("RUSTDL_UNREAD_ROLES", "0")
     r = rustdl.classify(write(), per_pair_timeout_ms=0, global_timeout_ms=0)
     assert r.unread_existentials is None
 
 
-def test_left_out(write, monkeypatch):
-    monkeypatch.setenv("RUSTDL_UNREAD_ROLES", "1")
+def test_left_out(write):
     r = rustdl.classify(write(), per_pair_timeout_ms=0, global_timeout_ms=0)
     assert r.unread_existentials == (1, False)
     assert r.completeness_guaranteed
 
 
-def test_empty_filler(write, monkeypatch):
-    monkeypatch.setenv("RUSTDL_UNREAD_ROLES", "1")
+def test_empty_filler(write):
     path = write("SubClassOf(:C owl:Nothing)")
     r = rustdl.classify(path, per_pair_timeout_ms=0, global_timeout_ms=0)
     assert r.unread_existentials == (1, True)
 
 
-def test_default_deadline_keeps_all_axioms(write, monkeypatch):
-    monkeypatch.setenv("RUSTDL_UNREAD_ROLES", "1")
+def test_default_deadline_keeps_all_axioms(write):
     assert rustdl.classify(write()).unread_existentials == (0, False)
+
+
+def test_saturation_only(write):
+    assert rustdl.classify(write(), saturation_only=True).unread_existentials is None

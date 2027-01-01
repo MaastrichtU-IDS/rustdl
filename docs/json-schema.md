@@ -95,15 +95,15 @@ a `schema_version` bump.
 
 ## `unread_existentials`
 
-With `RUSTDL_UNREAD_ROLES=1`, and only then, `classify --json` has this field (not with
-`--n2-classify` or `--saturation-only`, nor when the parse ran out of time):
+`classify --json` has this field, except with `RUSTDL_UNREAD_ROLES=0`, `--n2-classify` or
+`--saturation-only`, and when the parse ran out of time:
 
 ```
 "unread_existentials": { "left_out": int, "put_back": int, "full_run": bool,
   "full_run_reason": string|null, "not_used": string|null, "scan_ms": int }
 ```
 
-The flag (experimental, off by default) leaves out the axioms `A ⊑ ∃r.F` whose properties no
+Unless `RUSTDL_UNREAD_ROLES=0` turns it off, `classify` leaves out the axioms `A ⊑ ∃r.F` whose properties no
 axiom reads: none of them can change the answer unless a class in `F` is empty. `left_out` is
 their number, annotations ignored. If a class in some `F` is proved empty and its `A` is not, such axioms
 are put back (`put_back`, not in `left_out`) and the classification starts again, up to three times. If

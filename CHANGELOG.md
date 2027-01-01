@@ -6,15 +6,6 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
-### Added
-- `RUSTDL_UNREAD_ROLES=1` (experimental, off by default): `classify` leaves out axioms
-  "every A has an r to an F" when nothing in the ontology can make use of them. If a class in F is
-  empty it puts the axiom back; if it is not shown to have a member, it classifies everything after all. Only for ontologies with
-  at least 300 such axioms (and one in 50), no individuals in class axioms, no keys, no rules and no counts over a data range,
-  whose other axioms are in the EL fragment or for which the shared model works, and not with
-  `--global-timeout-ms` (in Python: only with `global_timeout_ms=0`). `classify --json` has the new
-  field `unread_existentials`.
-
 ### Changed
 - Two settings that were opt-in in 0.9.0 are now on by default. `RUSTDL_SHARED_MODEL=0` and
   `RUSTDL_SAT_INVERSE=0` turn them off again.
@@ -38,6 +29,19 @@ All notable changes to rustdl are documented here. Format is based on
   `saturation_inverse_cuts` in the JSON of `classify` and `consistent` and a note on stderr say so.
   `RUSTDL_SAT_INVERSE_MAX` sets another limit. `classify --json` also has the new field `shared_model`,
   with what the model decided, why it was not used (`not_used`), or what stopped it halfway (`cut`).
+- `classify` leaves out axioms "every A has an r to an F" when nothing in the ontology can make use of
+  them. If a class in F is empty it puts the axiom back; if it is not shown to have a member, it
+  classifies everything after all. The answers stay the same. `RUSTDL_UNREAD_ROLES=0` turns this off.
+  - It needs at least 300 such axioms (and one in 50), no individuals in class axioms, no keys, no
+    rules and no counts over a data range, and other axioms that are in the EL fragment or for which
+    the shared model works.
+  - It is not done with `--global-timeout-ms`. Python's `classify` has a limit of 60 s by default, so
+    there it is only done with `global_timeout_ms=0`. No other command does it.
+  - `classify --json` has the new field `unread_existentials` (in Python a property of the result),
+    which says how many axioms were left out, or why none (`not_used`).
+
+  On the 1,920 ORE files (60 s each) `classify` answers 1,835 instead of 1,824, and the files that both
+  answer take 4,657 instead of 5,038 CPU-seconds. No answer was lost in repeated runs.
 - Preparing an ontology takes less CPU, with the same result (same axioms, order and ids). Its
   components are sorted by precomputed keys instead of by comparing whole class expressions,
   repeated told subclass axioms are removed in one pass, the scans for data axioms are skipped

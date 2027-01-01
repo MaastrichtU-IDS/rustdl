@@ -455,11 +455,12 @@ fn an_empty_filler_that_needs_a_search_keeps_all_axioms() {
 fn an_undetermined_consistency_takes_the_full_run() {
     let hard = pigeons(7, |places| format!("ClassAssertion({places} :a)"));
     let body = format!("{RB} ClassAssertion(:A :b) {hard}");
-    // No time for the check.
+    // No time for the check, and no later probe: a fast machine ends that in its 200 ms.
     let short = ("RUSTDL_CLASSIFY_INCONSISTENCY_MS", "1");
-    let off = classify(&body, &[OFF, NO_MODEL, short]).stats();
+    let no_probe = ("RUSTDL_CLASSIFY_CONSISTENCY_PROBE", "0");
+    let off = classify(&body, &[OFF, NO_MODEL, short, no_probe]).stats();
     assert!(off.consistency_undetermined);
-    let c = classify(&body, &[ON, ANY, NO_MODEL, short]);
+    let c = classify(&body, &[ON, ANY, NO_MODEL, short, no_probe]);
     let u = unread(&c);
     assert_eq!((u.left_out, u.full_run), (1, true));
     let why = u.full_run_reason.as_deref();
@@ -467,9 +468,9 @@ fn an_undetermined_consistency_takes_the_full_run() {
     assert!(c.stats().consistency_undetermined);
 
     let union = format!("{body} SubClassOf(:Y ObjectUnionOf(:A :Z))");
-    let off = classify(&union, &[OFF, MODEL, short]).stats();
+    let off = classify(&union, &[OFF, MODEL, short, no_probe]).stats();
     assert!(off.consistency_undetermined);
-    let c = classify(&union, &[ON, ANY, MODEL, short]);
+    let c = classify(&union, &[ON, ANY, MODEL, short, no_probe]);
     let u = unread(&c);
     assert_eq!((u.left_out, u.full_run), (1, false));
     let on = c.stats();

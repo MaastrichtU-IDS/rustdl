@@ -466,7 +466,10 @@ fn an_empty_filler_that_needs_a_search_keeps_all_axioms() {
 #[test]
 fn an_undetermined_consistency_takes_the_full_run() {
     let hard = pigeons(7, |places| format!("ClassAssertion({places} :a)"));
-    let body = format!("{RB} ClassAssertion(:A :b) {hard}");
+    // One axiom with 45,000 clauses: without it a fast machine ends the check in 1 ms.
+    let wide: Vec<String> = (0..300).map(|i| format!(":V{i}")).collect();
+    let wide = format!("DisjointClasses({})", wide.join(" "));
+    let body = format!("{RB} ClassAssertion(:A :b) {hard} {wide}");
     // No time for the check, and no later probe: a fast machine ends that in its 200 ms.
     let short = ("RUSTDL_CLASSIFY_INCONSISTENCY_MS", "1");
     let no_probe = ("RUSTDL_CLASSIFY_CONSISTENCY_PROBE", "0");

@@ -9806,6 +9806,20 @@ pub fn wedge_check_unravelling_enabled() -> bool {
     std::env::var_os("RUSTDL_WEDGE_DISTRUST_INVALID").is_some_and(|v| v == "2")
 }
 
+/// #892 `RUSTDL_WEDGE_DEEP_BODIES` (default OFF, `=1` turns it on). It does nothing without
+/// [`wedge_distrust_invalid_enabled`]. In an ontology with an axiom whose body reads two or more
+/// steps (`∃r.∃s.B ⊑ D`) the block check leaves every wedge `Sat` with a block unjudged, and it
+/// is trusted. With the flag such a graph is checked too, on its unravelling
+/// (`hyper/unravel.rs`). Where a clause fails and a class added to a node can mend that, the
+/// class is added and the search goes on, until the whole check passes. The result is a model
+/// like any other, though not the least one: classes missing from it are not implied, and the
+/// others are asked as usual. Otherwise the blocks at fault are taken away in a second search,
+/// and the main tableau decides after that, as for any other invalid model.
+#[must_use]
+pub fn wedge_deep_bodies_enabled() -> bool {
+    std::env::var_os("RUSTDL_WEDGE_DEEP_BODIES").is_some_and(|v| v == "1")
+}
+
 /// #896 `RUSTDL_WEDGE_INVALID_REPAIR` (default ON, `=0` reverts). It does nothing without
 /// [`wedge_distrust_invalid_enabled`]. Before an *invalid* `Sat` is dropped, the wedge
 /// searches once more and refuses the blocks that broke the model, for at most a multiple
@@ -9860,8 +9874,8 @@ pub fn wedge_distrust_stricter_enabled() -> bool {
 
 /// #661: process-wide counts of [`wedge_block_validate_enabled`]'s verdicts. The CLI runs
 /// one command per process and reports them.
-static WEDGE_BLOCK_COUNTS: [std::sync::atomic::AtomicU64; 10] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 10];
+static WEDGE_BLOCK_COUNTS: [std::sync::atomic::AtomicU64; 12] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 12];
 
 /// #661: the verdicts of `RUSTDL_WEDGE_BLOCK_VALIDATE` over this process, cumulative.
 /// All zero with the flag off.
@@ -9897,6 +9911,12 @@ pub struct WedgeBlockValidation {
     pub uncovered: u64,
     /// Of `unvalidatable`, those in `uncovered`. The others were trusted.
     pub unvalidatable_dropped: u64,
+    /// #892: of `validated`, the graphs that became a model with labels added
+    /// ([`wedge_deep_bodies_enabled`]).
+    pub completed: u64,
+    /// #892: of `unvalidatable`, those beside an axiom whose body reads two or more steps.
+    /// Counted with [`wedge_deep_bodies_enabled`] alone, which judges the others.
+    pub deep_unjudged: u64,
 }
 
 /// #661: [`WedgeBlockValidation`] so far.
@@ -9915,20 +9935,22 @@ pub fn wedge_block_validation() -> WedgeBlockValidation {
         repaired: c(7),
         uncovered: c(8),
         unvalidatable_dropped: c(9),
+        completed: c(10),
+        deep_unjudged: c(11),
     }
 }
 
 /// The numbers behind [`wedge_block_validation`], for [`take_back_counts`].
 #[doc(hidden)]
 #[must_use]
-pub fn wedge_block_counts() -> [u64; 10] {
+pub fn wedge_block_counts() -> [u64; 12] {
     std::array::from_fn(|i| WEDGE_BLOCK_COUNTS[i].load(std::sync::atomic::Ordering::Relaxed))
 }
 
 /// Take back what a run counted whose result is discarded: in [`unencoded_chain_block_sats`]
 /// and in [`wedge_block_counts`]. Only for a process that runs nothing else.
 #[doc(hidden)]
-pub fn take_back_counts(chain_block_sats: u64, wedge_blocks: &[u64; 10]) {
+pub fn take_back_counts(chain_block_sats: u64, wedge_blocks: &[u64; 12]) {
     use std::sync::atomic::Ordering::Relaxed;
     UNENCODED_CHAIN_BLOCK_SATS.fetch_sub(chain_block_sats, Relaxed);
     for (count, n) in WEDGE_BLOCK_COUNTS.iter().zip(wedge_blocks) {
@@ -9938,6 +9960,14 @@ pub fn take_back_counts(chain_block_sats: u64, wedge_blocks: &[u64; 10]) {
 
 pub(crate) fn note_wedge_model_repaired() {
     WEDGE_BLOCK_COUNTS[7].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn note_wedge_model_completed() {
+    WEDGE_BLOCK_COUNTS[10].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn note_deep_body_unjudged() {
+    WEDGE_BLOCK_COUNTS[11].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Count one [`WedgeBlockValidation::uncovered`]; `unjudged`: an `unvalidatable` one.

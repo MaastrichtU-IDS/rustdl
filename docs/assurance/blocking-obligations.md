@@ -280,8 +280,9 @@ unravelling, is checked in full and can be `validated`. Some such exits were `un
 0.9.0: the check did not know the refusals in 2, so it saw blocks that the search had refused, or
 ran out of steps looking for them.
 
-A deep body is different: around a block it cannot be matched on the graph at all, so an exit
-with a block stays unjudged as a whole where the pool has one.
+A deep body is different: around a block it cannot be matched on the graph at all, so by default
+an exit with a block stays unjudged as a whole where the pool has one. `RUSTDL_WEDGE_DEEP_BODIES=1`
+judges it ([below](#deep-bodies-judged-on-the-unravelling-892-opt-in)).
 
 So an `invalid` is meant to be a clause that fails in the unravelling, but there are three
 exceptions: the minimum in 3, a node read as a copy because of the refusal left out in 2, and rule
@@ -587,10 +588,40 @@ and return context, so it adds no unbounded expansion.
 | Guarded linear denial | `preserves_guarded_paths`, `gp4a`, `d2` | Requires a class guard at X, an indexed path from X down to the blocked child with exactly the generating roles (no subroles), and different parents of the two copies. |
 | Star or nested branching denial, positive tree with a class, disjunction, maximum or generator head | `joint_reader`, `joint_cl`, `880_miss_a_ex`, `nested_return_indexes_effects_outside_the_trigger_subtree` and the four cases above | Requires a class premise on the trigger side and a distinguishing adjacent predecessor context. Positive triggers can point either way (`leaf1`, `leaf2`). For direct class heads compare target labels too (`rec_min`). Linear denials have no joint reader, to avoid scanning inactive guards (#836). The path index covers only those in the row above. |
 
+#### Deep bodies judged on the unravelling (#892, opt-in)
+
+With `RUSTDL_WEDGE_DEEP_BODIES=1` an exit beside a body of two or more steps is judged on the
+unravelling itself (`hyper/unravel.rs`), when the check on the graph does not pass it. Every clause is
+matched there, to the depth that it needs. An individual is one element. So is one end of an edge
+that a merge or a role chain left outside the tree. What is copied next to such an element occurs an
+unknown number of times, and every doubt counts against the graph: two of the copies never count as
+the same one, and a maximum that meets a copy fails.
+
+Most graphs fail this check: a label that the search would have added one step further down is hidden
+by the block. On galen 243 of 282 do, and taking the blocks away expands them one step at a time, for
+minutes. So the graph is completed (`hyper/unravel/complete.rs`). Where a class, or a successor, would
+meet the head of the clause that fails, it is added, the search goes on, and the whole check runs
+again.
+
+*Why this is sound.* The added label is a guess and carries no dependencies. So a clash that follows
+proves nothing, and the graph goes back to what it was, which was no model. After a `Sat`, every clause
+is checked at every element of the unravelling. If all hold, it is a model of the clauses, wherever its
+labels came from. A class that its root lacks is not implied. A class that the root has need not be
+implied either, so the one place that reads labels as proven (`backfold_derived`) skips such a graph.
+
+A graph that cannot be completed is invalid and takes the way of any other: a second search without the
+blocks at fault, here also those between equal pairs, and then the main tableau. In the consistency
+check, which goes over all individuals, a graph whose completion runs out of time counts as not judged.
+
+*What stays unjudged:* a graph that is too large to walk, two nodes with the same nominal, an edge that
+fits no reading, a clause without a match plan. These models are still trusted. They are counted in
+`wedge_block_validation.deep_unjudged`, and the result is not `incomplete`.
+
 #### Still missed silently
 
-With `incomplete: false`, an empty class can still be missed for these
-rules, where P is the compared parent, U its blocked child and R leads
+By default, with `incomplete: false`, an empty class can still be missed for these
+rules (with `RUSTDL_WEDGE_DEEP_BODIES=1` the final graph is checked, whichever blocker the search took),
+where P is the compared parent, U its blocked child and R leads
 from P back to the return target:
 
 - **Generators and maxima at the return target.** Heads that are

@@ -6,6 +6,17 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
+### Added
+- `RUSTDL_WEDGE_DEEP_BODIES=1` (off by default): `classify`, `consistent` and `realize` no longer
+  trust a hypertableau model unchecked because the ontology has an axiom whose left side reads two or
+  more steps, such as `SubClassOf(ObjectSomeValuesFrom(:r ObjectSomeValuesFrom(:s :B)) :D)`. One such
+  axiom was enough to miss subsumptions and empty classes, also unrelated ones, with
+  `incomplete: false` (#892, #896). The model is now checked in full. Where a clause fails, rustdl adds
+  the missing class and checks again, and if that does not give a model it searches again or asks the
+  main tableau. `wedge_block_validation` in the JSON then has two more fields: `completed`, the models
+  that passed after such additions, and `deep_unjudged`, the models that could still not be checked. If
+  the latter is above 0, an answer may be missing.
+
 ## [0.10.0] — 2027-01-02
 
 `classify` is faster and answers more by default: on 1,920 ORE files (60 s each) 1,838 instead of 1,778,

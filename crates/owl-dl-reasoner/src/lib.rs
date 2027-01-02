@@ -1078,8 +1078,8 @@ pub use owl_dl_tableau::hyper::{HyperResult, SearchStats};
 pub use owl_dl_tableau::unencoded_chain_block_sats;
 pub use owl_dl_tableau::{
     WedgeBlockValidation, wedge_block_validate_enabled, wedge_block_validation,
-    wedge_distrust_gaps_enabled, wedge_distrust_invalid_enabled, wedge_distrust_stricter_enabled,
-    wedge_distrust_unjudged_enabled,
+    wedge_deep_bodies_enabled, wedge_distrust_gaps_enabled, wedge_distrust_invalid_enabled,
+    wedge_distrust_stricter_enabled, wedge_distrust_unjudged_enabled,
 };
 
 /// Per-class concept-satisfiability result from the hypertableau
@@ -7277,6 +7277,8 @@ pub(crate) struct HyperCache {
     /// #896 [`owl_dl_tableau::wedge_check_unravelling_enabled`], read once. Off where the
     /// engines are blind to the role hierarchy.
     check_unravelling: bool,
+    /// #892 [`owl_dl_tableau::wedge_deep_bodies_enabled`], read once.
+    judge_deep: bool,
     /// Validate classify label probes even when process-wide diagnostics are off.
     recheck_flagged: bool,
     /// The caller's overall limit (classify's global deadline, a query's own
@@ -7654,6 +7656,9 @@ impl HyperCache {
             engine.enable_unravelling_check();
         } else if self.distrust_invalid {
             engine.enable_block_validation();
+            if self.judge_deep {
+                engine.enable_deep_bodies(owl_dl_tableau::hyper::OutOfTime::Invalid);
+            }
         }
         if self.repair_invalid {
             engine.enable_invalid_repair(self.clauses_cover);
@@ -8120,6 +8125,7 @@ impl HyperCache {
                 == Some(owl_dl_core::clause_coverage::GapLevel::AllAndUnjudged),
             verified_nodes: clauses_cover
                 .then(|| std::sync::Arc::new(owl_dl_tableau::hyper::VerifiedNodes::new(fresh_q))),
+            judge_deep: owl_dl_tableau::wedge_deep_bodies_enabled(),
             check_unravelling: owl_dl_tableau::wedge_check_unravelling_enabled()
                 && !blind_to_hierarchy(layer_a, &sub_roles),
             recheck_flagged: wedge_recheck_flagged_enabled(),
@@ -10006,6 +10012,7 @@ fn inject_declined_inverse_functional_bounds(internal: &mut InternalOntology) ->
 /// `None` on the prepared ontology when the wedge route is disabled
 /// or no individual is named (`internal_has_individuals` false), so
 /// individual-free inputs pay nothing and classify stays byte-identical.
+#[allow(clippy::struct_excessive_bools)] // One per setting read once.
 pub(crate) struct ConsistencyCache {
     /// Clause set: base `TBox`/`RBox` clauses, `DifferentIndividuals`
     /// disjointness (`{a}⊓{b}⊑⊥`, via [`push_different_individuals_disjoint`]),
@@ -10056,6 +10063,8 @@ pub(crate) struct ConsistencyCache {
     /// #896: what repairs may take ([`mod@crate::check_limit`]).
     check_time: Option<std::sync::Arc<owl_dl_tableau::check_time::CheckTime>>,
     check_unravelling: bool,
+    /// #892 [`owl_dl_tableau::wedge_deep_bodies_enabled`], read once.
+    judge_deep: bool,
     /// `RUSTDL_UNREAD_ROLES`: when to check a `Sat`, and whether that was so for the last one.
     left_out: owl_dl_core::ontology::CheckConsistency,
     left_out_applies: std::sync::atomic::AtomicBool,
@@ -10186,6 +10195,7 @@ impl ConsistencyCache {
             repair_invalid,
             check_time: check_limit::current(),
             check_unravelling: owl_dl_tableau::wedge_check_unravelling_enabled(),
+            judge_deep: owl_dl_tableau::wedge_deep_bodies_enabled(),
             retry_candidate: std::sync::OnceLock::new(),
             hard_deadline: None,
             view: None,
@@ -10411,6 +10421,9 @@ impl ConsistencyCache {
             engine.enable_unravelling_check();
         } else if self.distrust_invalid {
             engine.enable_block_validation();
+            if self.judge_deep {
+                engine.enable_deep_bodies(owl_dl_tableau::hyper::OutOfTime::Unjudged);
+            }
         }
         if let Some(clauses_cover) = self.repair_invalid {
             engine.enable_invalid_repair(clauses_cover);

@@ -108,6 +108,13 @@ finds the misses too, but the first try took 2.5 times the CPU on such ORE files
 failures seen were role-chain states that a copy owes its parent.
 `RUSTDL_WEDGE_DISTRUST_INVALID=2` settles most of the first kind.
 
+`RUSTDL_WEDGE_DEEP_BODIES=1` (off by default) closes most of this. It checks such a model on the
+unravelling, adds the classes that are missing and checks again. On 2,772 random files with a deep body
+or a nominal and a HermiT answer the files with a silent miss went from 134 to 3, and on 1,000 files with
+deep bodies only from 61 to 0, without a false answer. The 3 have another cause: an individual that
+is absent from the graph of the class (`wedge_abox_blind`). On 395 ORE files the flag costs 4% CPU and
+changes no answer. GALEN takes 4.8 instead of 3.5 CPU-s, with the same answers.
+
 [#914](https://github.com/MaastrichtU-IDS/rustdl/pull/914) adds a stricter setting. With `RUSTDL_WEDGE_DISTRUST_GAPS=3`, models that touch
 something the hypertableau leaves out, and models the check cannot judge, go to the main tableau
 too. On random files against HermiT (three sets), the default check alone left

@@ -161,7 +161,9 @@ second search gave an answer (`repaired`), or the main tableau was asked about i
 models could not be judged (`truncated` of them for lack of steps) and are still trusted, so an
 answer may be missing; that alone does not set `incomplete`. `not_star_exits` and
 `back_readable_exits` describe the clauses, for diagnosis. All are 0 where the hypertableau was not
-needed. Some settings add fields: `uncovered` (`RUSTDL_WEDGE_DISTRUST_GAPS`), `rechecked`, `changed`
+needed. Some settings add fields: `completed` and `deep_unjudged` (`RUSTDL_WEDGE_DEEP_BODIES=1`:
+of `validated`, the models that passed after classes were added to them, and of `unvalidatable`, those
+beside an axiom whose left side reads two or more steps), `uncovered` (`RUSTDL_WEDGE_DISTRUST_GAPS`), `rechecked`, `changed`
 and `undecided` (`RUSTDL_WEDGE_RECHECK_FLAGGED=1`), and `flagged_sat_classes`, the classes called
 satisfiable from a model that was not validated, which can be a long list (either of those,
 `RUSTDL_WEDGE_BLOCK_VALIDATE=1` or `RUSTDL_WEDGE_DISTRUST_INVALID=2`). `consistent --json` has the

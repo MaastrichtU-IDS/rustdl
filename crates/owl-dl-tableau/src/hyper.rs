@@ -1347,6 +1347,12 @@ pub struct HyperEngine<'c> {
     /// answer, walk the unravelling ([`unravel`]). Set by the caller, which acts on the
     /// verdict ([`Self::enable_unravelling_check`]).
     check_unravelling: bool,
+    /// #892 `RUSTDL_WEDGE_DEEP_BODIES`: judge a `Sat` beside a clause whose body reads two or
+    /// more steps, too, and make its graph a model where that takes only labels
+    /// ([`Self::judge_deep_bodies`]).
+    judge_deep: Option<OutOfTime>,
+    /// This graph has labels that were added to make it a model and need not be entailed.
+    completed: bool,
     /// #896: search again when a `Sat`'s graph is not a model. Set by the caller, which
     /// acts on the verdict ([`Self::enable_invalid_repair`]).
     repair_invalid: bool,
@@ -1360,7 +1366,7 @@ pub struct HyperEngine<'c> {
     /// #896: this is that second search ([`Self::repair_blocks`]): the nodes that only a
     /// pair the block check cannot object to may block ([`Self::blocks_equally`]). An entry
     /// that outlives its node (a branch restored) only refuses a block.
-    equal_only: Option<Vec<bool>>,
+    equal_only: Option<Vec<Refuse>>,
     /// #896: where to look for a model of the probed class, and to leave those the repair
     /// finds ([`Self::share_verified_nodes`]).
     verified: Option<(std::sync::Arc<VerifiedNodes>, ClassId)>,
@@ -3221,6 +3227,27 @@ impl VerifiedNodes {
     }
 }
 
+/// #892: what becomes of a graph that is not a model when the time runs out while labels are
+/// added to make it one ([`HyperEngine::enable_deep_bodies`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutOfTime {
+    /// It is invalid.
+    Invalid,
+    /// It counts as not judged, so the caller goes on trusting it and says so.
+    Unjudged,
+}
+
+/// #896: which blockers the second search refuses for a node.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Refuse {
+    #[default]
+    None,
+    /// All but those that [`HyperEngine::blocks_equally`] accepts.
+    Unequal,
+    /// Those too (#892): a body of two or more steps can tell such a pair apart.
+    All,
+}
+
 /// #896: how many rounds plus nodes [`HyperEngine::repair_blocks`] may take. Where a repair
 /// works, a dozen do. Where it needs more, the blocks it takes away come back one step
 /// further down, hundreds of them, at ten times the cost of the first search
@@ -3384,7 +3411,9 @@ impl<'c> HyperEngine<'c> {
         let limit_end = left.map(|left| Instant::now() + left);
         let end = earlier(earlier(slice_end, limit_end), hard);
         let answer = decide(&mut again, end);
-        let model = engine.repaired_sat
+        // Beside a deep body no model was checked before, so one that is checked now is worth
+        // at least as much as the unchecked ones taken until then, whatever the clauses leave out.
+        let model = (engine.repaired_sat || engine.judges_deep(&ix))
             && answer == HyperResult::Sat
             && again.last_block_verdict == Some(BlockExitVerdict::Validated);
         if answer != HyperResult::Unsat && !model {
@@ -3573,6 +3602,8 @@ impl<'c> HyperEngine<'c> {
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             check_unravelling: false,
+            judge_deep: None,
+            completed: false,
             repair_invalid: false,
             repair_time: None,
             repaired_sat: false,
@@ -3737,6 +3768,8 @@ impl<'c> HyperEngine<'c> {
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             check_unravelling: false,
+            judge_deep: None,
+            completed: false,
             repair_invalid: false,
             repair_time: None,
             repaired_sat: false,
@@ -6665,19 +6698,34 @@ impl<'c> HyperEngine<'c> {
         fresh.extend_from_slice(&faults.open);
         fresh.sort_unstable();
         fresh.dedup();
-        fresh.retain(|&n| !self.is_equal_only(n));
+        let last = if self.judges_deep(&ix) {
+            Refuse::All
+        } else {
+            Refuse::Unequal
+        };
+        fresh.retain(|&n| self.refused(n) != last);
         self.repair_work += 1 + fresh.len();
         if self.repair_work > MOST_REPAIR_WORK {
             return false;
         }
         let only = self.equal_only.get_or_insert_default();
-        only.resize(only.len().max(self.nodes.len()), false);
+        only.resize(only.len().max(self.nodes.len()), Refuse::None);
         for n in &fresh {
-            only[n.index()] = true;
+            let refuse = &mut only[n.index()];
+            *refuse = match refuse {
+                Refuse::None => Refuse::Unequal,
+                _ => Refuse::All,
+            };
         }
         let mut woke = false;
         for n in fresh {
-            if !self.is_blocked(n) {
+            let mut blocked = self.is_blocked(n);
+            // By an equal pair, which a deep body can tell apart.
+            if blocked && last == Refuse::All && self.refused(n) != last {
+                self.equal_only.get_or_insert_default()[n.index()] = last;
+                blocked = self.is_blocked(n);
+            }
+            if !blocked {
                 self.push_node_events(n);
                 woke = true;
             }
@@ -6694,14 +6742,18 @@ impl<'c> HyperEngine<'c> {
         woke
     }
 
-    fn is_equal_only(&self, n: HNode) -> bool {
+    fn refused(&self, n: HNode) -> Refuse {
         let only = self.equal_only.as_ref().and_then(|o| o.get(n.index()));
-        only.is_some_and(|&o| o)
+        only.copied().unwrap_or_default()
     }
 
     /// #896: whether the repair lets `m` block `n`.
     fn may_block_unequally(&self, n: HNode, m: HNode) -> bool {
-        !self.is_equal_only(n) || self.blocks_equally(n, m)
+        match self.refused(n) {
+            Refuse::None => true,
+            Refuse::Unequal => self.blocks_equally(n, m),
+            Refuse::All => false,
+        }
     }
 
     fn may_deliver_to_parent(&self, n: HNode) -> bool {
@@ -7304,6 +7356,7 @@ impl<'c> HyperEngine<'c> {
         deadline: Option<Instant>,
     ) -> HyperResult {
         self.stats = SearchStats::default();
+        self.completed = false;
         self.saw_backwards_obligation = false;
         self.reset_guard_refusals();
         self.refused_parent_scans = 0;
@@ -7402,6 +7455,7 @@ impl<'c> HyperEngine<'c> {
     /// [`Self::decide_with_deadline`] does, without seeding the worklist.
     fn reset_for_decide(&mut self, max_depth: usize, deadline: Option<Instant>) {
         self.stats = SearchStats::default();
+        self.completed = false;
         self.saw_backwards_obligation = false;
         self.reset_guard_refusals();
         self.refused_parent_scans = 0;
@@ -7991,6 +8045,8 @@ impl<'c> HyperEngine<'c> {
             equal_parent_labels: crate::wedge_equal_parent_labels_enabled(),
             block_validate: crate::wedge_block_validate_enabled(),
             check_unravelling: false,
+            judge_deep: None,
+            completed: false,
             repair_invalid: false,
             repair_time: None,
             repaired_sat: false,
@@ -8236,35 +8292,37 @@ impl<'c> HyperEngine<'c> {
             }
         });
         self.solve_nesting -= 1;
+        if r == HyperResult::Sat && self.solve_nesting == 0 && self.stopped_by_a_backstop() {
+            return HyperResult::Stalled;
+        }
+        if r == HyperResult::Sat && self.solve_nesting == 0 && self.block_validate {
+            self.record_block_validation(depth);
+        }
+        r
+    }
+
+    /// Whether a top-level `Sat` must not be taken.
+    fn stopped_by_a_backstop(&mut self) -> bool {
         // #675 backstop: a `Sat` whose graph still links a live node to a pruned one
         // could rest on a node that never generated; it is not taken. Reachable in
         // principle (a merge of two pruned nodes writes a pred for the pruned survivor on
         // a live target), but it fired 0 times in 3,700 review seeds and no test pins it.
-        if r == HyperResult::Sat
-            && self.solve_nesting == 0
-            && self.nominal_parent_guard
-            && self.live_link_to_pruned()
-        {
+        if self.nominal_parent_guard && self.live_link_to_pruned() {
             self.stats.pruned_link_stalls += 1;
-            return HyperResult::Stalled;
+            return true;
         }
         // #683 backstops, detect only (never re-fire here: this frame's inner choices
         // are still in the graph, with no frame left to backtrack them). After a prune,
         // a `Sat` with an orphan (a live node whose parent is pruned) or with an `∃` / `≥`
         // head that has no witness is not taken.
-        if r == HyperResult::Sat
-            && self.solve_nesting == 0
-            && self.nominal_parent_guard
+        if self.nominal_parent_guard
             && self.stats.pruned_subtrees > 0
             && (self.has_orphan() || self.has_open_generator())
         {
             self.stats.prune_backstop_stalls += 1;
-            return HyperResult::Stalled;
+            return true;
         }
-        if r == HyperResult::Sat && self.solve_nesting == 0 && self.block_validate {
-            self.record_block_validation();
-        }
-        r
+        false
     }
 
     fn validate_index(&mut self) -> std::sync::Arc<block_validate::ValidateIndex> {
@@ -8282,9 +8340,20 @@ impl<'c> HyperEngine<'c> {
     /// #661 `RUSTDL_WEDGE_BLOCK_VALIDATE`: check this top-level `Sat`'s pair blocks and the
     /// completeness of its unravelled nodes (#753), and count the verdict. The check itself ([`Self::validate_blocks`]) takes `&self`; only
     /// the clause-set index is (re)built here.
-    fn record_block_validation(&mut self) {
+    fn record_block_validation(&mut self, depth: usize) {
         let ix = self.validate_index();
         let mut verdict = self.validate_blocks(&ix);
+        if self.judges_deep(&ix)
+            && matches!(
+                verdict,
+                BlockExitVerdict::Invalid | BlockExitVerdict::Unvalidatable { truncated: false }
+            )
+        {
+            verdict = self.judge_deep_bodies(&ix, depth);
+        }
+        if self.judges_deep(&ix) && matches!(verdict, BlockExitVerdict::Unvalidatable { .. }) {
+            crate::note_deep_body_unjudged();
+        }
         if self.check_unravelling
             && verdict == (BlockExitVerdict::Unvalidatable { truncated: false })
         {
@@ -8311,6 +8380,12 @@ impl<'c> HyperEngine<'c> {
     pub fn enable_unravelling_check(&mut self) {
         self.block_validate = true;
         self.check_unravelling = true;
+    }
+
+    /// #892: judge a `Sat` beside a deep body, too ([`Self::judge_deep_bodies`]).
+    pub fn enable_deep_bodies(&mut self, out_of_time: OutOfTime) {
+        self.block_validate = true;
+        self.judge_deep = Some(out_of_time);
     }
 
     /// #896: for a caller that will not use an invalid `Sat`: have the
@@ -9350,7 +9425,7 @@ impl<'c> HyperEngine<'c> {
     ) -> Vec<ClassId> {
         // The load-bearing soundness gate: only a branch-free run yields the
         // least (canonical) Horn model, where every derivation is entailed.
-        if self.stats.branches_taken != 0 {
+        if self.stats.branches_taken != 0 || self.completed {
             return Vec::new();
         }
         let _ = genus; // reserved (see doc): v1 scans all bodies for correctness.

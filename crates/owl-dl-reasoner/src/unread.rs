@@ -118,7 +118,7 @@ impl UnreadStats {
 pub struct ProcessCounts {
     saturation: [u64; 6],
     chain_block_sats: u64,
-    wedge_blocks: [u64; 10],
+    wedge_blocks: [u64; 12],
     reverified: u64,
 }
 
@@ -126,7 +126,7 @@ impl ProcessCounts {
     pub(crate) const ZERO: Self = Self {
         saturation: [0; 6],
         chain_block_sats: 0,
-        wedge_blocks: [0; 10],
+        wedge_blocks: [0; 12],
         reverified: 0,
     };
 

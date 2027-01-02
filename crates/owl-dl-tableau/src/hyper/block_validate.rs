@@ -483,6 +483,13 @@ impl HyperEngine<'_> {
         seen
     }
 
+    /// Whether the graph itself has a `role`-neighbour with `c` at `node`.
+    pub(super) fn has_neighbour_ro(&self, node: HNode, role: Role, c: ClassId) -> bool {
+        !self
+            .neighbours_ov(&SmallVec::new(), node, role, Some(c))
+            .is_empty()
+    }
+
     /// Whether head atom `a` of a clause holds at `x` under `binding`, in the model.
     #[allow(clippy::many_single_char_names)]
     fn head_holds_ov(&self, ov: &Overlay<'_>, a: &Atom, x: HNode, b: &Binding) -> bool {
@@ -787,6 +794,14 @@ impl HyperEngine<'_> {
             collect: true,
             ..Findings::default()
         };
+        if self.judges_deep(ix) {
+            if let Ok(faults) = self.unravelling_faults(ix, super::unravel::UNRAVEL_STEP_BUDGET) {
+                found.blocked = faults.blocked;
+                found.open = faults.open.iter().map(|&(n, _)| n).collect();
+                found.open.dedup();
+            }
+            return found;
+        }
         self.validate_blocks_hops(ix, VALIDATE_STEP_BUDGET, BLOCKER_HOP_LIMIT, &mut found);
         // A blocker that is itself blocked passes on what its own blocker has.
         let mut budget = Budget::new(VALIDATE_STEP_BUDGET);
@@ -1248,7 +1263,9 @@ impl HyperEngine<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Atom, BlockExitVerdict, DlClause, HNode, HyperEngine, HyperResult, X};
+    use super::super::{
+        Atom, BlockExitVerdict, DlClause, HNode, HyperEngine, HyperResult, Refuse, X,
+    };
     use super::{BLOCKER_HOP_LIMIT, Budget, Findings, VALIDATE_STEP_BUDGET, ValidateIndex};
     use owl_dl_core::clause::Var;
     use owl_dl_core::ir::{ClassId, Role, RoleId};
@@ -1502,7 +1519,7 @@ mod tests {
         assert_eq!(e.last_block_verdict(), Some(BlockExitVerdict::Validated));
         assert!(e.repair_work > 0);
         let refused = e.equal_only.as_ref().expect("the second search");
-        assert!(refused.iter().filter(|&&r| r).count() < e.nodes.len());
+        assert!(refused.iter().filter(|&&r| r != Refuse::None).count() < e.nodes.len());
     }
 
     /// The same frame with the lost consequence made a clash at the root, whichever of

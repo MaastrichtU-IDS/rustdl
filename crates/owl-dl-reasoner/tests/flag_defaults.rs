@@ -414,6 +414,12 @@ fn expected() -> Vec<FlagRow> {
             owl_dl_tableau::wedge_invalid_repair_enabled,
             true,
         ),
+        // OFF, and under it only: #892, judge a model beside a body of two or more steps, too.
+        (
+            "RUSTDL_WEDGE_DEEP_BODIES",
+            owl_dl_tableau::wedge_deep_bodies_enabled,
+            false,
+        ),
         // Under it only: also drop a model that touches what the clauses leave out.
         (
             "RUSTDL_WEDGE_DISTRUST_GAPS",

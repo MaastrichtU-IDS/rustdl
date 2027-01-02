@@ -576,6 +576,15 @@ pub(crate) struct WedgeBlockValidationJson {
     /// `validated` or `unvalidatable` too, and its class or pair in `distrusted`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) uncovered: Option<u64>,
+    /// #892, with `RUSTDL_WEDGE_DEEP_BODIES=1`: of `validated`, the graphs that passed once
+    /// labels had been added to them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) completed: Option<u64>,
+    /// #892, with `RUSTDL_WEDGE_DEEP_BODIES=1`: of `unvalidatable`, the exits beside an axiom
+    /// whose body reads two or more steps. They are trusted, so above 0 an answer can be
+    /// missing although `incomplete` is false.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) deep_unjudged: Option<u64>,
 }
 
 /// #896: what `classify` did about wedge models that are not models.
@@ -624,6 +633,10 @@ pub(crate) fn wedge_block_validation_json(
             repaired: distrust.then_some(v.repaired),
             uncovered: (distrust && owl_dl_reasoner::wedge_distrust_gaps_enabled())
                 .then_some(v.uncovered),
+            completed: (distrust && owl_dl_reasoner::wedge_deep_bodies_enabled())
+                .then_some(v.completed),
+            deep_unjudged: (distrust && owl_dl_reasoner::wedge_deep_bodies_enabled())
+                .then_some(v.deep_unjudged),
         }
     })
 }

@@ -274,7 +274,9 @@ lists the places and what a cut reports.
 One clause body that reads two or more steps leaves *every* blocked model of the ontology
 unvalidatable, also where the wrong step has nothing to do with it (test
 `one_two_step_body_anywhere_blinds_the_default_check`). So the default finds nothing new in such an
-ontology. A nominal did the same in 0.9.0. Since then a blocked model there is still never validated,
+ontology. `RUSTDL_WEDGE_DEEP_BODIES=1` (opt-in, #892) judges these models too
+([how](../assurance/blocking-obligations.md#deep-bodies-judged-on-the-unravelling-892-opt-in)) and
+counts the few it cannot in `deep_unjudged`. A nominal did the same in 0.9.0. Since then a blocked model there is still never validated,
 but one that breaks a clause is found (`a_wrong_model_is_found_beside_a_nominal`), unless it breaks only by
 what copies add to an individual. Some models without a block are now counted as `validated` where
 0.9.0 said `unvalidatable`: beside a nominal its check saw blocks that the search had refused.

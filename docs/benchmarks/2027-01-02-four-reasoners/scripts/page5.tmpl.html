@@ -1,0 +1,69 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Four OWL reasoners compared</title>
+<meta name="claude:search" content="Benchmark report comparing the OWL 2 DL reasoners rustdl, KM, Konclude and HermiT on 1,920 ORE ontologies: files classified in 60 seconds, CPU time, memory and agreement of the answers. A line chart, bars and tables on white with a steel header.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600&family=Inter:wght@400;600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#16191c);--ink:light-dark(#111,#eef0f2);--mut:light-dark(#545b61,#a6adb3);--panel:light-dark(#d5dbe0,#262b30);--line:light-dark(#c9cfd4,#3a4046);--R:light-dark(#257de0,#338ced);--M:light-dark(#f47230,#e76624);--K:light-dark(#00b894,#00a888);--H:light-dark(#f2a600,#d28e05);--ok:light-dark(#3b4650,#aab4bc);--len:light-dark(#8995a0,#717c86);--to:light-dark(#e8251a,#e8453c);--no:light-dark(#f0a8a3,#7d3531)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:"Inter Tight",Inter,sans-serif;font-weight:600;line-height:1.08;margin:0;text-wrap:balance}h1{font-size:clamp(32px,5vw,50px)}h2{font-size:28px;margin-bottom:10px}
+header{background:var(--panel);padding:44px 0 32px}main section{padding:44px 0 0}footer{padding:44px 0 60px;color:var(--mut);font-size:14px}
+.w{max-width:1120px;margin:auto;padding:0 20px}p{max-width:68ch;margin:12px 0}
+.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:36px;align-items:start}
+.fig{position:relative;margin-top:18px}svg{display:block;width:100%;height:380px}svg text{fill:var(--mut);font:13px Inter,sans-serif}
+.tip{position:absolute;top:8px;pointer-events:none;background:var(--bg);border:1px solid var(--line);padding:8px 10px;font-size:13px;line-height:1.5;white-space:nowrap}
+.key{display:flex;flex-wrap:wrap;gap:4px 18px;font-size:14px;margin:10px 0}.key i{display:inline-block;width:12px;height:12px;margin-right:6px}
+.row{display:grid;grid-template-columns:84px 1fr 104px;gap:12px;align-items:center;margin:10px 0}.bar{display:flex;gap:2px;height:28px}.bar i{font:600 13px/28px Inter,sans-serif;text-align:center;overflow:hidden;min-width:2px}.num{font-variant-numeric:tabular-nums;font-size:14px}
+.ok{background:var(--ok)}.len{background:var(--len)}.to{background:var(--to)}.no{background:var(--no)}.win{background:var(--R);color:#fff}.mid{background:var(--panel);color:var(--ink)}.lose{background:var(--to);color:#fff}
+table{border-collapse:collapse;width:100%;font-size:15px;font-variant-numeric:tabular-nums;margin-top:14px}th,td{text-align:right;padding:8px 10px;border-bottom:1px solid var(--line);vertical-align:top}th{font-weight:600;color:var(--mut);font-size:13px}th:first-child,td:first-child,.txt th,.txt td{text-align:left}
+.scroll{overflow-x:auto}code{overflow-wrap:anywhere;font-size:.92em}li{margin:6px 0;max-width:72ch}ul{padding-left:20px}
+@media(max-width:600px){table{font-size:13px}th,td{padding:7px 6px}.row{grid-template-columns:70px 1fr 78px;gap:8px}svg{height:320px}}
+</style></head><body>
+<header><div class="w"><h1>rustdl has drawn level with Konclude; KM is still faster</h1>
+<p>rustdl 0.10.0, KM 2.1.7, Konclude 0.7.0 and HermiT 1.4.5.456 each classified the same 1,920 ORE ontologies: one core, 60 seconds and 8 GB per file. Where they answered, they almost always gave the same answer.</p>
+<div class="fig"><svg id="c" role="img" aria-label="Files answered against CPU seconds per file for each reasoner"></svg><div class="tip" id="t" hidden></div></div>
+<p style="font-size:14px;color:var(--mut)">How many files each reasoner answers within a given CPU time. Higher and further left is better. The dashed line is KM with <code>--lenient</code> on the files it otherwise refuses.</p></div></header>
+<main>
+<section><div class="w"><h2>Files answered within 60 seconds</h2>
+<div class="key"><span><i class="ok"></i>answered</span><span><i class="len"></i>only with KM’s tolerant setting</span><span><i class="to"></i>out of time</span><span><i class="no"></i>refused or unreadable</span></div>{{OUT}}
+<p>rustdl answers {{R}} files and runs out of time on {{RT}}. Version 0.9.0 answered 1,779 three days earlier. At least one other reasoner answers {{LOST}} of those {{RT}}.</p>
+<p>KM refuses 213 files, 212 of them because they are not valid OWL 2 DL. With <code>--lenient</code> it skips the invalid parts, and then it answers {{TEN}} files in total, the most of all. Konclude’s number leaves out 18 files where it reported success but wrote an empty hierarchy.</p>
+<p>rustdl marks {{INC}} of its answers as incomplete. {{INCSAME}} of them still match every other reasoner that answered.</p></div></section>
+<section><div class="w two"><div><h2>Time and memory on the same files</h2>
+<p>On the {{N3}} files that rustdl, KM and Konclude all answer, rustdl needs {{RM}} times KM’s CPU time and about as much as Konclude: {{CR}} against {{CK}} seconds. With 0.9.0 it was 2.0 times KM’s and 1.2 times Konclude’s, on slightly fewer files. On the {{N4}} files that all four answer, HermiT needs {{RH}} times rustdl’s. Most of that is start-up: 7 of its median 10.6 seconds, so on small files this says little about HermiT’s reasoning.</p></div>
+<div class="scroll"><table><thead><tr><th>Reasoner<th>CPU s, total<th>CPU s, median<th>MB, median<th>MB, 90th percentile<th>CPU s, {{N3}} files</tr></thead><tbody>{{ROWS}}</tbody></table>
+<p style="font-size:14px;color:var(--mut)">The first four columns cover the {{N4}} files all four answer; the last covers those answered by all but HermiT. HermiT never needs less than 7 CPU seconds, even on the smallest file, because each run starts Java and loads its libraries on one core.</p></div></div></section>
+<section><div class="w"><h2>rustdl against each of the others, file by file</h2>
+<div class="key"><span><i class="win"></i>rustdl more than twice as fast</span><span><i class="mid"></i>within a factor of two</span><span><i class="lose"></i>rustdl more than twice as slow</span></div>{{PAIR}}
+<p>Files that both answer and where at least one needs a CPU second or more. Against KM, rustdl is more than twice as slow on {{RSLOWKM}} files and more than twice as fast on {{RFASTKM}}. Against Konclude it is more than twice as slow on {{RSLOWK}} and more than twice as fast on {{RFASTK}}, so the similar totals hide many files on which Konclude is well ahead.</p></div></section>
+<section><div class="w two"><div><h2>Where rustdl loses the most time</h2><p>The eight files with the largest gap between rustdl and the faster of KM and Konclude. They are the best place to look for the next speed gains.</p></div>
+<table><thead><tr><th>ORE file<th>rustdl, CPU s<th>KM<th>Konclude</tr></thead><tbody>{{SLOW}}</tbody></table></div></section>
+<section><div class="w"><h2>The answers differ on eight files</h2><p>Compared are consistency, unsatisfiable classes and every subclass relation between named classes.</p>
+<div class="two"><table><thead><tr><th>Pair<th>Both answer<th>Same<th>Differ</tr></thead><tbody>{{AG}}</tbody></table>
+<div class="scroll"><table class="txt"><thead><tr><th>File<th>Difference<th>What we know</tr></thead><tbody>{{DF}}</tbody></table></div></div>
+<p>rustdl misses results in five files and marks all five as incomplete. Two of them, 1508 and 6134, it did not finish at all before 0.10.0. The only subclass relations it reports that another reasoner disputes are the 12 in file 15682, and KM and HermiT confirm them. Agreement is strong evidence, not proof: files that only one reasoner answers cannot be checked this way.</p></div></section>
+<section><div class="w"><h2>How it was measured</h2><ul>
+<li>1,920 ontologies of the ORE collection, functional syntax, in random order. rustdl and KM ran on the same core for each group of ten files, in alternating order.</li>
+<li>Published programs, not our own builds. rustdl is the release download, limited to one thread. HermiT is the one inside ROBOT, with an 8 GB Java heap.</li>
+<li>The limit of 60 seconds is elapsed time; the times shown are CPU time, which other load on the machine disturbs less.</li>
+<li>rustdl and KM ran on all files on 2 January 2027. The results of Konclude and HermiT are those of 30 and 31 December: their versions have not changed. Both ran again on 110 files as a check of the machine. Their median CPU times were within 1.1% of the earlier ones, their totals 7% and 1% higher.</li>
+<li>Six files ran at a time on separate cores. Every timeout was run a second time, and the second run counts if it finished. That added six files for KM and none for rustdl. Apart from that there is one run per file, so single times can be off.</li>
+<li>HermiT reports an inconsistent ontology as an error; that counts as answered. KM’s tolerant run came after the main run.</li>
+<li>This is a collection of real ontologies that rustdl has been tuned on for months. The rustdl developers ran the comparison.</li></ul></div></section></main>
+<footer><div class="w">2 January 2027. This page replaces the comparison of rustdl 0.9.0 and KM 2.1.4 of 31 December 2026. Scripts, figures for every file and this page are in the rustdl repository under <code>docs/benchmarks/2027-01-02-four-reasoners</code>; the earlier comparison is in <code>docs/benchmarks/2026-12-31-four-reasoners</code>.</div></footer>
+<script>{
+const D={{CURVES}},S=[['Konclude','K'],['KM','M'],['rustdl','R'],['HermiT','H'],['KM tolerant','M',1]],g=document.getElementById('c'),t=document.getElementById('t');
+const x0=.01,x1=60,at=(n,x)=>{let v=0;for(const[a,b]of D[n]){if(a>x)break;v=b}return v};let W,HH,l=46,r,px,py;
+function draw(){W=g.clientWidth;HH=g.clientHeight;r=W<600?84:120;const lg=Math.log;px=x=>l+(W-l-r)*(lg(Math.max(x,x0))-lg(x0))/(lg(x1)-lg(x0));py=y=>HH-30-(HH-48)*y/1920;let h='';
+for(const y of[0,500,1000,1500,1920])h+=`<line x1="${l}" x2="${W-r}" y1="${py(y)}" y2="${py(y)}" stroke="var(--line)"/><text x="${l-8}" y="${py(y)+4}" text-anchor="end">${y.toLocaleString('en')}</text>`;
+for(const x of W<600?[.01,.1,1,10,60]:[.01,.03,.1,.3,1,3,10,30,60])h+=`<text x="${px(x)}" y="${HH-8}" text-anchor="middle">${x}${x==60?' s':''}</text>`;
+const ends=S.map(([n,c])=>({n,c,y:py(at(n,1e9))})).sort((a,b)=>a.y-b.y);ends.forEach((e,i)=>{if(i&&e.y<ends[i-1].y+17)e.y=ends[i-1].y+17});
+for(const[n,c,d]of S){let p='',v=0;for(const[a,b]of D[n]){p+=p?`H${px(a)}V${py(b)}`:`M${px(a)} ${py(b)}`}h+=`<path d="${p}H${px(60)}" fill="none" stroke="var(--${c})" stroke-width="${d?1.5:2.5}" ${d?'stroke-dasharray="5 4"':''}/>`}
+for(const e of ends)h+=`<text x="${W-r+8}" y="${e.y+4}" style="fill:var(--ink)">${W<600?e.n.replace(' tolerant',' tol.'):e.n}</text>`;
+g.innerHTML=h+'<line id="h" y1="10" stroke="var(--ink)" visibility="hidden"/>'}
+const ro=new ResizeObserver(draw);ro.observe(g);
+g.addEventListener('pointermove',e=>{const b=g.getBoundingClientRect(),X=Math.min(W-r,Math.max(l,e.clientX-b.left)),x=x0*Math.pow(x1/x0,(X-l)/(W-l-r)),k=document.getElementById('h');k.setAttribute('x1',X);k.setAttribute('x2',X);k.setAttribute('y2',HH-30);k.setAttribute('visibility','visible');
+t.innerHTML=`Within ${x<1?x.toFixed(2):x.toFixed(1)} CPU s<br>`+S.map(([n])=>[n,at(n,x)]).sort((a,b)=>b[1]-a[1]).map(([n,v])=>`${n}: <b>${v.toLocaleString('en')}</b>`).join('<br>');t.hidden=false;t.style.left=(X>W/2?Math.max(0,X-t.offsetWidth-14):X+14)+'px'});
+g.addEventListener('pointerleave',()=>{t.hidden=true;document.getElementById('h').setAttribute('visibility','hidden')});
+}</script></body></html>

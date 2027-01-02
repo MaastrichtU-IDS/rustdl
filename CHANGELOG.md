@@ -6,6 +6,15 @@ All notable changes to rustdl are documented here. Format is based on
 
 ## [Unreleased]
 
+## [0.10.0] — 2027-01-02
+
+`classify` is faster and answers more by default: on 1,920 ORE files (60 s each) 1,838 instead of 1,778,
+with 17% less CPU on the files that both versions answer. Fixes an inconsistent ontology reported as
+consistent when the check ran out of time, and subsumptions missed in ontologies with nominals (#896).
+`classify --saturation-only` can take much longer where inverse properties matter. `classify --json` has
+new fields. For Rust callers: some result types have new public fields, so code that builds them field
+by field needs a small change, and a few functions of `owl-dl-core` take other arguments.
+
 ### Changed
 - Two settings that were opt-in in 0.9.0 are now on by default. `RUSTDL_SHARED_MODEL=0` and
   `RUSTDL_SAT_INVERSE=0` turn them off again.
